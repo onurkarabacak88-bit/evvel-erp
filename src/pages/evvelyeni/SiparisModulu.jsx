@@ -9,9 +9,21 @@ import { ALAN, Cip, Dugme, kart, num, PI_CSS, R, sayfayaGit, sor, tKisa } from '
 
 export const SIPARIS_SAYFALAR = [{ id: 'siparis_yon', ad: 'Sipariş yönlendirme', alt: 'Şube talepleri → depo / toptancı' }];
 const alan = { ...ALAN, padding: '5px 8px', borderRadius: 8, fontSize: 13 };   // temel stil KasaModulu ALAN (T4-15)
+// 8 Ara (sahip "teslim yapılmış, kullanıcı ve yönlendirenin kafası karışıyor" · Codex L4b 4): adlar GERÇEK SONUCU anlatır —
+// "karşılandı" yerine ne olduğu yazılır (tam mı, eksik mi, eksikle mi kapandı).
 const DURUM = {
   yonlendirilmedi: ['Yönlendirilmedi', 'kirmizi'], hazirlaniyor: ['Depoda hazırlanıyor', 'sari'], bekleniyor: ['Toptancıdan bekleniyor', 'sari'],
-  yolda: ['Yolda', 'bakir'], karsilandi: ['Karşılandı', 'yesil'], oneri: ['Katalog dışı öneri', 'kirmizi'], iptal: ['İptal', undefined],
+  yolda: ['Yolda', 'bakir'], karsilandi: ['Tam teslim alındı', 'yesil'], oneri: ['Katalog dışı öneri', 'kirmizi'], iptal: ['İptal', undefined],
+};
+// kalemin TEK cümlelik sonucu (merkez) — sekme ayrımıyla aynı ölçütten türer
+const kalemSonuc = (k) => {
+  if (k.durum !== 'karsilandi') return null;
+  if (k.fark_bekliyor) return ['Sayım farkı inceleniyor', 'sari'];
+  if (k.eksik > 0) return ['Eksik teslim alındı', 'kirmizi'];
+  if (k.eksik_kapandi) return ['Eksikle kapandı', 'sari'];
+  const gelenTop = (k.yonler || []).reduce((t, y) => t + (y.gelen == null ? 0 : Number(y.gelen)), 0);
+  if (gelenTop > Number(k.adet)) return [`Fazla teslim alındı · +${gelenTop - Number(k.adet)}`, 'bakir'];
+  return ['Tam teslim alındı', 'yesil'];
 };
 const kilitli = (y) => !['hazirlaniyor', 'bekleniyor'].includes(y.durum);   // yola çıkmış / teslime bağlanmış → değişmez
 // sahip 2 Kas ("bu iki kalem çok altta kalmış, üste çek"): uzun siparişte iş bekleyen kalem dipte kayboluyordu →
@@ -19,7 +31,13 @@ const kilitli = (y) => !['hazirlaniyor', 'bekleniyor'].includes(y.durum);   // y
 const SIRA = (k) => (k.durum === 'yonlendirilmedi' || k.durum === 'oneri' ? 0 : k.durum === 'iptal' ? 4 : k.durum === 'karsilandi' ? 3
   : k.yonler.some((y) => y.durum === 'bekleniyor') ? 1 : 2);
 const YONSUZ_SAAT = 24;   // sunucuyla aynı (evvel_yeni_siparis_api.YONSUZ_SAAT) — aşınca sekme sayısı kırmızı
+// 8 Ara · Codex L4b D: sekme ayrımı "yönlendirme bekliyor mu" değil "BENİM İŞİM var mı".
+// Teslim ALINMIŞ ama eksik gelen sipariş artık "Teslim bekleyen"de saklanmıyor — kararı merkez verecek, İŞLEM GEREKEN'de.
+// Sevk farkı açıkken karar İSTENMEZ (önce Depo › Stok farkları çözülür) → o sipariş Takipte kalır.
 const yonBekliyor = (s) => s.kalemler.some((k) => k.durum === 'yonlendirilmedi' || k.durum === 'oneri');
+const eksikKarar = (s) => s.kalemler.some((k) => k.eksik > 0 && !k.fark_bekliyor);
+const islemGerek = (s) => yonBekliyor(s) || eksikKarar(s);
+const nedenYazi = (s) => [yonBekliyor(s) && 'Yönlendirme gerekiyor', eksikKarar(s) && 'Eksik teslim'].filter(Boolean).join(' · ');
 const saatOnce = (z) => (z ? (Date.now() - new Date(z).getTime()) / 3600000 : 0);
 const sureYazi = (z) => { const sa = saatOnce(z); return !z ? '' : sa < 1 ? `${Math.max(1, Math.round(sa * 60))} dk önce` : sa < 24 ? `${Math.round(sa)} sa önce` : `${Math.floor(sa / 24)} gün önce`; };
 const kisaAd = (ad) => String(ad || '').replace(/ deposu$/i, '');
@@ -85,7 +103,7 @@ export default function SiparisModulu({ onToast }) {
       const yeni = await yukle(sid);
       const sonra = (yeni?.siparisler || []).find((x) => x.id === sid);
       // Fable: kaydedince kart Yönlendirilecek'ten kaybolur — kayıp sanılmasın, 2 sn "Teslim bekleyen'e taşındı →"
-      if (once && yonBekliyor(once) && sonra && sonra.durum === 'acik' && !yonBekliyor(sonra)) {
+      if (once && islemGerek(once) && sonra && sonra.durum === 'acik' && !islemGerek(sonra)) {
         setTasindi((o) => ({ ...o, [sid]: once.sube }));
         setTimeout(() => setTasindi((o) => { const y_ = { ...o }; delete y_[sid]; return y_; }), 2500);
       }
@@ -147,12 +165,12 @@ export default function SiparisModulu({ onToast }) {
   useEffect(() => {
     if (odakBakildi || !odak || !v) return;
     const s = (v.siparisler || []).find((x) => x.id === odak);
-    if (s && !yonBekliyor(s)) setSekme('yolda');
+    if (s && !islemGerek(s)) setSekme('yolda');
     setOdakBakildi(true);
   }, [odak, v, odakBakildi]);
   const acikListe = (v?.siparisler || []).filter((s) => s.durum === 'acik');
-  const yonListe = acikListe.filter(yonBekliyor);
-  const yoldaListe = acikListe.filter((s) => !yonBekliyor(s));
+  const yonListe = acikListe.filter(islemGerek);                 // İşlem gereken
+  const yoldaListe = acikListe.filter((s) => !islemGerek(s));    // Takipte — şu an yönlendirenin yapacağı iş yok
   const gecikti = yonListe.some((s) => saatOnce(s.zaman) >= YONSUZ_SAAT);
   const liste = [...(sekme === 'gecmis' ? (g?.siparisler || []) : sekme === 'yolda' ? yoldaListe : yonListe)]
     .sort((a, b) => Number(b.id === odak) - Number(a.id === odak));
@@ -165,20 +183,20 @@ export default function SiparisModulu({ onToast }) {
         {bilgi && <div style={{ marginTop: 4 }}><b>Merkez depo</b> seçilen kalem depo şubesinin panelinde '📤 Gönderilecek siparişler'e düşer; <b>toptancı</b> seçilen kalem şube teslim alınca karşılanır. Bir kalemi bölebilirsin. Burada stok ya da borç yazılmaz.</div>}
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <Dugme kucuk ana={sekme === 'yon'} onClick={() => setSekme('yon')}>Yönlendirilecek <span className="sy-say" style={{ background: yonListe.length ? (gecikti ? R.kirmizi : R.bakir) : R.cizgi }}>{yonListe.length}</span></Dugme>
-        <Dugme kucuk ana={sekme === 'yolda'} onClick={() => setSekme('yolda')}>Teslim bekleyen <span className="sy-say" style={{ background: yoldaListe.length ? R.metin2 : R.cizgi }}>{yoldaListe.length}</span></Dugme>
+        <Dugme kucuk ana={sekme === 'yon'} onClick={() => setSekme('yon')}>İşlem gereken <span className="sy-say" style={{ background: yonListe.length ? (gecikti ? R.kirmizi : R.bakir) : R.cizgi }}>{yonListe.length}</span></Dugme>
+        <Dugme kucuk ana={sekme === 'yolda'} onClick={() => setSekme('yolda')}>Takipte <span className="sy-say" style={{ background: yoldaListe.length ? R.metin2 : R.cizgi }}>{yoldaListe.length}</span></Dugme>
         <Dugme kucuk ana={sekme === 'gecmis'} onClick={() => setSekme('gecmis')}>Geçmiş (30 gün)</Dugme>
       </div>
       {hata && <div style={{ color: R.kirmizi }}>{hata} <Dugme kucuk onClick={() => (sekme === 'gecmis' ? gecmisOku() : yukle())}>Yenile</Dugme></div>}
       {sekme === 'yon' && Object.entries(tasindi).map(([sid, ad]) => (
-        <div key={sid} style={{ ...kart, padding: '8px 14px', color: R.yesil, fontSize: 13 }}>✓ {ad} siparişi Teslim bekleyen'e taşındı → <Dugme kucuk onClick={() => setSekme('yolda')}>Teslim bekleyen'e git</Dugme></div>
+        <div key={sid} style={{ ...kart, padding: '8px 14px', color: R.yesil, fontSize: 13 }}>✓ {ad} siparişi Takipte'ye taşındı → <Dugme kucuk onClick={() => setSekme('yolda')}>Takipte'ye git</Dugme></div>
       ))}
       {!v && !hata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
-      {v && liste.length === 0 && <div style={{ ...kart, padding: 14, color: R.not }}>{sekme === 'yon' ? 'Yönlendirilecek sipariş yok ✓' : sekme === 'yolda' ? 'Teslim bekleyen sipariş yok.' : (g ? 'Geçmiş sipariş yok.' : 'Hazırlanıyor…')}</div>}
+      {v && liste.length === 0 && <div style={{ ...kart, padding: 14, color: R.not }}>{sekme === 'yon' ? 'İşlem gereken sipariş yok ✓' : sekme === 'yolda' ? 'Takipte sipariş yok.' : (g ? 'Geçmiş sipariş yok.' : 'Hazırlanıyor…')}</div>}
       {liste.map((s) => {
         const acik = sekme !== 'gecmis' && s.durum === 'acik';
         const degisti = !!taslak[s.id] && Object.keys(taslak[s.id]).length > 0;
-        const kapali = !(acikKart[s.id] ?? (sekme === 'yon' || s.id === odak || degisti));   // Teslim bekleyen / Geçmiş kartı kapalı başlar
+        const kapali = !(acikKart[s.id] ?? (sekme === 'yon' || s.id === odak || degisti));   // Takipte / Geçmiş kartı kapalı başlar
         const aktarilmadi = (s.toptancilar || []).filter((t) => !t.aktarildi).length;
         const eksikli = s.kalemler.filter((k) => k.eksik > 0 || k.fark_bekliyor).length;
         const yonsuzSay = s.kalemler.filter((k) => k.durum === 'yonlendirilmedi' || k.durum === 'oneri').length;
@@ -189,9 +207,10 @@ export default function SiparisModulu({ onToast }) {
               <span style={{ color: R.not, fontSize: 12.5 }}>{tKisa(s.gun)} · {s.kim || '—'} · {sureYazi(s.zaman)}</span>
               {s.deneme && <Cip tur="sari">deneme</Cip>}
               {s.durum !== 'acik' && <Cip tur={s.durum === 'iptal' ? undefined : 'yesil'}>{s.durum === 'iptal' ? `iptal${s.iptal_sebep ? ` — ${s.iptal_sebep}` : ''}` : 'tamamlandı'}</Cip>}
-              {yonsuzSay > 0 && <Cip tur="kirmizi">{yonsuzSay} kalem yönlendirilmedi</Cip>}
+              {yonsuzSay > 0 && !acik && <Cip tur="kirmizi">{yonsuzSay} kalem yönlendirilmedi</Cip>}
               {acik && aktarilmadi > 0 && <Cip tur="kirmizi">📲 {aktarilmadi} toptancıya aktarılmadı</Cip>}
-              {acik && eksikli > 0 && <Cip tur="sari">{eksikli} kalemde eksik / fark</Cip>}
+              {acik && nedenYazi(s) && <Cip tur="kirmizi">{nedenYazi(s)}</Cip>}{/* Codex L4b 3: iki neden birlikte yazılır */}
+              {acik && !nedenYazi(s) && eksikli > 0 && <Cip tur="sari">sayım farkı inceleniyor</Cip>}
               <span style={{ flex: 1 }} />
               {acik && degisti && <Dugme kucuk ana disabled={mesgul[s.id]} onClick={(e) => { e.stopPropagation(); kaydet(s); }}>{mesgul[s.id] ? 'Kaydediliyor…' : 'Yönlendir'}</Dugme>}
               <span style={{ color: R.not, fontSize: 13 }}>{kapali ? '▸' : '▾'}</span>
@@ -223,10 +242,13 @@ export default function SiparisModulu({ onToast }) {
               if (k.durum !== 'yonlendirilmedi' && k.durum !== 'karsilandi' && Object.keys(parcalar).length > 1) {
                 dAd = Object.entries(parcalar).map(([d, n]) => `${n} ${KISA[d] || d}`).join(' · ');
               }
-              // G27: karşılandı ama eksik geldi (10 istendi 8 geldi, kalan kapatıldı) → yeşil "Karşılandı" değil
+              // 8 Ara (Codex L4b 4-5): kalemin TEK cümlelik GERÇEK sonucu — "karşılandı" artık ne olduğunu söylüyor
               const gelenTop = k.yonler.filter((y) => y.durum === 'karsilandi').reduce((a, y) => a + (y.gelen != null ? y.gelen : (y.adet || 0)), 0);   // denetim: sunucu gibi (boş gelen = istenen)
-              if (k.durum === 'karsilandi' && k.eksik_kapandi && gelenTop < k.adet) {   // denetim: yalnız eksik KAPATILDIYSA (açık eksik = kırmızı çip)
-                dAd = `${gelenTop}/${k.adet} geldi · kalanı kapatıldı`; dTur = 'sari';
+              const sonuc = kalemSonuc(k);
+              if (sonuc) {
+                [dAd, dTur] = sonuc;
+                if (k.eksik_kapandi && gelenTop < k.adet) dAd = `${gelenTop}/${k.adet} geldi · eksikle kapandı`;
+                else if (k.eksik > 0) dAd = `${gelenTop}/${k.adet} geldi · ${k.eksik} eksik`;
               }
               const ys = yonlerOf(s, k);
               const duzenlenir = acik && k.durum !== 'iptal' && k.durum !== 'oneri' && !!k.urun_id;
@@ -247,8 +269,8 @@ export default function SiparisModulu({ onToast }) {
                     <span className="sy-durum">
                       <Cip tur={dTur}>{dAd}</Cip>
                       {k.depo_yok && <Cip tur="sari">depo YOK dedi ({k.depo_yok})</Cip>}
-                      {k.fark_bekliyor && <Cip tur="sari">sevk farkı çözülmeyi bekliyor (Depo › Sevk farkları)</Cip>}   {/* Codex H: eksik ancak fark çözülünce */}
-                      {k.eksik > 0 && k.durum !== 'yonlendirilmedi' && <Cip tur="kirmizi">{k.eksik} eksik geldi</Cip>}   {/* G29: yönlendirilmedi etiketi zaten söylüyor */}
+                      {k.fark_bekliyor && <a href="/evvel-yeni/depo_fark" style={{ textDecoration: 'none' }}><Cip tur="sari">Sayım farkı inceleniyor → Stok farkları</Cip></a>}   {/* Codex L4b 5: fark çözülmeden eksik kararı istenmez */}
+                      {k.eksik > 0 && !k.fark_bekliyor && k.durum !== 'yonlendirilmedi' && <Cip tur="kirmizi">{k.eksik} eksik — kararın bekleniyor</Cip>}
                       {acik && k.yonler.some((y) => y.durum === 'yolda') && <Dugme kucuk onClick={() => sayfayaGit('depo_yolda')}>Depo › Yoldakiler</Dugme>}   {/* Fable: paket kabulü / fark orada */}
                     </span>
                     <span className="sy-islem">
@@ -259,11 +281,11 @@ export default function SiparisModulu({ onToast }) {
                     </span>
                   </div>
                   {!form && kilitler.some((y) => y.alan || y.gelen != null) && (
-                    <div className="sy-iz">{kilitler.map((y) => `🔒 ${kisaAd(y.kaynak_ad)} ${y.adet}${y.gelen != null ? ` · gelen ${y.gelen}` : ''}${y.durum === 'karsilandi' && y.gelen != null && y.gelen < y.adet ? (k.eksik_kapandi ? ' · eksik kapandı' : ' · eksik geldi') : ''}${y.alan ? ` · teslim alan ${y.alan}` : ''}`).join('  ·  ')}</div>
+                    <div className="sy-iz">{kilitler.map((y) => `🔒 ${kisaAd(y.kaynak_ad)} ${y.adet}${y.gelen != null ? ` · gelen ${y.gelen}` : ''}${y.durum === 'karsilandi' && y.gelen != null && y.gelen < y.adet ? (k.eksik_kapandi ? ' · eksikle kapandı' : ' · eksik geldi') : ''}${y.alan ? ` · teslim alan ${y.alan}` : ''}`).join('  ·  ')}</div>
                   )}
                   {form && kilitler.map((y) => (
                     <div key={y.id} style={{ fontSize: 12.5, color: R.metin2, paddingLeft: 12 }}>
-                      🔒 {y.kaynak_ad} · <b style={num}>{y.adet}</b>{y.gelen != null ? ` · gelen ${y.gelen}` : ''} · {y.durum === 'karsilandi' && y.gelen != null && y.gelen < y.adet ? (k.eksik_kapandi ? 'eksik kapandı' : 'eksik geldi') : (DURUM[y.durum] || [y.durum])[0]}{/* Y13 (sim 24 Eki): kapanmamış eksiğe "eksik kapandı" yazıyordu */}{y.alan ? ` · teslim alan ${y.alan}` : ''}{/* E26 (29 Eki): kim · ne zaman aldı */}
+                      🔒 {y.kaynak_ad} · <b style={num}>{y.adet}</b>{y.gelen != null ? ` · gelen ${y.gelen}` : ''} · {y.durum === 'karsilandi' && y.gelen != null && y.gelen < y.adet ? (k.eksik_kapandi ? 'eksikle kapandı' : 'eksik geldi') : (DURUM[y.durum] || [y.durum])[0]}{/* Y13 (sim 24 Eki): kapanmamış eksiğe "eksik kapandı" yazıyordu */}{y.alan ? ` · teslim alan ${y.alan}` : ''}{/* E26 (29 Eki): kim · ne zaman aldı */}
                     </div>
                   ))}
                   {k.durum === 'oneri' && acik && <OneriBagla s={s} k={k} urunler={urunler} mesgul={mesgul[s.id]} is_={is_} />}
@@ -295,7 +317,7 @@ export default function SiparisModulu({ onToast }) {
                   )}
                   {acik && k.eksik > 0 && (
                     <div style={{ paddingLeft: 12 }}>
-                      <Dugme kucuk disabled={mesgul[s.id]} onClick={async () => { const r = await sor({ soru: `${k.ad}: ${k.eksik} eksik — neden kapatılıyor?`, ipucu: 'ör. toptancıda yoktu, gerek kalmadı', giris: true, tamam: 'Eksiği kapat' }); if (r && r.trim()) is_(s.id, `kalem/${k.i}/eksik-kapat`, { surum: s.surum, sebep: r.trim() }, 'Eksik kapatıldı'); }}>Eksiği kapat</Dugme>
+                      <Dugme kucuk disabled={mesgul[s.id]} onClick={async () => { const r = await sor({ soru: `${k.ad}: ${k.eksik} adet gelmedi — kalanı kapatıyoruz, neden?`, ipucu: 'ör. toptancıda yoktu, gerek kalmadı', giris: true, tamam: 'Kalanı kapat' }); if (r && r.trim()) is_(s.id, `kalem/${k.i}/eksik-kapat`, { surum: s.surum, sebep: r.trim() }, 'Kalan kapatıldı — eksikle kapandı'); }}>Kalanı kapat</Dugme>
                     </div>
                   )}
                 </div>
