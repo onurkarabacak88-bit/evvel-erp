@@ -2183,9 +2183,13 @@ def urun_sayim_yaz(sube_id: str, b: UrunSayimBody) -> dict:
         if len(satir) != len(b.urunler):
             raise HTTPException(400, "Bütün ürünler sayılmalı — eksikleri yaz")
         tam = b.kapsam == "tam"   # 📋 tam konum sayımı: kismi=False (konumun ilk sayımıysa açılış bayrağı doğru — Fable ek hüküm)
+        # 📋 8 Ara (sahip "toplu olarak onaylayarak sayıma güncellense" · Codex L4b B): MERKEZİN İSTEDİĞİ sayım stoğa ANINDA
+        # işlenmez — defter + fark sayım anında sabitlenir, merkez Depo'da yan yana görüp onaylayınca işlenir.
+        # Panelin kendi kapanış / açılış sayımı DEĞİŞMEDİ (onlar yine anında yazılır).
         d = sayim_yaz(cur, konum=b.konum, satirlar=satir, kim=f"{KIM} · {p['ad']} (merkez istedi{' · bütün ürünler' if tam else ''})",
-                      tur="sayim", kaynak_ref=f"panel:urun_sayim:{b.konum}:{b.oid}", gun=c["gun"], kismi=not tam)
-        return {"mesaj": f"{len(satir)} ürün sayıldı ✓", "kayit": d.get("kayit"), "farklar": d.get("farklar")}
+                      tur="sayim", kaynak_ref=f"panel:urun_sayim:{b.konum}:{b.oid}", gun=c["gun"], kismi=not tam, onay_bekle=True)
+        return {"mesaj": f"{len(satir)} ürün sayıldı ✓ — merkez onayına gitti", "kayit": d.get("kayit"), "farklar": d.get("farklar"),
+                "onay_bekliyor": True}
     return _calistir(sube_id, "us-" + str(b.oid).replace("-", "")[:40], is_, tur="urun_sayim", govde=b.model_dump(mode="json"))
 
 
