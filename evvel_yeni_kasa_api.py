@@ -3619,6 +3619,7 @@ def alinan_borclar(cur) -> List[dict]:
             continue
         t, o = int(h["tutar"]), odenen.get(h["id"], 0)
         out.append({"id": h["id"], "tarih": h["is_gunu"], "alt": v["alt"], "kimden": v.get("kimden"), "not": v.get("not"),
+                    "bag": v.get("bag"),   # adım 166 (Codex): kredi kullanımı hangi krediye bağlı — ekran "+ Kredi ekle" demesin
                     "cep": h.get("cep"), "cep_ad": (C.get(h.get("cep")) or {}).get("ad"), "tutar": _tl_sayi(t), "geri_odenen": _tl_sayi(o),
                     "kalan": _tl_sayi(t - o) if v["alt"] == "borc" else None,
                     "kapandi": v["alt"] == "borc" and t - o <= 0})
