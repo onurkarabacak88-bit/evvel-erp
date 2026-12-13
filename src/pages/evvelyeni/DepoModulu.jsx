@@ -379,13 +379,32 @@ function Yoldakiler({ onToast, mod, baslikYok }) {
   const [v, setV] = useState(null);
   const [hata, setHata] = useState(null);
   const [evren, setEvren] = useState('');   // '' = sunucu seçer · 'eski' = geçiş (eski sistemden kalan açık sevkler) · 'yeni'
+  const [acikPaket, setAcikPaket] = useState('');   // adım 165: açılmış paketin anahtarı (kalemleri göster)
   const yukle = useCallback(async () => {
     try { setV(await api('/evvel-yeni/depo/yolda' + (evren ? `?evren=${evren}` : ''))); setHata(null); } catch (e) { setHata(e?.message || 'okunamadı'); }
   }, [evren]);
   useEffect(() => { yukle(); }, [yukle]);
+  // adım 165: kabul bekleyen KALEMLERİ paketine göre topla (eski sevklerde parti yok → her kalem kendi başına bir "paket")
+  const paketle = (satirlar) => {
+    const g = [];
+    for (const x of satirlar) {
+      const anahtar = x.parti ? `p:${x.parti}` : `k:${x.id}`;
+      let o = g.find((y) => y.anahtar === anahtar);
+      if (!o) { o = { anahtar, parti: x.parti || null, nereden: x.nereden, nereye: x.nereye, sevk_gunu: x.sevk_gunu, gun: x.gun, sevk_eden: x.sevk_eden, gec: false, satirlar: [] }; g.push(o); }
+      o.satirlar.push(x); o.gec = o.gec || !!x.gec;
+    }
+    return g.map((o) => ({ ...o, acik: acikPaket === o.anahtar }));
+  };
   const kabul = async (x) => {
     if (!(await sor({ soru: `${x.urun} (${x.sevk} adet) → ${x.nereye}\nŞube kabul etmedi. Merkez adına SEVK ADEDİYLE kabul edilsin mi?`, tamam: 'Merkez adına kabul et' }))) return;
     try { const r = await api(`/evvel-yeni/depo/yolda/${encodeURIComponent(x.id)}/merkez-kabul`, { method: 'POST', body: {} }); onToast?.(r.mesaj); yukle(); }
+    catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); }
+  };
+  const paketKabul = async (g) => {
+    if (!(await sor({ soru: `📦 ${g.nereden} → ${g.nereye} · ${g.satirlar.length} ürün\nŞube bu paketi kabul etmedi. Paketin tamamı merkez adına SEVK ADEDİYLE kabul edilsin mi?`,
+      vurgu: g.satirlar.slice(0, 4).map((x) => `${x.urun} ${x.sevk}`).join(' · ') + (g.satirlar.length > 4 ? ' …' : ''),
+      ipucu: 'Şube sonradan sayarsa onun adedi geçer.', tamam: 'Merkez adına kabul et' }))) return;
+    try { const r = await api(`/evvel-yeni/depo/sevk/${encodeURIComponent(g.parti)}/merkez-kabul`, { method: 'POST', body: {} }); onToast?.(r.mesaj); yukle(); }
     catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); }
   };
   const coz = async (x, karar, soru) => {
@@ -406,52 +425,79 @@ function Yoldakiler({ onToast, mod, baslikYok }) {
         <span style={{ flex: 1 }} />
         <Dugme kucuk onClick={() => { setV(null); setEvren(v.evren === 'yeni' ? 'eski' : 'yeni'); }}>{v.evren === 'yeni' ? 'Eski açık sevklere bak' : 'Yeni sevklere bak'}</Dugme>
       </div>
+      {/* adım 165 (sahip "kullanıcı ve yönlendirenin kafası karışıyor" · Codex L4b b): PAKET satırı — 5 ürünlük paket şube
+          panelinde 1 kart, merkezde 5 satır + 5 ayrı onaydı. Artık paket tek satır, tek karar; "Ürünleri gör" ile açılır. */}
       {mod === 'yolda' && (<div style={{ ...kart, overflow: 'hidden' }}>
-        <div style={{ padding: '10px 14px', fontWeight: 700 }}>🚚 Kabul bekleyen sevkler {v.gec_sayi > 0 && <Cip tur="kirmizi">{v.gec_sayi} kalem {v.gec_gun}+ gündür yolda</Cip>}</div>
+        <div style={{ padding: '10px 14px', fontWeight: 700 }}>🚚 Kabul bekleyen paketler {v.gec_sayi > 0 && <Cip tur="kirmizi">{v.gec_sayi} kalem {v.gec_gun}+ gündür yolda</Cip>}</div>
         {v.bekleyen.length === 0 ? <div style={{ padding: '0 14px 14px', color: R.not, fontSize: 13 }}>Yolda mal yok ✓</div> : (
           <table style={{ borderCollapse: 'collapse', width: '100%' }}><tbody>
-            {v.bekleyen.map((x) => (
-              <tr key={x.id} style={{ background: x.gec ? `color-mix(in srgb, ${R.kirmizi} 8%, transparent)` : undefined }}>
-                <td style={{ ...hucre, whiteSpace: 'nowrap' }}>{x.sevk_gunu ? tKisa(x.sevk_gunu) : '—'}<div style={{ fontSize: 11.5, color: x.gec ? R.kirmizi : R.not }}>{x.gun} gün</div></td>
-                <td style={hucre}><b>{x.urun}</b><div style={{ fontSize: 11.5, color: R.not }}>{x.nereden} → {x.nereye}</div>
-                  <div style={{ fontSize: 11.5, color: R.not }}>📤 Gönderen: <b>{x.sevk_eden || '—'}</b></div></td>
-                <td style={{ ...hucre, textAlign: 'right', ...num, fontWeight: 700 }}>{miktarYazi(x.sevk, x)}</td>
-                <td style={{ ...hucre, textAlign: 'right' }}><Dugme kucuk onClick={() => kabul(x)}>Merkez adına kabul</Dugme></td>
-              </tr>
+            {paketle(v.bekleyen).map((g) => (
+              <React.Fragment key={g.anahtar}>
+                <tr style={{ background: g.gec ? `color-mix(in srgb, ${R.kirmizi} 8%, transparent)` : undefined }}>
+                  <td style={{ ...hucre, whiteSpace: 'nowrap', borderBottom: g.acik ? 'none' : undefined }}>{g.sevk_gunu ? tKisa(g.sevk_gunu) : '—'}
+                    <div style={{ fontSize: 11.5, color: g.gec ? R.kirmizi : R.not }}>{g.gun} gün</div></td>
+                  <td style={{ ...hucre, borderBottom: g.acik ? 'none' : undefined }}><b>📦 {g.nereden} → {g.nereye}</b>
+                    <div style={{ fontSize: 11.5, color: R.not }}>📤 Gönderen: <b>{g.sevk_eden || '—'}</b></div></td>
+                  <td style={{ ...hucre, textAlign: 'right', ...num, fontWeight: 700, borderBottom: g.acik ? 'none' : undefined }}>{g.satirlar.length} ürün</td>
+                  <td style={{ ...hucre, textAlign: 'right', whiteSpace: 'nowrap', borderBottom: g.acik ? 'none' : undefined }}>
+                    <Dugme kucuk onClick={() => setAcikPaket(g.acik ? '' : g.anahtar)}>{g.acik ? 'Kapat' : 'Ürünleri gör'}</Dugme>{' '}
+                    <Dugme kucuk onClick={() => (g.parti ? paketKabul(g) : kabul(g.satirlar[0]))}>Merkez adına kabul{g.satirlar.length > 1 ? ` (${g.satirlar.length} ürün)` : ''}</Dugme></td>
+                </tr>
+                {g.acik && (
+                  <tr><td colSpan={4} style={{ ...hucre, paddingTop: 0 }}>
+                    <div style={{ display: 'grid', gap: 2, fontSize: 12.5, color: R.not }}>
+                      {g.satirlar.map((x) => <div key={x.id} style={{ display: 'flex', gap: 8 }}>
+                        <span style={{ flex: 1 }}>{x.urun}</span><b style={{ ...num }}>{miktarYazi(x.sevk, x)}</b></div>)}
+                    </div></td></tr>
+                )}
+              </React.Fragment>
             ))}
           </tbody></table>
         )}
       </div>)}
+      {/* adım 165 (sahip "kafası karışıyor" · Codex L4b a): ÖNCE tek üçlü koşul vardı — hasar>0 ise yalnız hasar görünür,
+          aynı kalemin eksiği HİÇ görünmezdi (Bekleyen işler "2 eksik · 3 hasarlı" derken burası yalnız "3 HASARLI" diyordu).
+          Artık kalemin BÜTÜN farkları aynı anda, her biri kendi karar grubuyla; kapanan parça ✓ olarak kalır (hareketlerden
+          TÜRETİLİR, ekran belleğinde tutulmaz); satır ancak hepsi kapanınca listeden düşer. */}
       {mod === 'fark' && (<div style={{ ...kart, overflow: 'hidden' }}>
-        <div style={{ padding: '10px 14px', fontWeight: 700 }}>⚖️ Sevk ≠ kabul — eksik gelen yolda bekler, fazla gelen askıda bekler; karar verince kapanır</div>
+        <div style={{ padding: '10px 14px', fontWeight: 700 }}>⚖️ Sevk ≠ kabul — her fark için ayrı karar ver; kalem ancak bütün farkları kapanınca listeden düşer</div>
         {v.fark.length === 0 ? <div style={{ padding: '0 14px 14px', color: R.not, fontSize: 13 }}>Fark yok ✓</div> : (
           <table style={{ borderCollapse: 'collapse', width: '100%' }}><tbody>
             {v.fark.map((x) => {
               // R4-5 (sim 25 Eki · Opus): karar düğmeleri dar hücrede ürün/şube sütununu eziyor, taşıyordu → aynı kaydın ALTINDA tam genişlik satır
-              const satir = { display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' };
-              const durum = x.hasar > 0 ? <>{miktarYazi(x.hasar, x)} HASARLI geldi — ASKIDA{x.fazla > 0 && <div style={{ fontSize: 11.5, color: R.not, marginTop: 4, fontWeight: 400 }}>+{miktarYazi(x.fazla, x)} sağlam fazla da var — hasarı çözünce görünür</div>}</>
-                : x.fazla > 0 ? <>+{miktarYazi(x.fazla, x)} fazla geldi — ASKIDA (birim karışmış olabilir)</>
-                  : <>{miktarYazi(x.eksik, x)} eksik geldi — yolda kaldı</>;
-              const dugmeler = x.hasar > 0 ? (<>
-                <Dugme kucuk onClick={() => coz(x, 'hasar_fire', `${x.urun}: ${miktarYazi(x.hasar, x)} hasarlı FİRE yazılsın mı?`)}>Fire yaz</Dugme>
-                <Dugme kucuk onClick={() => coz(x, 'hasar_iade', `${x.urun}: ${miktarYazi(x.hasar, x)} hasarlı ${x.nereden} deposuna GERİ dönsün mü?`)}>Kaynağa geri</Dugme></>)
-                : x.fazla > 0 ? (<>
-                  <Dugme kucuk onClick={() => coz(x, 'fazla_onay', `${x.urun}: ${miktarYazi(x.fazla, x)} fazla GERÇEKTEN geldi mi? Şube stoğuna eklensin mi?`)}>Gerçekten geldi</Dugme>
-                  <Dugme kucuk onClick={() => coz(x, 'fazla_ret', `${x.urun}: ${miktarYazi(x.fazla, x)} fazla yanlış (birim hatası) — reddedilsin mi?`)}>Yanlış, reddet</Dugme></>)
-                  : (<>
-                    <Dugme kucuk onClick={() => coz(x, 'kayip', `${x.urun}: ${miktarYazi(x.eksik, x)} KAYIP olarak kapatılsın mı?`)}>Kayıp</Dugme>
-                    <Dugme kucuk onClick={() => coz(x, 'iade', `${x.urun}: ${miktarYazi(x.eksik, x)} ${x.nereden} deposuna GERİ yazılsın mı (hiç çıkmamış)?`)}>Kaynağa geri</Dugme>
-                    <Dugme kucuk onClick={() => coz(x, 'sube_saydi', `${x.urun}: gelen TAMMIŞ, şube yanlış saymış — ${miktarYazi(x.eksik, x)} şube stoğuna eklensin mi?`)}>Şube yanlış saydı</Dugme></>);
+              const gruplar = [
+                x.hasar > 0 && { ad: `💔 ${miktarYazi(x.hasar, x)} hasarlı geldi`, kisa: '💔 Hasarlı', renk: R.amber, dugmeler: [
+                  ['Fire yaz', 'hasar_fire', `${x.urun}: ${miktarYazi(x.hasar, x)} hasarlı FİRE yazılsın mı?`],
+                  ['Kaynak stoğuna geri yaz', 'hasar_iade', `${x.urun}: ${miktarYazi(x.hasar, x)} hasarlı ${x.nereden} deposunun stoğuna GERİ yazılsın mı?`]] },
+                x.fazla > 0 && { ad: `📈 +${miktarYazi(x.fazla, x)} fazla geldi (birim karışmış olabilir)`, kisa: '📈 Fazla', renk: R.amber, dugmeler: [
+                  ['Gerçekten geldi', 'fazla_onay', `${x.urun}: ${miktarYazi(x.fazla, x)} fazla GERÇEKTEN geldi mi? Şube stoğuna eklensin mi?`],
+                  ['Yanlış, reddet', 'fazla_ret', `${x.urun}: ${miktarYazi(x.fazla, x)} fazla yanlış (birim hatası) — reddedilsin mi?`]] },
+                x.eksik > 0 && { ad: `📉 ${miktarYazi(x.eksik, x)} eksik geldi (deftere göre hâlâ yolda)`, kisa: '📉 Eksik', renk: R.kirmizi, dugmeler: [
+                  ['Kayıp', 'kayip', `${x.urun}: ${miktarYazi(x.eksik, x)} KAYIP olarak kapatılsın mı?`],
+                  ['Kaynak stoğuna geri yaz', 'iade', `${x.urun}: ${miktarYazi(x.eksik, x)} ${x.nereden} deposunun stoğuna GERİ yazılsın mı (hiç çıkmamış)?`],
+                  ['Şube yanlış saydı', 'sube_saydi', `${x.urun}: gelen TAMMIŞ, şube yanlış saymış — ${miktarYazi(x.eksik, x)} şube stoğuna eklensin mi?`]] },
+              ].filter(Boolean);
               return (
                 <React.Fragment key={x.id}>
                   <tr>
                     <td style={{ ...hucre, whiteSpace: 'nowrap', borderBottom: 'none' }}>{x.sevk_gunu ? tKisa(x.sevk_gunu) : '—'}</td>
                     <td style={{ ...hucre, borderBottom: 'none' }}><b>{x.urun}</b><div style={{ fontSize: 11.5, color: R.not }}>{x.nereden} → {x.nereye}</div>
                       <div style={{ fontSize: 11.5, color: R.not }}>📤 Gönderen: <b>{x.sevk_eden || '—'}</b> · 📥 Kabul eden: <b>{x.kabul_eden || '—'}</b>{x.merkez_kabul ? ' (merkez adına — şube saymadı)' : ''}</div></td>
-                    <td style={{ ...hucre, textAlign: 'right', whiteSpace: 'nowrap', ...num, borderBottom: 'none' }}>sevk {x.sevk} · kabul {x.kabul + Math.max(0, x.fazla)}</td>{/* Y12 (sim 24 Eki): rakamlar alt alta kırılıyordu */}
-                    <td style={{ ...hucre, textAlign: 'right', color: x.fazla > 0 || x.hasar > 0 ? R.amber : R.kirmizi, fontWeight: 700, borderBottom: 'none' }}>{durum}</td>
+                    {/* Codex L4b c: "stoğa giren" ile "karar bekleyen" ayrı kavram — eski sütun çözülmemiş fazlayı kabule katıyordu */}
+                    <td style={{ ...hucre, textAlign: 'right', whiteSpace: 'nowrap', ...num, borderBottom: 'none' }}>sevk {x.sevk} · stoğa giren {x.stoga_giren ?? x.kabul}</td>
+                    <td style={{ ...hucre, textAlign: 'right', borderBottom: 'none' }}>
+                      {gruplar.map((g) => <div key={g.ad} style={{ color: g.renk, fontWeight: 700 }}>{g.ad}</div>)}
+                      {(x.cozum || []).map((c) => <div key={c} style={{ color: R.yesil, fontSize: 11.5, fontWeight: 400 }}>✓ {c}</div>)}
+                      {gruplar.length > 0 && <div style={{ color: R.not, fontSize: 11.5, fontWeight: 400 }}>merkez kararı bekliyor</div>}
+                    </td>
                   </tr>
-                  <tr><td colSpan={4} style={{ ...hucre, paddingTop: 0 }}><div style={satir}>{dugmeler}</div></td></tr>
+                  {gruplar.map((g) => (
+                    <tr key={g.ad}><td colSpan={4} style={{ ...hucre, paddingTop: 0, borderBottom: 'none' }}>
+                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span style={{ color: R.not, fontSize: 12 }}>{g.kisa} →</span>{/* sim 13 Ara: tam cümle hem durumda hem düğme satırında yazıyordu (gürültü) */}
+                        {g.dugmeler.map(([yazi, karar, soru]) => <Dugme key={karar} kucuk onClick={() => coz(x, karar, soru)}>{yazi}</Dugme>)}
+                      </div></td></tr>
+                  ))}
                 </React.Fragment>
               );
             })}
@@ -464,7 +510,9 @@ function Yoldakiler({ onToast, mod, baslikYok }) {
 
 // 🚚 SEVK ET (Basamak 5 S2 — sahip P2: depoda görünmese de yazılır + uyarı; pasta seçilemez: pastane şubeye doğrudan getirir)
 const IZ_TUR_AD = { giris: 'Giriş', sevk: 'Sevk', kabul: 'Kabul', fazla_kabul: 'Fazla kabul', ac: 'Ürün aç', tuketim: 'Tüketim', fire: 'Fire', sayim: 'Sayım', acilis_sayim: 'Açılış sayımı', iade: 'İade', kayip: 'Kayıp', hasar: 'Hasar' };
-const DURUM_AD = { yolda: ['🚚 yolda', 'sari'], kismi: ['◐ kısmen kabul', 'sari'], kabul: ['✓ kabul edildi', 'yesil'], iptal: ['geri alındı', undefined] };
+// adım 165 (Codex L4b d): fark sürerken yeşil "✓ kabul edildi" demek yanlıştı — kabul alındı ≠ iş bitti
+const DURUM_AD = { yolda: ['🚚 yolda', 'sari'], kismi: ['◐ kısmen kabul', 'sari'], kabul: ['✓ kabul edildi', 'yesil'],
+  fark: ['⚖️ kabul alındı · fark kararı bekliyor', 'sari'], iptal: ['geri alındı', undefined] };
 
 function SevkEt({ onToast }) {
   const [v, setV] = useState(null);

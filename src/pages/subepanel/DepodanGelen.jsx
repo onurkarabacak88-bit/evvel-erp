@@ -79,6 +79,8 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
               style={{ textAlign: 'left', cursor: 'pointer', display: 'grid', gap: 4, font: 'inherit', color: C.yazi }}>
               <b style={{ fontSize: 17 }}>📦 {x.nereden}</b>
               <span style={{ color: C.soluk, fontSize: 13 }}>{tarihNokta(x.gun)} · {x.kalemler.length} ürün{x.kalemler.length < x.toplam_kalem ? ` (${x.toplam_kalem - x.kalemler.length} kabul edildi)` : ''}</span>
+              {/* adım 165 (Codex L4b d): merkez adına kaydedilmiş paket sıradan kart gibi duruyordu — ADET söylenmez (kör kalır) */}
+              {x.merkez_yazdi && <span style={{ color: C.sari, fontSize: 12.5, fontWeight: 700 }}>⚠️ Merkez kaydetti — yine de SAY, senin saydığın geçerli</span>}
               {/* R4-3 (sim 25 Eki · Opus): depocunun serbest notu ("5 süt") kör sayımı bozuyordu → not yalnız kabulden SONRA (onay mesajında) */}
               <span style={{ color: C.yesil, fontWeight: 800, marginTop: 4 }}>Aç ve say →</span>
             </button>

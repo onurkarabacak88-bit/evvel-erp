@@ -867,6 +867,16 @@ def yolda_listesi(cur, yeni_mi: bool):
                           SUM(CASE WHEN tur='hasar' THEN adet WHEN tur IN ('hasar_fire','hasar_iade') THEN -adet ELSE 0 END) AS hasar,
                           SUM(CASE WHEN tur='hasar' THEN adet ELSE 0 END) AS hasar_top,
                           SUM(CASE WHEN tur='fazla_kabul' THEN adet WHEN tur IN ('fazla_onay','fazla_ret') THEN -adet ELSE 0 END) AS fazla,
+                          SUM(CASE WHEN tur='kayip' THEN adet ELSE 0 END) AS c_kayip,
+                          SUM(CASE WHEN tur='iade_geri' THEN adet ELSE 0 END) AS c_iade,
+                          SUM(CASE WHEN tur='kabul' AND kaynak_ref LIKE '%%:coz:sube_saydi:%%' THEN adet ELSE 0 END) AS c_sube_saydi,
+                          SUM(CASE WHEN tur='hasar_fire' THEN adet ELSE 0 END) AS c_hasar_fire,
+                          -- Codex L6-165 🔴: sevki AŞAN hasarlı kaynaktan hiç çıkmamıştır, iadesi kaynağa değil dışarıya yazılır
+                          -- (fark_coz hasar_iade dalı). Tek toplam "N hasarlı kaynağa geri yazıldı" derse ekran YANLIŞ söyler.
+                          SUM(CASE WHEN tur='hasar_iade' AND hedef <> 'dışarı:bilinmeyen' THEN adet ELSE 0 END) AS c_hasar_iade,
+                          SUM(CASE WHEN tur='hasar_iade' AND hedef = 'dışarı:bilinmeyen' THEN adet ELSE 0 END) AS c_hasar_disari,
+                          SUM(CASE WHEN tur='fazla_onay' THEN adet ELSE 0 END) AS c_fazla_onay,
+                          SUM(CASE WHEN tur='fazla_ret' THEN adet ELSE 0 END) AS c_fazla_ret,
                           MIN(CASE WHEN tur='sevk' THEN is_gunu END) AS sevk_gunu,
                           MAX(CASE WHEN tur IN ('kabul','fazla_kabul','hasar') THEN is_gunu END) AS kabul_gunu,
                           MAX(CASE WHEN tur='sevk' THEN kaynak END) AS kaynak,
@@ -917,6 +927,16 @@ def yolda_listesi(cur, yeni_mi: bool):
         x["kabul_eden"] = kisi(r.get("kabul_kim")) or ek[1]
         x["gun"] = (bugun - r["sevk_gunu"]).days if r["sevk_gunu"] else None
         x["eksik"] = max(0, x["sevk"] - x["kabul"] - x["cozulen"] - int(r["hasar_top"] or 0))
+        x["parti"] = _parti_id(r["bag"])   # adım 165: ekran paketi tek satırda gösterebilsin (kalem kalem değil)
+        # adım 165 (sahip "kafası karışıyor" · Codex L4b a): kalemin BÜTÜN farkları aynı anda görünür; KAPANAN parça ✓ olarak kalır.
+        # ✓ bilgisi hareketlerden TÜRETİLİR (ekran belleğinde tutulmaz) — sayfa yenilense de aynı şeyi söyler.
+        x["stoga_giren"] = x["kabul"] + int(r["c_fazla_onay"] or 0)   # fazla onayı da şube stoğuna girer (kabul türünde değil)
+        x["cozum"] = [m for m, n in (("{} eksik KAYIP yazıldı", r["c_kayip"]), ("{} eksik kaynağa geri yazıldı", r["c_iade"]),
+                                     ("{} eksik: şube yanlış saymış, stoğa eklendi", r["c_sube_saydi"]),
+                                     ("{} hasarlı FİRE yazıldı", r["c_hasar_fire"]), ("{} hasarlı kaynağa geri yazıldı", r["c_hasar_iade"]),
+                                     ("{} sevki aşan hasarlı dışarı yazıldı (kaynaktan hiç çıkmamıştı)", r["c_hasar_disari"]),
+                                     ("{} fazla onaylandı, stoğa eklendi", r["c_fazla_onay"]), ("{} fazla reddedildi", r["c_fazla_ret"]))
+                      for m in [m.format(int(n or 0))] if int(n or 0) > 0]
         if x["sevk"] and not r.get("kabul_kayit"):
             x["gec"] = bool(x["gun"] is not None and x["gun"] >= GEC_KABUL_GUN)
             bekleyen.append(x)
@@ -1066,6 +1086,33 @@ def sayim_farklari(ay: Optional[str] = None, konum: Optional[str] = None, x_evve
                 "konumlar": [{"id": k["id"], "ad": k["ad"]} for k in _konumlar(cur) if k["id"].startswith(("depo:", "bar:"))]}
 
 
+def _merkez_kabul_bir(cur, yid: str, kim: str, sebep: Optional[str], *, hedef_sube: Optional[str] = None) -> str:
+    """Bir sevk kalemini merkez adına kabul eder. Dönen: 'yazildi' | 'zaten_sube' | 'zaten_merkez'.
+    Çağıran konum kilidini ALMIŞ olmalı (F2: konum ÖNCE, kalem SONRA); kalem kilidini bu fonksiyon alır."""
+    on = _on_ek(yid)
+    hedef_sube = hedef_sube or _hedef_sube(cur, yid)
+    if not hedef_sube:
+        raise HTTPException(404, "Sevkin hedef şubesi bulunamadı")
+    _bag_kilidi(cur, yid)
+    cur.execute("SELECT * FROM ey_stok_hareket WHERE kaynak_ref=%s AND NOT iptal", (f"{on}:sevk",))
+    sv = cur.fetchone()
+    if not sv:
+        raise HTTPException(404, "Sevk bulunamadı")
+    sv = dict(sv)
+    cur.execute("SELECT 1 FROM ey_stok_hareket WHERE kaynak_ref=%s AND NOT iptal", (f"{on}:kabul",))
+    if cur.fetchone():
+        return "zaten_sube"
+    n = _yaz(cur, [(f"{on}:merkez_kabul", "kabul", sv["urun_id"], sv["urun_ad"], sv["adet"], "yolda", f"depo:{hedef_sube}",
+                    _is_gunu(), _simdi_tr(), kim, "Merkez adına kabul (şube kabul ederse onun adedi geçer)"
+                    + (f" · {sebep}" if sebep else ""), yid)], yeni=bool(sv.get("yeni")))   # Fable: sevkin evreni
+    if not n:
+        return "zaten_merkez"
+    if sv.get("yeni"):
+        _gununde_tuket(cur, _urun_bilgi1(cur, sv["urun_id"]), kaynak_ref=f"{on}:merkez_kabul", urun_id=sv["urun_id"], urun_ad=sv["urun_ad"],
+                       adet=int(sv["adet"]), konum=f"depo:{hedef_sube}", kim=kim, bag=yid, gun=_is_gunu())
+    return "yazildi"
+
+
 @router.post("/yolda/{yid}/merkez-kabul")
 def merkez_kabul(yid: str, body: KabulBody, x_evvel_oturum: Optional[str] = Header(default=None)):
     """Fable: şube kabulü unutursa sevk sonsuza dek 'yolda' kalmasın — merkez, sevk adediyle kabul eder (iz: merkez adına).
@@ -1073,38 +1120,73 @@ def merkez_kabul(yid: str, body: KabulBody, x_evvel_oturum: Optional[str] = Head
     with db() as (conn, cur):
         depo_hazirla(cur)
         kim = merkez_aktor(cur, x_evvel_oturum)   # Codex I-1 (24 Eki): oturumsuz stok yazımı kapandı (sevk et / geri al ile aynı kapı)
-        on = _on_ek(yid)
         hedef_sube = _hedef_sube(cur, yid)
         if not hedef_sube:
             raise HTTPException(404, "Sevkin hedef şubesi bulunamadı")
         _konum_kilidi(cur, f"depo:{hedef_sube}")   # Fable F2: konum kilidi ÖNCE, sevk kilidi SONRA (her uçta aynı sıra)
-        _bag_kilidi(cur, yid)
         if _parti_id(yid):
             cur.execute("SELECT iptal FROM ey_sevk_parti WHERE id=%s", (_parti_id(yid),))
             if dict(cur.fetchone() or {"iptal": True})["iptal"]:
                 raise HTTPException(409, "Bu paket geri alınmış")
-        cur.execute("SELECT * FROM ey_stok_hareket WHERE kaynak_ref=%s AND NOT iptal", (f"{on}:sevk",))
-        sv = cur.fetchone()
-        if not sv:
-            raise HTTPException(404, "Sevk bulunamadı")
-        sv = dict(sv)
-        cur.execute("SELECT 1 FROM ey_stok_hareket WHERE kaynak_ref=%s AND NOT iptal", (f"{on}:kabul",))
-        if cur.fetchone():
-            raise HTTPException(409, "Şube bu sevki zaten kabul etmiş")
-        n = _yaz(cur, [(f"{on}:merkez_kabul", "kabul", sv["urun_id"], sv["urun_ad"], sv["adet"], "yolda", f"depo:{hedef_sube}",
-                        _is_gunu(), _simdi_tr(), kim, "Merkez adına kabul (şube kabul ederse onun adedi geçer)"
-                        + (f" · {body.sebep}" if body.sebep else ""), yid)], yeni=bool(dict(sv).get("yeni")))   # Fable: sevkin evreni
-        if n and sv.get("yeni"):
-            _gununde_tuket(cur, _urun_bilgi1(cur, sv["urun_id"]), kaynak_ref=f"{on}:merkez_kabul", urun_id=sv["urun_id"], urun_ad=sv["urun_ad"],
-                           adet=int(sv["adet"]), konum=f"depo:{hedef_sube}", kim=kim, bag=yid, gun=_is_gunu())
-    if not n:
+        d = _merkez_kabul_bir(cur, yid, kim, body.sebep, hedef_sube=hedef_sube)
+    if d == "zaten_sube":
+        raise HTTPException(409, "Şube bu sevki zaten kabul etmiş")
+    if d == "zaten_merkez":
         raise HTTPException(409, "Bu sevk zaten merkez adına kabul edilmiş")
     return {"ok": True, "mesaj": "Merkez adına kabul edildi"}
+
+
+@router.post("/sevk/{parti_id}/merkez-kabul")
+def merkez_kabul_paket(parti_id: str, body: KabulBody, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """adım 165 (sahip "kafası karışıyor" · Codex L4b b): PAKETİN tamamını merkez adına kabul eder — 20 ürünlük pakette
+    20 ayrı tıklama + 20 onay penceresi yerine TEK karar. Şubenin bu arada kendisi kabul ettiği kalem HATA DEĞİL: atlanır
+    ve sonuçta sayısı söylenir. Gerçek hatada (paket iptali · sevk satırı yok) işlemin tamamı geri alınır (tek işlem)."""
+    with db() as (conn, cur):
+        depo_hazirla(cur)
+        kim = merkez_aktor(cur, x_evvel_oturum)
+        _sevk_hazirla(cur)
+        cur.execute("SELECT hedef, iptal, kalemler FROM ey_sevk_parti WHERE id=%s", (parti_id,))
+        p = cur.fetchone()
+        if not p:
+            raise HTTPException(404, "Paket bulunamadı")
+        p = dict(p)
+        if p["iptal"]:
+            raise HTTPException(409, "Bu paket geri alınmış")
+        _konum_kilidi(cur, f"depo:{p['hedef']}")   # F2: konum ÖNCE (paketin tamamı aynı hedefe gider)
+        cur.execute("SELECT iptal FROM ey_sevk_parti WHERE id=%s", (parti_id,))   # Codex L6-165 🟡: kilitten SONRA tekrar bak —
+        if dict(cur.fetchone() or {"iptal": True})["iptal"]:   # arada iptal tamamlandıysa 404 değil doğru 409 dönsün
+            raise HTTPException(409, "Bu paket geri alınmış")
+        say = {"yazildi": 0, "zaten_sube": 0, "zaten_merkez": 0}
+        for i in range(len(p["kalemler"] or [])):   # kalem İNDEKS sırası (sevk_iptal · panel depodan_kabul ile AYNI sıra → kilit sırası tek)
+            say[_merkez_kabul_bir(cur, f"sevk:{parti_id}:{i}", kim, body.sebep, hedef_sube=p["hedef"])] += 1
+    parca = [m for m, n in (("{} ürün merkez adına kabul edildi", say["yazildi"]),
+                            ("{} ürünü şube zaten kabul etmişti", say["zaten_sube"]),
+                            ("{} ürün zaten merkez adına kabul edilmişti", say["zaten_merkez"]))
+             for m in [m.format(n)] if n]
+    return {"ok": True, "yazildi": say["yazildi"], "atlanan": say["zaten_sube"] + say["zaten_merkez"],
+            "mesaj": " · ".join(parca) or "Kabul edilecek kalem yok"}
 
 
 class FarkCozBody(BaseModel):
     karar: str                 # eksik: 'kayip' | 'iade' | 'sube_saydi' (B26) · fazla: 'fazla_onay' | 'fazla_ret' · hasarlı: 'hasar_fire' | 'hasar_iade'
     not_: Optional[str] = None
+
+
+def _fark_hesapla(satirlar) -> dict:
+    """adım 165 — KARAR BEKLEYEN fark TEK KURAL {eksik, hasar, fazla}. Girdi: kalemin iptal olmayan hareketleri
+    [{tur, adet}]. fark_coz'un kendi kapıları ve kapanış mesajı bunu kullanır; yolda_listesi aynı formülü BÜTÜN
+    kalemler için tek SQL'de toplar (Codex L6-165 🟡: formül iki yerde — ikisi de bu tanımı izler)."""
+    def t(*turler):
+        return sum(int(h["adet"]) for h in satirlar if h["tur"] in turler)
+    return {"eksik": max(0, t("sevk") - t("kabul") - t("kayip", "iade_geri") - t("hasar")),
+            "hasar": max(0, t("hasar") - t("hasar_fire", "hasar_iade")),
+            "fazla": max(0, t("fazla_kabul") - t("fazla_onay", "fazla_ret"))}
+
+
+def _kalem_fark(cur, bag: str) -> dict:
+    """_fark_hesapla'nın veritabanından okuyan hâli (karar yazıldıktan SONRA kalanı söylemek için)."""
+    cur.execute("SELECT tur, adet FROM ey_stok_hareket WHERE bag=%s AND NOT iptal", (bag,))
+    return _fark_hesapla([dict(r) for r in cur.fetchall() or []])
 
 
 @router.post("/yolda/{yid}/fark-coz")
@@ -1121,19 +1203,16 @@ def fark_coz(yid: str, body: FarkCozBody, x_evvel_oturum: Optional[str] = Header
         if not hs:
             raise HTTPException(404, "Sevk bulunamadı")
         sev = next((h for h in hs if h["tur"] == "sevk"), None)
-        sevk = sum(h["adet"] for h in hs if h["tur"] == "sevk")
-        kab = sum(h["adet"] for h in hs if h["tur"] == "kabul")
-        coz = sum(h["adet"] for h in hs if h["tur"] in ("kayip", "iade_geri")) + sum(h["adet"] for h in hs if h["tur"] == "hasar")
-        hasar = sum(h["adet"] for h in hs if h["tur"] == "hasar") - sum(h["adet"] for h in hs if h["tur"] in ("hasar_fire", "hasar_iade"))
+        F = _fark_hesapla(hs)   # adım 165: açık fark TEK KURALDAN (eksik / hasar / fazla) — üç ayrı hesap yoktu artık
+        hasar, fazla = F["hasar"], F["fazla"]
         on = _on_ek(yid)
-        fazla = sum(h["adet"] for h in hs if h["tur"] == "fazla_kabul") - sum(h["adet"] for h in hs if h["tur"] in ("fazla_onay", "fazla_ret"))
         hedef = next((h["hedef"] for h in hs if h["tur"] == "kabul"), None)
         u, ua = hs[0]["urun_id"], hs[0]["urun_ad"]
         ek = f" · {body.not_}" if body.not_ else ""
         if body.karar in ("kayip", "iade"):
             if not any(h["tur"] == "kabul" for h in hs):   # Codex S1 #4: önce kabul (şube ya da merkez adına) — sonra kalan eksik kapanır
                 raise HTTPException(400, "Önce kabul edilmeli (şube ya da merkez adına) — sonra eksik kapatılır")
-            kalan = sevk - kab - coz
+            kalan = F["eksik"]
             if kalan <= 0:
                 raise HTTPException(400, "Yolda kalan eksik yok")
             row = (f"{on}:coz:{body.karar}:{uuid.uuid4().hex[:6]}", "kayip" if body.karar == "kayip" else "iade_geri", u, ua, kalan, "yolda",
@@ -1142,7 +1221,7 @@ def fark_coz(yid: str, body: FarkCozBody, x_evvel_oturum: Optional[str] = Header
         elif body.karar == "sube_saydi":   # B26 (Fable 22 Eki): şube eksik saydı, gerçekte TAM geldi → kalan şube stoğuna (kabul satırı)
             if not hedef:
                 raise HTTPException(400, "Önce kabul edilmeli (şube ya da merkez adına)")
-            kalan = sevk - kab - coz
+            kalan = F["eksik"]
             if kalan <= 0:
                 raise HTTPException(400, "Yolda kalan eksik yok")
             row = (f"{on}:coz:sube_saydi:{uuid.uuid4().hex[:6]}", "kabul", u, ua, kalan, "yolda", hedef, _is_gunu(), _simdi_tr(), kim,
@@ -1173,7 +1252,15 @@ def fark_coz(yid: str, body: FarkCozBody, x_evvel_oturum: Optional[str] = Header
         if body.karar in ("fazla_onay", "sube_saydi") and hs[0].get("yeni"):   # B26: şubeye giren kabul ile aynı kural
             _gununde_tuket(cur, _urun_bilgi1(cur, u), kaynak_ref=row[0], urun_id=u, urun_ad=ua, adet=row[4], konum=hedef, kim=kim, bag=yid,
                            gun=_is_gunu())
-    return {"ok": True, "mesaj": "Fark çözüldü"}
+        # adım 165 (Codex L4b a): "Fark çözüldü" demek yetmiyordu — aynı kalemin BAŞKA farkı varsa iş bitmemiştir, söylensin
+        k = _kalem_fark(cur, yid)
+        kalanlar = [m for m, n in (("{} eksik", k["eksik"]), ("{} hasarlı", k["hasar"]), ("{} fazla", k["fazla"]))
+                    for m in [m.format(n)] if n > 0]
+    KAPANAN = {"kayip": "Eksik kayıp yazıldı", "iade": "Eksik kaynak stoğuna geri yazıldı", "sube_saydi": "Eksik kapandı (şube yanlış saymış)",
+               "fazla_onay": "Fazla onaylandı", "fazla_ret": "Fazla reddedildi", "hasar_fire": "Hasar fire yazıldı",
+               "hasar_iade": "Hasar kaynak stoğuna geri yazıldı"}
+    return {"ok": True, "mesaj": KAPANAN.get(body.karar, "Fark çözüldü")
+            + (f" · bu üründe hâlâ {' · '.join(kalanlar)} için karar bekleniyor" if kalanlar else " · bu üründe fark kalmadı ✓")}
 
 
 # ═══════════════════════ 🚚 SEVK ET ⇄ DEPODAN GELEN (Basamak 5 — sahip P1–P4 + Fable/Codex 20 Eki) ═══════════════════════
@@ -1436,6 +1523,11 @@ def yoldakiler(cur, hedef_sube: str) -> list:
     cur.execute("""SELECT bag FROM ey_stok_hareket WHERE NOT iptal AND tur='kabul' AND kaynak_ref LIKE 'sevk:%%:kabul'
                     AND bag LIKE ANY(%s)""", ([f"sevk:{p['id']}:%" for p in partiler],))
     kabul = {dict(r)["bag"] for r in cur.fetchall() or []}
+    # adım 165 (Codex L4b d): merkez adına kaydedilmiş paket panelde sıradan "Aç ve say" kartı gibi duruyordu.
+    # Yalnız BAYRAK döner — adet DÖNMEZ (kör sayım delinmez); şube sayınca onun adedi yine geçer.
+    cur.execute("""SELECT bag FROM ey_stok_hareket WHERE NOT iptal AND tur='kabul' AND kaynak_ref LIKE 'sevk:%%:merkez_kabul'
+                    AND bag LIKE ANY(%s)""", ([f"sevk:{p['id']}:%" for p in partiler],))
+    merkez = {dict(r)["bag"] for r in cur.fetchall() or []}
     ad = __import__("evvel_yeni_tanim_api").adlar(cur, "ey_sube")
     out = []
     for p in partiler:
@@ -1443,7 +1535,8 @@ def yoldakiler(cur, hedef_sube: str) -> list:
                if f"sevk:{p['id']}:{i}" not in kabul]
         if kal:
             out.append({"parti_id": p["id"], "nereden": ad.get(p["kaynak"], p["kaynak"]), "gun": p["is_gunu"].isoformat(),
-                        "not": p.get("notu"), "zaman": p["zaman"].isoformat(), "kalemler": kal, "toplam_kalem": len(p["kalemler"] or [])})
+                        "not": p.get("notu"), "zaman": p["zaman"].isoformat(), "kalemler": kal, "toplam_kalem": len(p["kalemler"] or []),
+                        "merkez_yazdi": any(k["bag"] in merkez for k in kal)})
     return out
 
 
@@ -1609,9 +1702,12 @@ def sevkler(gun_sayisi: int = 14):
         kal = []
         for i, k in enumerate(p["kalemler"] or []):
             t = T.get(f"sevk:{p['id']}:{i}", {})
-            kal.append({**k, "bag": f"sevk:{p['id']}:{i}", "kabul": t.get("kabul"), "hasar": t.get("hasar", 0), "fazla": t.get("fazla", 0)})
+            kal.append({**k, "bag": f"sevk:{p['id']}:{i}", "kabul": t.get("kabul"), "hasar": t.get("hasar", 0), "fazla": t.get("fazla", 0),
+                        "acik": bool(t.get("acik"))})   # adım 165 (Codex L4b d): fark sürerken "✓ kabul edildi" demek yanlış
         durum = "iptal" if p["iptal"] else ("kabul" if all(x["kabul"] is not None for x in kal) else
                                           ("kismi" if any(x["kabul"] is not None for x in kal) else "yolda"))
+        if durum == "kabul" and any(x["acik"] for x in kal):   # kabul tamam ama merkez farkı henüz çözmedi
+            durum = "fark"
         out.append({"id": p["id"], "nereden": ad.get(p["kaynak"], p["kaynak"]), "nereye": ad.get(p["hedef"], p["hedef"]), "kim": p["kim"],
                     "not": p["notu"], "gun": p["is_gunu"].isoformat(), "zaman": p["zaman"].isoformat(), "durum": durum,
                     "iptal_sebep": p["iptal_sebep"], "kalemler": kal})
