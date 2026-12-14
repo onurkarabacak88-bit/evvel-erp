@@ -354,7 +354,7 @@ export default function ToptanciModulu({ onToast }) {
                           <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {h.tur === 'teslim' && !h.iptal && !h.eski_defter && <span style={{ display: 'inline-flex', gap: 4 }}>
                               {h.kesin_kaynak === 'şube' && h.kesin != null && (   // E5: şubenin tutarı merkez onaylayınca kesinleşir + fiyat öğrenilir
-                                <Dugme kucuk ana disabled={mesgul} onClick={async () => { if (await sor({ soru: `Şubenin yazdığı ${fmt(h.kesin)} ₺ doğru mu?`, ipucu: 'Onaylarsan ürün fiyatları bu tutardan öğrenilir.', tamam: '✔ Onayla' })) gonder(`/evvel-yeni/toptanci/teslim/${h.id}/tutar`, { tutar: h.kesin, fatura_geldi: h.fatura_geldi !== false, fatura_no: h.fatura_no || null, sebep: 'şube tutarı merkezce onaylandı' }); }}>✔ Onayla</Dugme>
+                                <Dugme kucuk ana disabled={mesgul} onClick={async () => { if (await sor({ soru: `Şubenin yazdığı ${fmt(h.kesin)} ₺ doğru mu?`, ipucu: (h.tahmini > 0 && h.kesin / h.tahmini > 0.86 && h.kesin / h.tahmini < 0.995 ? `⚠ Tahminden (${fmt(h.tahmini)} ₺) %${Math.round((1 - h.kesin / h.tahmini) * 100)} düşük — şube KDV HARİÇ toplamı yazmış olabilir; faturadaki ÖDENECEK tutara bak. ` : h.tahmini > 0 && h.kesin / h.tahmini < 0.2 ? `⚠ Tahminin (${fmt(h.tahmini)} ₺) çok altında — birim fiyat yazılmış olabilir. ` : '') + 'Faturadaki ÖDENECEK (KDV dahil) tutar olmalı.', tamam: '✔ Onayla' })) gonder(`/evvel-yeni/toptanci/teslim/${h.id}/tutar`, { tutar: h.kesin, fatura_geldi: h.fatura_geldi !== false, fatura_no: h.fatura_no || null, sebep: 'şube tutarı merkezce onaylandı' }); }}>✔ Onayla</Dugme>
                               )}
                               <Dugme kucuk ana={h.durum !== 'kesin'} onClick={() => setTutarForm({ h, tutar: h.kesin != null ? String(h.kesin) : '', fatura_no: h.fatura_no || '', sebep: '', kaynak: h.fatura_geldi === false ? 'ekstre' : 'fatura' })}>{h.durum === 'kesin' ? 'Düzelt' : 'Tutar gir'}</Dugme>
                               <Dugme kucuk onClick={async () => { const s = await sor({ soru: 'Bu teslim neden iptal ediliyor?', giris: true, tamam: 'Teslimi iptal et' }); if (s) gonder(`/evvel-yeni/toptanci/teslim/${h.id}/iptal`, { sebep: s }); }}>İptal</Dugme>
@@ -378,7 +378,15 @@ export default function ToptanciModulu({ onToast }) {
       {tutarForm && (
         <Pencere baslik={`🧾 Tutar — ${tKisa(tutarForm.h.tarih)} ${tutarForm.h.sube}`} onKapat={() => !mesgul && setTutarForm(null)}>
           {tutarForm.h.tahmini != null && <div style={{ fontSize: 13, color: R.not }}>Sistemin tahmini: {fmt(tutarForm.h.tahmini)} ₺</div>}
-          <Etiket ad="Fatura / ekstredeki tutar ₺ *"><input style={alan} inputMode="decimal" autoFocus value={tutarForm.tutar} onChange={(e) => setTutarForm({ ...tutarForm, tutar: e.target.value })} /></Etiket>
+          {(() => {   // adım 170 (sahip 14 Ara "borç mekanizmasını düzenle"): 4 teslimde KDV HARİÇ toplam ("Mal Hizmet Toplamı") yazılmıştı
+            const n = sayiTR(tutarForm.tutar, null); const tah = tutarForm.h.tahmini;
+            if (!(n > 0) || !(tah > 0)) return null;
+            const r = n / tah;
+            if (r > 0.86 && r < 0.995) return <div style={{ fontSize: 12.5, color: R.amber }}>⚠ Tahminden %{Math.round((1 - r) * 100)} düşük — KDV HARİÇ toplamı ("Mal Hizmet Toplam Tutarı") yazmış olabilirsin; borç için "Ödenecek Tutar" yazılır.</div>;
+            if (r < 0.2) return <div style={{ fontSize: 12.5, color: R.kirmizi }}>⚠ Tahminin çok altında — toplam yerine birim fiyat mı yazıldı?</div>;
+            return null;
+          })()}
+          <Etiket ad="ÖDENECEK TOPLAM — KDV dahil (faturanın en altı) ₺ *"><input style={alan} inputMode="decimal" autoFocus value={tutarForm.tutar} onChange={(e) => setTutarForm({ ...tutarForm, tutar: e.target.value })} /></Etiket>
           <Etiket ad="Bu tutar nereden?"><select style={alan} value={tutarForm.kaynak} onChange={(e) => setTutarForm({ ...tutarForm, kaynak: e.target.value })}>
             <option value="fatura">Fatura geldi</option><option value="ekstre">Fatura yok — ekstre / fiş / toptancıdan öğrenildi</option></select></Etiket>
           {tutarForm.kaynak === 'fatura' && <Etiket ad="Fatura no"><input style={alan} value={tutarForm.fatura_no} onChange={(e) => setTutarForm({ ...tutarForm, fatura_no: e.target.value })} /></Etiket>}
