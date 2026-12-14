@@ -120,9 +120,19 @@ function SayimFarklari({ onToast }) {
               {acik === x.id && (
                 <div style={{ marginTop: 6, display: 'grid', gap: 3 }}>
                   {x.satirlar.filter((y) => y.fark).map((y) => (
-                    <div key={y.urun_id} style={{ fontSize: 12.5, color: R.metin2 }}>
-                      {y.ad} — sistem <b>{adet(y.defter)}</b> · sayılan <b>{adet(y.sayilan)}</b> ·{' '}
-                      <b style={{ color: y.fark > 0 ? R.yesil : R.kirmizi }}>{y.fark > 0 ? '+' : ''}{adet(y.fark)}</b>
+                    <div key={y.urun_id} style={{ fontSize: 12.5, color: R.metin2, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span>{y.ad} — sistem <b>{adet(y.defter)}</b> · sayılan <b>{adet(y.sayilan)}</b> ·{' '}
+                      <b style={{ color: y.fark > 0 ? R.yesil : R.kirmizi }}>{y.fark > 0 ? '+' : ''}{adet(y.fark)}</b></span>
+                      {/* adım 176: kural canlıya çıkmadan onaylanan tam koli / fişek eksiği KAYIP yazılmış → tüketime çevir */}
+                      {y.cevir === 'cevrilebilir' && <>
+                        <Cip tur="sari">📦 tam {y.koli_eksik} {y.koli_ici >= 50 ? 'fişek' : 'koli'} — kayıp yazılmış</Cip>
+                        <Dugme kucuk ana onClick={async () => {
+                          if (!(await sor({ soru: `${y.ad}: ${adet(-y.fark)} adet kayıp değil, Ürün Aç girilmemiş — tüketime (gidere) çevrilsin mi?`,
+                            ipucu: 'Depo stoğu değişmez; kayıp gidere geçer. Barda o arada sahte fazla göründüyse o kısım bara taşınıp düşülür.', tamam: 'Tüketime çevir' }))) return;
+                          try { const r = await api(`/evvel-yeni/depo/sayim/${encodeURIComponent(x.id)}/tuketime-cevir`, { method: 'POST', body: { urun_id: y.urun_id } }); onToast?.(r?.mesaj || 'Çevrildi'); yukle(); }
+                          catch (e) { onToast?.(e.message); }
+                        }}>Tüketime çevir</Dugme></>}
+                      {y.cevir === 'cevrildi' && <Cip tur="yesil">✓ tüketime çevrildi</Cip>}
                     </div>))}
                 </div>)}
             </div>))}
@@ -226,6 +236,36 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
 
 // 📦 İSTENEN SAYIMLAR (adım 154 · sahip 10 Kas "her kırmızı yanan yere sayım iste" · Fable L4b: sonuç Bekleyen işler'i şişirmez, burada)
 // Açık istek (şube paneli sayılana kadar kilitli) + son 7 günün sonucu (sayan · fark). Sunucu: evvel_yeni_panel_api urun_sayim_*.
+// 📦 adım 176 (sahip 14 Ara "depodan ben onaylayınca düşmesi lazım"): bar sayımında yakalanan ÜRÜN AÇ GİRİLMEMİŞ satırları Depo'da da —
+// Yapılacak işler ile TEK kaynak (/bar/ac-eksik/liste), aynı düğmeler.
+function AcEksikListesi({ onToast, onDegisti }) {
+  const [l, setL] = useState(null);
+  const yukle = useCallback(() => { api('/evvel-yeni/bar/ac-eksik/liste').then((r) => setL(r.satirlar || [])).catch(() => setL([])); }, []);
+  useEffect(() => { yukle(); }, [yukle]);
+  if (!l || !l.length) return null;
+  const yap = async (x, dus) => {
+    if (!dus && !(await sor({ soru: `${x.sube} · ${x.urun} · ${tKisa(x.gun)}: sayım hatası mı?`, ipucu: 'Listeden kalkar, stoğa dokunulmaz.', tamam: 'Sayım hatası' }))) return;
+    try {
+      const r = await api(`/evvel-yeni/bar/ac-eksik/${dus ? 'dus' : 'yoksay'}`, { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, ...(dus ? { adet: x.oneri } : {}) } });
+      onToast?.(r?.mesaj || 'Tamam'); yukle(); onDegisti?.();
+    } catch (e) { onToast?.(e.message); }
+  };
+  return (
+    <div style={{ ...kart, padding: 12, display: 'grid', gap: 6, border: `2px solid ${R.amber}` }}>
+      <b>📦 Ürün aç girilmemiş — {l.length} satır</b>
+      <div style={{ fontSize: 12, color: R.not }}>Akşam bar sayımı (sabah + açılan)'dan fazla çıktı: depodan bara koli / fişek geçmiş, Ürün Aç girilmemiş. Düşünce depo azalır, satılan gidere girer.</div>
+      {l.map((x) => (
+        <div key={`${x.sube_id}${x.gun}${x.urun_id}`} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${R.cizgi}`, paddingTop: 6, fontSize: 13 }}>
+          <span style={{ flex: 1, minWidth: 240 }}><b>{x.sube} · {x.urun} · {tKisa(x.gun)}</b>
+            <span style={{ color: R.not }}> — sabah {x.acilis} + açılan {x.acilan} → akşam {x.kapanis}: {x.eksik} fazla · {x.koli_ici > 1 ? `${x.oneri / x.koli_ici} ${x.birim_adi} (${x.oneri} adet), ${x.satilan} satılmış` : `${x.oneri} adet`}</span></span>
+          {yapabilir('depo.sayim.islem') && <>
+            <Dugme kucuk ana onClick={() => yap(x, true)}>{x.oneri} adet düş</Dugme>
+            <Dugme kucuk onClick={() => yap(x, false)}>Sayım hatası</Dugme></>}
+        </div>))}
+    </div>
+  );
+}
+
 function IstenenSayimlar({ istekler, adlar, yukle, onToast, bekleyenler, onOnay }) {
   const [mesgul, setMesgul] = useState('');
   const [acikId, setAcikId] = useState('');   // 📋 8 Ara: sonucu incele — tek tek bakılabilsin
@@ -349,6 +389,7 @@ function Nerede({ onToast }) {
       <div style={{ fontSize: 12.5, color: R.not }}>{v.not}</div>
       <IstenenSayimlar istekler={istekler} adlar={adlar} yukle={() => { istekYukle(); yukle(); }} onToast={onToast}
         bekleyenler={bekleyenler} onOnay={() => { bekYukle(); istekYukle(); yukle(); }} />
+      <AcEksikListesi onToast={onToast} onDegisti={yukle} />
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {v.konumlar.filter((k) => k.id.startsWith('depo:') || k.id.startsWith('bar:')).map((k) => (
           <Cip key={k.id} tur={k.acilis_sayimi ? 'yesil' : 'sari'}>{k.ad}: {k.acilis_sayimi ? `açılış sayımı var${k.son_sayim ? ` · son ${tKisa(k.son_sayim)}` : ''}` : 'açılış sayımı YOK'}</Cip>

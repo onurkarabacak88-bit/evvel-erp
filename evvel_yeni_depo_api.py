@@ -708,7 +708,8 @@ def _bar_fazla_acik(cur, sube_id: str, uid: str, bas, son) -> int:
     return max(0, int(dict(cur.fetchone() or {}).get("n") or 0))
 
 
-def koli_tuketim_satirlari(cur, *, sid: str, konum: str, uid: str, uad, fark: int, koli_ici, gun, kim: str, acik: str) -> Optional[list]:
+def koli_tuketim_satirlari(cur, *, sid: str, konum: str, uid: str, uad, fark: int, koli_ici, gun, kim: str, acik: str,
+                           ref_ek: str = "") -> Optional[list]:
     """PUBLIC — adım 175 C TEK kural (onay ve doğrudan işlem aynı yoldan): şube DEPOSUNDA (merkez depo HARİÇ — sahip 14 Ara 'merkez depoda
     bardak 100'ü geçer', Codex P1.3: orada tam koli eksiği sevk hatası olabilir) tam koli eksik → açılıp satılmış. Barın o arada yazdığı
     sahte fazla (F) depo→bar taşınıp geri alınır; gider = eksik − F. Uygulanmazsa None (çağıran normal sayım satırını yazar)."""
@@ -727,11 +728,59 @@ def koli_tuketim_satirlari(cur, *, sid: str, konum: str, uid: str, uad, fark: in
     ek = f" · {n} {acilis_birimi(koli_ici)} eksik — Ürün Aç girilmemiş" + (f"; {F} adedi barda sahte fazla olarak görünmüştü (bara taşındı, geri alındı)" if F else "")
     rows = []
     if X - F > 0:
-        rows.append((f"sayim:{sid}:{uid}", "tuketim", uid, uad, X - F, konum, "dışarı:tuketim", gun, _simdi_tr(), kim, acik + ek + " — tüketime yazıldı", sid))
+        rows.append((f"sayim:{sid}:{uid}{ref_ek}", "tuketim", uid, uad, X - F, konum, "dışarı:tuketim", gun, _simdi_tr(), kim, acik + ek + " — tüketime yazıldı", sid))
     if F:
-        rows.append((f"sayim:{sid}:{uid}:barfazla_ac", "ac", uid, uad, F, konum, f"bar:{sube}", gun, _simdi_tr(), kim, acik + ek, sid))
-        rows.append((f"sayim:{sid}:{uid}:barfazla_geri", "sayim", uid, uad, F, f"bar:{sube}", "dışarı:sayim", gun, _simdi_tr(), kim, acik + ek, sid))
+        rows.append((f"sayim:{sid}:{uid}{ref_ek}:barfazla_ac", "ac", uid, uad, F, konum, f"bar:{sube}", gun, _simdi_tr(), kim, acik + ek, sid))
+        rows.append((f"sayim:{sid}:{uid}{ref_ek}:barfazla_geri", "sayim", uid, uad, F, f"bar:{sube}", "dışarı:sayim", gun, _simdi_tr(), kim, acik + ek, sid))
     return rows
+
+
+def _cevrilebilir(cur, r: dict) -> dict:
+    """{urun_id: 'cevrilebilir' | 'cevrildi'} — onaylı şube depo sayımında tam koli eksiği KAYIP (dışarı:sayim) yazılmış satırlar
+    (adım 176: kural canlıya çıkmadan önce onaylananlar)."""
+    if r.get("durum") != "onaylandi" or r.get("acilis") or not str(r.get("konum") or "").startswith("depo:"):
+        return {}
+    cur.execute("""SELECT urun_id, kaynak_ref, tur, hedef FROM ey_stok_hareket WHERE NOT iptal AND kaynak_ref LIKE %s""", (f"sayim:{r['id']}:%",))
+    hs = [dict(x) for x in cur.fetchall() or []]
+    out = {}
+    for h in hs:
+        if h["kaynak_ref"].endswith(":cevir_geri"):
+            out[str(h["urun_id"])] = "cevrildi"
+    for h in hs:
+        if h["kaynak_ref"] == f"sayim:{r['id']}:{h['urun_id']}" and h["tur"] == "sayim" and h["hedef"] == "dışarı:sayim":
+            out.setdefault(str(h["urun_id"]), "cevrilebilir")
+    return out
+
+
+def sayim_tuketime_cevir(cur, sayim_id: str, urun_id: str, kim: str) -> dict:
+    """PUBLIC (adım 176 · sahip 14 Ara "en uygunu nasılsa onu yap"): ONAYLI şube depo sayımında tam koli / fişek eksiği KAYIP yazılmışsa
+    tüketime çevirir — kayıp geri alınır (dışarı:sayim → depo) + C'nin TEK kuralı (koli_tuketim_satirlari: bar sahte fazlası mahsup)
+    aynı bag'de. Depo bakiyesi DEĞİŞMEZ; kayıp gidere geçer. İkinci kez yazmaz."""
+    cur.execute("SELECT * FROM ey_stok_sayim WHERE id=%s FOR UPDATE", (sayim_id,))
+    r = cur.fetchone()
+    if not r:
+        raise HTTPException(404, "Sayım bulunamadı")
+    r = dict(r)
+    _konum_kilidi(cur, r["konum"], "bar:" + r["konum"].split(":", 1)[1])
+    durum = _cevrilebilir(cur, r).get(str(urun_id))
+    if durum == "cevrildi":
+        return {"ok": True, "tekrar": True, "mesaj": "Bu satır zaten tüketime çevrilmiş"}
+    if durum != "cevrilebilir":
+        raise HTTPException(409, "Bu satır çevrilemez — onaylı şube depo sayımında KAYIP yazılmış satır değil")
+    kayit = __import__("evvel_yeni_cekirdek").json_ac(r["satirlar"], []) or []
+    k = next((x for x in kayit if str(x.get("urun_id")) == str(urun_id)), None)
+    u = (__import__("evvel_yeni_urun_api").urun_bilgi(cur, [str(urun_id)]) or {}).get(str(urun_id)) or {}
+    acik = f"Sayım {r['is_gunu']} — kayıp değil: Ürün Aç girilmemiş (merkez çevirdi)"
+    kr = koli_tuketim_satirlari(cur, sid=sayim_id, konum=r["konum"], uid=str(urun_id), uad=u.get("ad"), fark=int((k or {}).get("fark") or 0),
+                                koli_ici=(k or {}).get("koli_ici") or u.get("koli_ici"), gun=r["is_gunu"], kim=kim, acik=acik, ref_ek=":cevir")
+    if not kr:
+        raise HTTPException(409, "Eksik tam koli / fişek katı değil ya da merkez depo — çevrilmez")
+    X = -int(k["fark"])
+    rows = [(f"sayim:{sayim_id}:{urun_id}:cevir_geri", "sayim", str(urun_id), u.get("ad"), X, "dışarı:sayim", r["konum"], r["is_gunu"],
+             _simdi_tr(), kim, acik + " — kayıp geri alındı", sayim_id)] + kr
+    _yaz(cur, rows, yeni=True)
+    tuk = sum(x[4] for x in kr if x[1] == "tuketim")
+    return {"ok": True, "mesaj": f"{u.get('ad')}: {X} adet kayıp → tüketime çevrildi ({tuk} adet gidere girdi)"}
 
 
 def son_depo_sayimlari(cur) -> dict:
@@ -1130,6 +1179,12 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
                                      if not r.get("acilis") and r.get("konum") != _merkez_konum else 0),
                       "koli_ici": u.get("koli_ici")})
     satir.sort(key=lambda x: (not x["supheli"], x["fark"] == 0, -abs(x["fark"]), x["ad"]))   # şüpheli en üstte, sonra büyük fark
+    try:
+        cv = _cevrilebilir(cur, r)   # adım 176
+    except Exception:  # noqa: BLE001
+        cv = {}
+    for x in satir:
+        x["cevir"] = cv.get(str(x["urun_id"])) if x.get("koli_eksik") else None
     kon = {k["id"]: k["ad"] for k in _konumlar(cur)}
     return {"id": r["id"], "konum": r["konum"], "konum_ad": kon.get(r["konum"], r["konum"]), "is_gunu": str(r["is_gunu"]),
             "kim": r.get("kim"), "acilis": bool(r.get("acilis")), "durum": r.get("durum"), "zaman": r.get("zaman"),
@@ -1176,6 +1231,18 @@ def sayim_onayla_uc(sid: str, x_evvel_oturum: Optional[str] = Header(default=Non
         depo_hazirla(cur)
         kim = merkez_aktor(cur, x_evvel_oturum)   # yetki kapısı yolu zaten süzer (evvel_yeni_yetki.istek_karari) — tek kapı
         return sayim_onayla(cur, sid, kim)
+
+
+class CevirBody(BaseModel):
+    urun_id: str
+
+
+@router.post("/sayim/{sid}/tuketime-cevir")
+def sayim_tuketime_cevir_uc(sid: str, body: CevirBody, x_evvel_oturum: Optional[str] = Header(default=None)):
+    with db() as (conn, cur):
+        depo_hazirla(cur)
+        kim = merkez_aktor(cur, x_evvel_oturum)
+        return sayim_tuketime_cevir(cur, sid, body.urun_id, kim)
 
 
 @router.post("/sayim/{sid}/reddet")

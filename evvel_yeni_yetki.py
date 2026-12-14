@@ -158,6 +158,7 @@ _Y = [
     # avans
     ("GET", "/avans/talepler", "avans.liste|isler.personel"), ("POST", "/avans/{x}/{y}", "avans.islem"),
     ("GET", "/bar/ozet", "bar.sayim"),
+    ("GET", "/bar/ac-eksik/liste", "depo.sayim|depo.nerede"), ("POST", "/depo/sayim/{x}/tuketime-cevir", "depo.sayim.islem"),   # adım 176
     ("POST", "/bar/ac-eksik/dus", "depo.sayim.islem"), ("POST", "/bar/ac-eksik/yoksay", "depo.sayim.islem"),   # adım 175
     # depo
     ("GET", "/depo/ozet", "depo.nerede|depo.sevk|depo.yolda|depo.fark|depo.sayim"), ("GET", "/depo/iz", "depo.nerede|depo.sayim"),

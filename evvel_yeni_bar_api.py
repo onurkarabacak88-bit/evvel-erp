@@ -745,6 +745,14 @@ def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
             "mesaj": f"{x['urun']}: {adet} adet ürün aç düşüldü ({adet - x['eksik']} satış gidere girdi)"}
 
 
+@router.get("/ac-eksik/liste")
+def ac_eksik_liste_uc():
+    """adım 176: Depo ekranı da aynı listeyi gösterir (Yapılacak işler ile TEK kaynak)."""
+    with db() as (_c, cur):
+        from evvel_yeni_depo_api import acilis_birimi
+        return {"satirlar": [{**x, "birim_adi": acilis_birimi(x["koli_ici"])} for x in ac_eksik_listesi(cur)]}
+
+
 @router.post("/ac-eksik/dus")
 def ac_eksik_dus(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(default=None)):
     with db() as (_c, cur):
