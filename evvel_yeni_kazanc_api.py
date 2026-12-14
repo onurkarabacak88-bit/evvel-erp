@@ -83,8 +83,9 @@ def kazanc_ozet(ay: Optional[str] = None):
             d["toplam"] = _r(d.get("toplam")) - kira_tam + d["kira"]
         gelir = _r(g["toplam"])
         gider = _r(d.get("toplam"))
-        if g.get("gizle") and not gider:
-            continue   # B13: hareketsiz PASİF şube görünmez (gideri varsa görünür — gizli maliyet olmasın)
+        if (g.get("gizle") or (g.get("pasif") and not gelir)) and not gider:
+            continue   # adım 173 (sahip 14 Ara "Alsancak kapalı, artık hiçbir konuda yok"): geliri ve gideri olmayan PASİF şube satırı yok —
+            # Gelir'in 'gizle'si geçen ayın karşılaştırması yüzünden düşmüyordu. B13: hareketsiz PASİF şube görünmez (gideri varsa görünür — gizli maliyet olmasın)
         uyarilar = []
         if gelir > 0 and not d.get("mal"):
             uyarilar.append("Mal tüketimi 0 (akşam bar sayımı yok) — kazanç ve ödenecek KDV olduğundan YÜKSEK görünür")
