@@ -208,7 +208,7 @@ export default function ToptanciModulu({ onToast }) {
         ...(t.vadesi_gecen ? [{ etiket: 'Vadesi geçen', deger: fmt(t.vadesi_gecen), renk: R.kirmizi }] : [])],
       not: [bilinmeyen.length ? `${bilinmeyen.length} teslimin tutarı bilinmiyor ya da eksik tahminli — aşağıdan tıklayıp gir` : null,
         t.vadesi_belirsiz ? `${fmt(t.vadesi_belirsiz)} ₺ borcun vadesi tanımsız (açılış ya da vade günü girilmemiş) — Tanımlar → Toptancılar` : null,
-        t.sapma_sayi ? `⚠ ${t.sapma_sayi} teslimde kesin tutar tahminden %30+ farklı` : null].filter(Boolean).join(' · ') || null,
+        t.sapma_sayi ? `⚠ ${t.sapma_sayi} teslimde kesin tutar tahminden %5+ farklı` : null].filter(Boolean).join(' · ') || null,
       listeBaslik: 'Mal nereye gitti · ödeme nereden çıktı',
       satirlar: [
         ...(t.sube_dagilim || []).map((d) => ({ ad: `📍 ${gelenMal(d.sube)} (${d.sayi} teslim)`, tutar: `${fmt(d.tutar)} ₺`, detay: 'Tıkla → yalnız bu şubenin teslimleri',
@@ -297,7 +297,7 @@ export default function ToptanciModulu({ onToast }) {
                   {t.bilinmeyen_sayi > 0 && <Cip tur="kirmizi">{t.bilinmeyen_sayi} teslimin tutarı yok</Cip>}
                   {t.eksik_tahmin_sayi > 0 && <Cip tur="sari">{t.eksik_tahmin_sayi} teslimde fiyatsız kalem</Cip>}
                   {t.vadesi_belirsiz > 0 && <Cip>vadesi tanımsız {fmt(t.vadesi_belirsiz)}</Cip>}
-                  {t.sapma_sayi > 0 && <Cip tur="sari">⚠ {t.sapma_sayi} tutar tahminden %30+ farklı</Cip>}
+                  {t.sapma_sayi > 0 && <Cip tur="sari">⚠ {t.sapma_sayi} tutar tahminden %5+ farklı</Cip>}
                   {t.fatura_tekrar_sayi > 0 && <span title="Aynı fatura birden fazla teslimi kapsıyorsa sorun yok; değilse mükerrer ödeme olmasın"><Cip tur="sari">⚠ {t.fatura_tekrar_sayi} teslimde aynı fatura no</Cip></span>}
                   {(() => { const n = t.hareketler.filter((h) => h.tur === 'teslim' && h.belge_eksik).length; return n > 0 ? <Cip tur="kirmizi">📎❌ {n} faturalı teslimin belgesi yok</Cip> : null; })()}
                   {(() => { const n = t.hareketler.filter((h) => h.tur === 'teslim' && !h.iptal && !h.eski_defter && h.kesin_kaynak === 'şube').length; return n > 0 ? <Cip tur="sari">✔ {n} şube tutarı onay bekliyor</Cip> : null; })()}
