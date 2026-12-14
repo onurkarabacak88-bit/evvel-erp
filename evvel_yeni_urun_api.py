@@ -33,8 +33,8 @@ from evvel_yeni_cekirdek import aktor as _aktor, bekleyen_is_kaydet
 
 router = APIRouter(prefix="/api/evvel-yeni/urun", tags=["evvel-yeni-urun"])
 log = logging.getLogger(__name__)
-BIRIMLER = ("adet", "paket", "kutu", "şişe", "rulo")      # sayım birimi (tam sayı); kg / lt miktar zinciri ondalığa geçince
-FATURA_BIRIMLER = ("adet", "paket", "kutu", "koli", "şişe", "rulo")
+BIRIMLER = ("adet", "paket", "fişek", "kutu", "şişe", "rulo")   # fişek: adım 175f (sahip 14 Ara "kapakları fişek olarak say")      # sayım birimi (tam sayı); kg / lt miktar zinciri ondalığa geçince
+FATURA_BIRIMLER = ("adet", "paket", "fişek", "kutu", "koli", "şişe", "rulo")
 TAKIPLER = ("sayim", "acilinca", "gununde")   # gununde (pasta, sahip P1 20 Eki): depoya girdiği an tüketilir — sayılmaz, açılmaz
 KDV_ORANLARI = (Decimal("0"), Decimal("0.01"), Decimal("0.10"), Decimal("0.20"))
 SURUM = 5
@@ -433,6 +433,11 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         birim_alanlari = {"birim", "fatura_ici", "fatura_birim"}
         if "koli" in (e.get("fatura_birim"), yeni.get("fatura_birim")):   # fatura KOLİ ise koli_ici fiyat çevrimidir (_cevrim) → kilitli kalır
             birim_alanlari.add("koli_ici")
+        # adım 175f: paket ↔ fişek YALNIZ AD değişikliği (aynı paket içi tane) — eski adetlerin anlamı aynı, kilit dışı
+        if {e.get("birim"), yeni["birim"]} == {"paket", "fişek"} and "sayim_ici" not in degisen:
+            birim_alanlari.discard("birim")
+            if {e.get("fatura_birim"), yeni.get("fatura_birim")} <= {"paket", "fişek", None}:
+                birim_alanlari.discard("fatura_birim")
         if birim_alanlari & set(degisen):
             try:
                 from evvel_yeni_moduller import acik as _acik
