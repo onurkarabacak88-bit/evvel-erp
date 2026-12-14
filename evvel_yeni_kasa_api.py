@@ -1960,7 +1960,10 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
     if not kor:   # B29 (Fable 22 Eki): panel yazımı BEYAN — gider/avansla TEK kural (sahip 20 Eki: eksiye düşse de yazılır, merkez
         #            Kasa'da görür). Doğruluğu akşam kör sayım + alanın "aldım" onayı kurar; açık günde satış nakdi henüz yokken
         #            öğlen ara teslimi ve kapanıştaki teslim (bütün kapanış!) reddediliyordu.
-        _eksi_denetle(_olaylar(kayit + yeniler), cikan, gun, C)
+        _kd = kayit
+        if t == "cozum" and kanal:   # adım 174b: kanal düzeltmesinin kapanış payı da denetime girsin (nakit_yazilmamis'te −t tek başına sahte 'eksi' doğuruyordu)
+            _kd = [{**x, "tutar": int(x["tutar"]) - kanal[1]} if x["id"] == kanal[0]["id"] else x for x in kayit]
+        _eksi_denetle(_olaylar(_kd + yeniler), cikan, gun, C)
 
     if evo_yerine:
         _yaz(cur, "iptal", _bugun().isoformat(), kim,
