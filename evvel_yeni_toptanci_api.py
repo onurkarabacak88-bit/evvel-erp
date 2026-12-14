@@ -67,7 +67,7 @@ def toptanci_hazirla(cur) -> None:
     if _HAZIR:
         return
     if (__import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_toptanci_belge", "idx_ey_top_belge", "ey_urun_fiyat_gecmis", "ey_toptanci_teslim",
-                                                    "idx_ey_top_teslim_sube_gun")
+                                                    "idx_ey_top_teslim_sube_gun", "ey_urun_fiyat_gecmis_iptal")   # adım 169b: yeni tablo da kısa yolda sorulur
             and _kolon_var(cur, "ey_toptanci_belge", "iptal_zaman") and _kolon_var(cur, "ey_toptanci", "vade_gun")
             and _kolon_var(cur, "ey_toptanci_teslim", "fatura_istek_zaman")):
         _HAZIR = True
