@@ -4,7 +4,7 @@
 // Kullanımda / Bitti YOK (istisna 4). Taslak tablette (iş gününe bağlı). Sunucu: evvel_yeni_panel_api.urun_ac.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../utils/api';
-import { adetAyarla, AdetGirdi, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
+import { adetAyarla, AdetGirdi, AcilisDugmesi, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
 
 
 export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir }) {
@@ -142,6 +142,7 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
             return (
               <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 6, borderRadius: 10, background: n ? 'rgba(34,197,94,.1)' : C.bg2, opacity: u.aktif ? 1 : 0.6 }}>
                 <span style={{ flex: 1, fontWeight: 700, fontSize: 16 }}>{u.ad}{!u.aktif && ' 🚫'} <span style={{ color: C.soluk, fontSize: 12, fontWeight: 500 }}>{u.kategori}</span> <BirimCipi u={u} /></span>
+                <AcilisDugmesi u={u} ekle={(k) => art(u.id, k)} />
                 <AdetGirdi n={n} azalt={() => art(u.id, -1)} artir={() => art(u.id, 1)} genislik={90} font={32} yaz={(v) => degis(u.id, v)} />
               </div>
             );
@@ -179,6 +180,7 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
                 return (
                   <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 6, borderRadius: 10, background: n ? 'rgba(34,197,94,.1)' : C.bg2, opacity: u.aktif ? 1 : 0.6 }}>
                     <span style={{ flex: 1, fontWeight: 700, fontSize: 16 }}>{u.ad}{!u.aktif && ' 🚫'} <BirimCipi u={u} /></span>
+                    <AcilisDugmesi u={u} ekle={(k) => art(u.id, k)} />   {/* adım 178: '+1 fişek (50)' · '+1 paket (6)' · '+1 koli (12)' */}
                     <AdetGirdi n={n} azalt={() => art(u.id, -1)} artir={() => art(u.id, 1)} genislik={90} font={32}
                       yaz={(v) => degis(u.id, v)} />   {/* ortak − adet + (F#51) */}
                   </div>

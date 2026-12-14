@@ -687,7 +687,8 @@ def koli_eksigi(u: Optional[dict], konum: str, fark: int) -> int:
 def acilis_birimi(k) -> str:
     """PUBLIC (sahip 14 Ara "ürün açta koli olarak değil fişekte 50 adet vardır"): açılan birimin adı — bardak fişeği (≥50 tane) 'fişek',
     Redbull / su / süt 'koli'. Yalnız yazı; hesap koli_ici ile."""
-    return "fişek" if int(k or 0) >= 50 else "koli"
+    k = int(k or 0)
+    return "fişek" if k >= 50 else "paket" if 1 < k <= 6 else "koli"   # sahip 14 Ara: soda bara 6'lı (paket) girer
 
 
 def koli_payi(k) -> int:

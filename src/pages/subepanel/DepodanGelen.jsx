@@ -5,7 +5,7 @@
 // Sunucu: evvel_yeni_panel_api.depodan_kabul → Depo kabul_yaz (tek işlem). Sök-tak: Depo modülü kapalıysa ekran "kapalı" der.
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../utils/api';
-import { BirimCipi, olagandisiSor, C, Hero, KisiPin, Modal, ModulKapali, panelHata, taslakKaldir, taslakOku, taslakYaz, yeniIstek, birimAciklama } from './ortak';
+import { BirimCipi, olagandisiSor, C, Hero, KisiPin, Modal, ModulKapali, panelHata, taslakKaldir, taslakOku, taslakYaz, yeniIstek, birimAciklama, acilisAd } from './ortak';
 import { tarihNokta } from '../../utils/trTarih';
 
 export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
@@ -112,7 +112,7 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   {Number(k.koli_ici || 0) > 1 && (k.birim || 'adet') === 'adet' && [1, 2].map((x) => (
                     <button key={x} type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }}
-                      onClick={() => art(k.bag, x * k.koli_ici)}>+{x} {k.koli_ici >= 50 ? 'fişek' : 'koli'} ({x * k.koli_ici})</button>))}
+                      onClick={() => art(k.bag, x * k.koli_ici)}>+{x} {acilisAd(k.koli_ici)} ({x * k.koli_ici})</button>))}
                   {(k.birim || 'adet') !== 'adet' && <button type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }} onClick={() => art(k.bag, 1)}>+1 {k.birim}</button>}
                   {birimAciklama(k, s.n) && <span style={{ fontSize: 13, fontWeight: 700, color: C.sari }}>📦 {birimAciklama(k, s.n)}</span>}
                 </div>

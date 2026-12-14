@@ -202,13 +202,21 @@ export function BirimCipi({ u }) {
 }
 // 📦 adım 177 (sahip 14 Ara sevk farkı: kapak TANE yazıldı, maden suyu koli/adet karıştı): sayının BİRİMLE açıklaması TEK yer —
 // "12 adet = 1 koli" · "3 fişek = 300 tane" · bardak "50 adet = 1 fişek". Gönderilecek + Depodan Gelen aynı yazıyı gösterir.
+// açılış birimi adı — bardak fişeği (50) · soda 6'lı paket · su / süt / Redbull koli (sahip 14 Ara) — sunucu acilis_birimi ile aynı
+export function acilisAd(k) { const x = Number(k || 0); return x >= 50 ? 'fişek' : x > 1 && x <= 6 ? 'paket' : 'koli'; }
+// ürün aç / teslim '+1 fişek (50)' düğmesi — adet birimli, koli içi bilinen ürün
+export function AcilisDugmesi({ u, ekle }) {
+  const k = Number(u?.koli_ici || 0);
+  if (k <= 1 || (u?.birim || 'adet') !== 'adet') return null;
+  return <button type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13, whiteSpace: 'nowrap' }} onClick={() => ekle(k)}>+1 {acilisAd(k)} ({k})</button>;
+}
 export function birimAciklama(u, n) {
   const b = u?.birim || 'adet';
   const x = Number(n || 0);
   if (!x) return '';
   if (b !== 'adet' && u?.sayim_ici) return `${x} ${b} = ${x * u.sayim_ici} tane`;
   const k = Number(u?.koli_ici || 0);
-  if (k > 1) { const ad = k >= 50 ? 'fişek' : 'koli'; const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
+  if (k > 1) { const ad = acilisAd(k); const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
     return `${x} adet = ${tam ? `${tam} ${ad}` : ''}${tam && art ? ' + ' : ''}${art ? `${art} tane` : ''}`; }
   return '';
 }

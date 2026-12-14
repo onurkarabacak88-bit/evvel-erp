@@ -240,13 +240,17 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
 // Yapılacak işler ile TEK kaynak (/bar/ac-eksik/liste), aynı düğmeler.
 function AcEksikListesi({ onToast, onDegisti }) {
   const [l, setL] = useState(null);
+  const [n, setN] = useState({});   // adım 178: önerilen (50) hazır gelir, gerekirse elle düzeltilir
   const yukle = useCallback(() => { api('/evvel-yeni/bar/ac-eksik/liste').then((r) => setL(r.satirlar || [])).catch(() => setL([])); }, []);
   useEffect(() => { yukle(); }, [yukle]);
   if (!l || !l.length) return null;
   const yap = async (x, dus) => {
     if (!dus && !(await sor({ soru: `${x.sube} · ${x.urun} · ${tKisa(x.gun)}: sayım hatası mı?`, ipucu: 'Listeden kalkar, stoğa dokunulmaz.', tamam: 'Sayım hatası' }))) return;
     try {
-      const r = await api(`/evvel-yeni/bar/ac-eksik/${dus ? 'dus' : 'yoksay'}`, { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, ...(dus ? { adet: x.oneri } : {}) } });
+      const k_ = `${x.sube_id}${x.gun}${x.urun_id}`;
+      const a = Number(n[k_] ?? x.oneri);
+      if (dus && (!a || a < x.eksik)) { onToast?.(`En az ${x.eksik} adet olmalı (akşam sayımı bu kadar fazla)`); return; }
+      const r = await api(`/evvel-yeni/bar/ac-eksik/${dus ? 'dus' : 'yoksay'}`, { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, ...(dus ? { adet: a } : {}) } });
       onToast?.(r?.mesaj || 'Tamam'); yukle(); onDegisti?.();
     } catch (e) { onToast?.(e.message); }
   };
@@ -259,7 +263,10 @@ function AcEksikListesi({ onToast, onDegisti }) {
           <span style={{ flex: 1, minWidth: 240 }}><b>{x.sube} · {x.urun} · {tKisa(x.gun)}</b>
             <span style={{ color: R.not }}> — sabah {x.acilis} + açılan {x.acilan} → akşam {x.kapanis}: {x.eksik} fazla · {x.koli_ici > 1 ? `${x.oneri / x.koli_ici} ${x.birim_adi} (${x.oneri} adet), ${x.satilan} satılmış` : `${x.oneri} adet`}</span></span>
           {yapabilir('depo.sayim.islem') && <>
-            <Dugme kucuk ana onClick={() => yap(x, true)}>{x.oneri} adet düş</Dugme>
+            <input inputMode="numeric" value={n[`${x.sube_id}${x.gun}${x.urun_id}`] ?? x.oneri} title="Düşülecek adet — gerekirse düzelt"
+              onChange={(e) => setN((o) => ({ ...o, [`${x.sube_id}${x.gun}${x.urun_id}`]: e.target.value.replace(/\D/g, '').slice(0, 5) }))}
+              style={{ ...ALAN, width: 70, textAlign: 'center', fontWeight: 800 }} />
+            <Dugme kucuk ana onClick={() => yap(x, true)}>adet düş</Dugme>
             <Dugme kucuk onClick={() => yap(x, false)}>Sayım hatası</Dugme></>}
         </div>))}
     </div>
