@@ -1291,7 +1291,12 @@ def _fiyatlar_yeni(cur) -> dict:
             uid = str(u["id"])
             f = fiyat_bilgi(cur, uid)
             e = elle.get(uid)
-            satir.append({"id": uid, "ad": u["ad"], "gecerli": _tl_sayi(f["kurus"]) if f else None, "kaynak": f["kaynak"] if f else None,
+            son = None   # adım 172 (sahip "ürün bazlı artış izi göremiyorum"): kartta SON değişim — geçerli fiyat ↔ bir gün önce geçerli olan (TEK kural)
+            if f and f.get("tarih"):
+                p0 = fiyat_bilgi(cur, uid, date.fromisoformat(f["tarih"]) - timedelta(days=1))
+                if p0 and p0["kurus"] and p0["kurus"] != f["kurus"]:
+                    son = {"tarih": f["tarih"], "onceki": _tl_sayi(p0["kurus"]), "yuzde": round((f["kurus"] - p0["kurus"]) * 100 / p0["kurus"], 1)}
+            satir.append({"id": uid, "ad": u["ad"], "gecerli": _tl_sayi(f["kurus"]) if f else None, "kaynak": f["kaynak"] if f else None, "son_degisim": son,
                           "birim": u.get("birim") or "adet", "koli": u.get("koli_ici"),
                           "elle": _tl_sayi(int(e["birim"])) if e else None, "elle_kim": e.get("girilen") if e else None,
                           "son_alis": None, "katalog": None, "toptanci": top_f.get(uid, [])})
