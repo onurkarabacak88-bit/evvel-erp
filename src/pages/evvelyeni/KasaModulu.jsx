@@ -282,7 +282,7 @@ function HareketSatir({ h, cepAd, onIptal, onTeyit, onFis }) {
   let ust = '', alt = '', tutar = fmt(h.tutar), renk = R.krem, cip = null, cipTur = 'bakir';
   if (h.tur === 'acilis') { ust = cepAd(h.cep); alt = '1 Ekim açılış bakiyesi'; renk = R.yesil; tutar = `+${tutar}`; }
   if (h.tur === 'kapanis') {
-    ust = cepAd(h.cep); alt = `Şube panelinden · kart/online ${fmt(h.kart)} ₺ bankaya geçer, nakde girmez${h.cift_kayit ? ` · ⚠ nakit ${fmt(h.cift_kayit)} ₺ düşüldü (kartla ödenmiş, nakit olarak da yazılmıştı — ${(h.cift_kayit_iz || []).map((z) => z.kim).join(', ')})` : ''}`;
+    ust = cepAd(h.cep); alt = `Şube panelinden · kart/online ${fmt(h.kart)} ₺ bankaya geçer, nakde girmez${h.cift_kayit > 0 ? ` · ⚠ nakit ${fmt(h.cift_kayit)} ₺ düşüldü (kartla ödenmiş, nakit olarak da yazılmıştı — ${(h.cift_kayit_iz || []).map((z) => z.kim).join(', ')})` : ''}${h.cift_kayit < 0 ? ` · ✎ nakit ${fmt(-h.cift_kayit)} ₺ eklendi (kapanışa yazılmamış nakit satış — ${(h.cift_kayit_iz || []).map((z) => z.kim).join(', ')})` : ''}`;
     renk = R.yesil; tutar = `+${tutar}`; cipTur = 'yesil';
     cip = h.durum === 'onaylandi' ? <Cip tur="yesil">onaylandı</Cip> : <Dugme kucuk ana onClick={() => onTeyit(h.id)}>Onayla</Dugme>;
   }
@@ -475,7 +475,7 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
         }
         if (tip === 'coz') {
           body.fark_id = form.id; body.sebep = d.sebep; body.sorumlu = d.sorumlu; body.not = d.not;
-          if (d.sebep === 'kartla' && String(d.tutar || '').trim()) body.tutar = String(d.tutar).trim();   // kısmi (sunucu TrTutar okur)
+          if ((d.sebep === 'kartla' || d.sebep === 'nakit_yazilmamis') && String(d.tutar || '').trim()) body.tutar = String(d.tutar).trim();   // kısmi (sunucu TrTutar okur)
           if (d.sebep === 'teslim_edildi') { body.hedef = d.patron; body.teslim_eden = d.teslim_eden; }   // sahip 31 Eki (patron ayrı alan — d.hedef başka formlar için ön seçili; patron boşken düğme kapalı): para patronun cebine
         }
         await api('/evvel-yeni/kasa/hareket', { method: 'POST', body });
@@ -635,6 +635,9 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
               <Alan etiket="Kim verdi?"><input value={d.teslim_eden || ''} onChange={set('teslim_eden')} style={alanStil} placeholder="ör. Mehmet Uçak" /></Alan>
             </div>
           )}
+          {d.sebep === 'nakit_yazilmamis' && (
+            <Alan etiket={`Kapanışa yazılmamış nakit satış (boş = ${fmt(Math.abs(fark.kalan ?? fark.f))})`}><input inputMode="decimal" value={d.tutar || ''} onChange={set('tutar')} style={alanStil} placeholder={String(Math.abs(fark.kalan ?? fark.f))} /></Alan>
+          )}
           {d.sebep === 'kartla' && (
             <Alan etiket={`Kartla ödenen tutar (boş = ${fmt(Math.abs(fark.kalan ?? fark.f))})`}><input inputMode="decimal" value={d.tutar || ''} onChange={set('tutar')} style={alanStil} placeholder={String(Math.abs(fark.kalan ?? fark.f))} /></Alan>
           )}
@@ -642,7 +645,7 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
           {fark.sayim_notu && <div style={{ fontSize: 12, color: R.not }}>🕗 {fark.sayim_notu}</div>}
           {fark.defter_eksi && <div style={{ fontSize: 12.5, color: R.kirmizi }}>⚠ Sayım anında defter EKSİDEYDİ — önceki bir çözüm ya da teslim yanlış olabilir.</div>}
           {d.sebep && (() => { const s = fark.sebep_secenekleri.find((z) => z.kod === d.sebep); return s?.etki ? <div style={{ padding: '8px 12px', borderRadius: 9, fontSize: 12.5, background: R.girinti }}>📒 {s.etki}</div> : null; })()}
-          <Alan etiket="Açıklama" ipucu={['kayip', 'harcandi', 'bulundu', 'ekstre_dogru', 'kartla', 'teslim_edildi'].includes(d.sebep) ? 'Bu sebepte zorunlu (ne oldu / nerede bulundu?)' : null}><input value={d.not || ''} onChange={set('not')} style={alanStil} /></Alan>
+          <Alan etiket="Açıklama" ipucu={['kayip', 'harcandi', 'bulundu', 'ekstre_dogru', 'kartla', 'teslim_edildi', 'nakit_yazilmamis'].includes(d.sebep) ? 'Bu sebepte zorunlu (ne oldu / nerede bulundu?)' : null}><input value={d.not || ''} onChange={set('not')} style={alanStil} /></Alan>
         </>)}
 
         {tip === 'iptal' && (<>

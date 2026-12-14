@@ -121,7 +121,8 @@ SEBEPLER = {
     "ekstre_dogru": "Ekstre doğru — masraf / komisyon / eksik kayıt",   # Fable (21 Eki): banka eksiğinde döngüsüz yol
     "kartla": "Kartla ödenmiş, nakit olarak da yazılmış (çift kayıt)",   # sahip (21 Eki): kart ZATEN çekildi → POS toplamı doğru; yalnız fazla nakit düşer
     "teslim_edildi": "Patrona elden verildi, kaydı girilmemiş",   # sahip 31 Eki (Köyceğiz 29.10 10.000): fark kapanır, para PATRONUN cebine geçer
-    "barem": "Barem içi (40 ₺ altı) — kendiliğinden",   # E1: yalnız sistem yazar (gerçek çözüm kaydı yok)
+    "barem": "Barem içi (40 ₺ altı) — kendiliğinden",
+    "nakit_yazilmamis": "Kapanışa yazılmamış nakit satış (ciro düzeltildi)",   # adım 174 (sahip 14 Ara, Tema 15.11 nakit 0): kartla'nın aynası   # E1: yalnız sistem yazar (gerçek çözüm kaydı yok)
 }
 
 
@@ -463,7 +464,7 @@ def _etki(o: dict, C: dict) -> List[dict]:
     if t == "cozum":
         f, sb = int(v.get("f", 0)), v.get("sebep")
         r = [{"cep": ACIK, "d": -f, "etiket": "Fark çözüldü"}]
-        if sb in ("bulundu", "kartla"):   # kartla: aynı işlemde o günün kapanış nakdi −f (çift kayıt düzeltmesi) → çekmecede net 0
+        if sb in ("bulundu", "kartla", "nakit_yazilmamis"):   # nakit_yazilmamis: kapanış nakdi +t, çözüm −t aynı gün (net 0) · kartla: aynı işlemde o günün kapanış nakdi −f (çift kayıt düzeltmesi) → çekmecede net 0
             r.append({"cep": v.get("cep"), "d": f, "etiket": "Fark çözüldü · " + SEBEPLER[sb]})
         elif sb == "subede":
             r.append({"cep": v.get("sube_cep"), "d": f, "etiket": "Fark çözüldü · " + SEBEPLER[sb]})
@@ -1526,7 +1527,7 @@ def acik_defter():
         brm = sum(x["f"] for x in fl if x["tarih"] == d and x.get("barem"))   # E1: barem içi (açık kovaya girmez)
         cz = [o for o in ol if o["olay"] == "cozum" and o["gun"] == d]
         geri = sum(int(o["veri"].get("f", 0)) for o in cz if o["veri"].get("sebep") in ("bulundu", "subede"))   # Codex: defter gerçekten değişti
-        kab = sum(abs(int(o["veri"].get("f", 0))) for o in cz if o["veri"].get("sebep") in ("kabul", "ekstre_dogru", "kartla"))   # Codex: yönler birbirini silmesin
+        kab = sum(abs(int(o["veri"].get("f", 0))) for o in cz if o["veri"].get("sebep") in ("kabul", "ekstre_dogru", "kartla", "nakit_yazilmamis"))   # Codex: yönler birbirini silmesin
         bas_ = sum(abs(int(o["veri"].get("f", 0))) for o in cz if o["veri"].get("sebep") == "baslangic")
         kay = sum(int(o["veri"].get("f", 0)) for o in cz if o["veri"].get("sebep") == "kayip")
         har = sum(int(o["veri"].get("f", 0)) for o in cz if o["veri"].get("sebep") == "harcandi")
@@ -1575,7 +1576,8 @@ def _sebep_secenekleri(x: dict, ol: Optional[List[dict]] = None, C: Optional[dic
         kartla = ["kartla"] if (x["tur"] == "sayim" and str(x["cep"]).startswith("sube:")) else []
         teslim_ed = ["teslim_edildi"] if (x["tur"] == "sayim" and str(x["cep"]).startswith("sube:")) else []   # sahip 31 Eki: unutulan ara teslim
         return (["ekstre_dogru", "bulundu"] if banka else ["bulundu"] + kartla + teslim_ed + (["subede"] if x["tur"] == "teslim" else []) + ["harcandi", "kayip"]) + ilk
-    return ["kabul", "bulundu"] + ilk
+    yazilmamis = ["nakit_yazilmamis"] if (x["tur"] == "sayim" and str(x["cep"]).startswith("sube:")) else []   # adım 174
+    return ["kabul", "bulundu"] + yazilmamis + ilk
 
 
 def _sebep_etkisi(s: str, x: dict, C: dict) -> str:
@@ -1599,6 +1601,9 @@ def _sebep_etkisi(s: str, x: dict, C: dict) -> str:
         return (f"⚠ Önce POS gün sonu raporu / slip ile DOĞRULA (personel notu tek başına kanıt değil). O günün kapanışında NAKİT "
                 f"AZALIR (girdiğin tutar kadar; boşsa {t}); kart / POS toplamına DOKUNULMAZ — kart zaten çekildi, POS cihazı toplamı doğru. "
                 "Aynı satış iki kez yazıldığı için ciro da bu kadar düşer. Kayıp sayılmaz. Tutar farktan azsa kalan açık kalır.")
+    if s == "nakit_yazilmamis":
+        return (f"O günün kapanışında NAKİT ARTAR (girdiğin tutar kadar; boşsa {t}) — fazla para o günün yazılmamış nakit satışıdır; "
+                "defter / sayım DEĞİŞMEZ (aynı gün +t kapanış, −t çözüm), ciro düzelir. Kasa fazlası sayılmaz. Tutar farktan azsa kalan açık kalır.")
     if s == "teslim_edildi":
         return (f"Şubenin defteri ve sayımları DEĞİŞMEZ (para çekmeceden zaten çıkmış); {t} seçtiğin patronun cebine girer, açık fark kapanır. "
                 "Kim verdi ve açıklama zorunlu.")
@@ -1888,7 +1893,7 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
             raise HTTPException(409, "Bu fark zaten kapanmış")
         if body.sebep not in _sebep_secenekleri(x, ol, C):
             raise HTTPException(400, "Bu fark için geçersiz sebep")
-        if body.sebep in ("kayip", "harcandi", "bulundu", "ekstre_dogru", "kartla", "teslim_edildi") and not (body.not_ or "").strip():
+        if body.sebep in ("kayip", "harcandi", "bulundu", "ekstre_dogru", "kartla", "teslim_edildi", "nakit_yazilmamis") and not (body.not_ or "").strip():
             raise HTTPException(400, "Bu sebepte kısa açıklama zorunlu (ne oldu / nerede bulundu?)")
         hedef_cep = None
         if body.sebep == "teslim_edildi":   # Fable: patronsuz yazılmaz (para hiçbir cepte görünmezdi) · panel bu sebebi göremez
@@ -1904,12 +1909,15 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
             raise HTTPException(400, "Fark, oluştuğu günden önce kapatılamaz")
         cf = x["kalan"]   # kısmi kapanmış farkta kalan
         kanal = None
-        if body.sebep == "kartla":
+        if body.sebep in ("kartla", "nakit_yazilmamis"):
+            # adım 174 nakit_yazilmamis (fazla, cf < 0): kartla'nın aynası — kapanış nakdi +t, çözüm −t aynı gün
+            ters = body.sebep == "nakit_yazilmamis"
+            cf_mutlak = -cf if ters else cf
             # ÇİFT KAYIT (sahip 21 Eki): kart zaten çekildi → o günün kapanış NAKDİ −t (POS'a dokunulmaz); çözüm cebe +t AYNI GÜN
             # (çekmecede net 0, sayım bozulmaz) → Gelir / Satış ciroyu TEK kanal kuralından doğru görür
-            kt = _kurus(body.tutar) if body.tutar is not None else cf
-            if kt <= 0 or kt > cf:
-                raise HTTPException(400, f"Tutar 0'dan büyük ve kalan farktan ({_tl(cf)}) küçük ya da eşit olmalı")
+            kt = _kurus(body.tutar) if body.tutar is not None else cf_mutlak
+            if kt <= 0 or kt > cf_mutlak:
+                raise HTTPException(400, f"Tutar 0'dan büyük ve kalan farktan ({_tl(cf_mutlak)}) küçük ya da eşit olmalı")
             kap = [h for h in kayit if h["tur"] == "kapanis" and h["cep"] == x["cep"] and h["is_gunu"] == x["tarih"]
                    and (h["veri"] or {}).get("eski_kaynak") != "evo_taslak"]
             kap.sort(key=lambda h: (h.get("durum") != "onaylandi", h.get("_sira") or ""))   # onaylı önce
@@ -1918,10 +1926,10 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
             if (kap[0]["veri"] or {}).get("sayimdan_sonra"):
                 raise HTTPException(409, "Bu günün kapanışı sayımdan SONRA geldi ve deftere yazılmadı — bu fark ondan doğmaz; "
                                          "ciro beyanı için kapanışı merkezden düzelt")
-            if kapanis_kanallari(kap[0])[0] < kt:
+            if not ters and kapanis_kanallari(kap[0])[0] < kt:
                 raise HTTPException(409, f"O günün kapanış nakdi {_tl(kapanis_kanallari(kap[0])[0])} — daha büyük tutar karta aktarılamaz")
-            kanal = (kap[0], kt)
-            cf, gun = kt, x["tarih"]
+            kanal = (kap[0], -kt if ters else kt)
+            cf, gun = (-kt if ters else kt), x["tarih"]
         # Codex (21 Eki): defteri DEĞİŞTİREN çözüm, o cebin daha sonraki bir sayımının ÖNCESİNE yazılırsa o sayımın dengesi bozulur
         degisen = {"bulundu": x["cep"], "subede": x.get("sube_cep"), "teslim_edildi": hedef_cep}.get(body.sebep)   # patron cebi sonradan sayıldıysa tarih ileri   # kartla: net 0 (kapanış −t + çözüm +t aynı gün)
         if degisen in kilit and gun < kilit[degisen]:
@@ -1973,7 +1981,7 @@ def _kanal_duzelt(cur, h: dict, t: int, kim: str, cozum_id: str) -> None:
     Sahip (21 Eki): kart ZATEN çekildi → POS cihazı toplamı doğru; POS'u artırmak kartta sahte açık doğururdu. POS / otomatik yatış
     DEĞİŞMEZ. Kapanışın OKUNDUĞU alan değişir (geç kapanışta beyan · Fable) → Gelir / Satış ciroyu TEK kanal kuralından doğru görür."""
     v = dict(h["veri"] or {})
-    iz = {"tur": "cift_nakit", "tutar": t, "cozum_id": cozum_id, "kim": kim, "zaman": _simdi_iso()}
+    iz = {"tur": "cift_nakit" if t > 0 else "yazilmamis_nakit", "tutar": t, "cozum_id": cozum_id, "kim": kim, "zaman": _simdi_iso()}
     if v.get("sayimdan_sonra") and v.get("panel_sonradan"):
         son = dict(v["panel_sonradan"][-1])
         son["nakit"] = int(son.get("nakit", 0)) - t
@@ -2309,7 +2317,7 @@ def hareket_iptal_yaz(cur, hid: str, sebep: str, kim: str, avans_izni: bool = Fa
     ol_eski = _olaylar(hs)
     _ol = _olaylar([x for x in kayit if x["id"] != hid]) if h["tur"] == "sayim" else _olaylar(kayit)
     kilit, anlar = _sayim_kilidi(_ol), _sayim_anlari(_ol)
-    kartla = h["tur"] == "cozum" and (h["veri"] or {}).get("sebep") == "kartla"
+    kartla = h["tur"] == "cozum" and (h["veri"] or {}).get("sebep") in ("kartla", "nakit_yazilmamis")   # adım 174: ikisi de kanal düzeltmesi
     if h["tur"] != "sayim" and not kartla:   # kartla: kapanış −t + çözüm +t aynı gün, net 0 — geri alınınca da net 0 (Fable)
         # sahip 24 Eki + Codex: etkinin KENDİ anı (teslim çıkışı kayıt anı, alımı onay anı) sayımdan sonraysa o etki sayıma girmedi → serbest
         _kilit_denetle([(e["cep"], o["gun"]) for o in ol_eski for e in _etki(o, C)
