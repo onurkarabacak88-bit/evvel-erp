@@ -370,12 +370,14 @@ function Nerede({ onToast }) {
                   <td style={{ ...hucre, textAlign: 'left' }}>{s.ad}</td>
                   {subeK.map((k) => {
                     const b = s.bakiye[k.id];
+                    // adım 168: hareketi olmuş ürün 0'a indiyse "0" (bitti, amber); bu konuma hiç girmemişse "·"
+                    const bitti = !b && (s.hareketli || []).includes(k.id);
                     return (
                       <td key={k.id} style={{ ...hucre, textAlign: 'right', padding: 2 }}>
-                        <button type="button" onClick={() => izAc(s, k)} title={s.eski?.[k.id] != null ? `eski sistem: ${s.eski[k.id]}` : 'İzi aç'} style={{
+                        <button type="button" onClick={() => izAc(s, k)} title={s.eski?.[k.id] != null ? `eski sistem: ${s.eski[k.id]}` : bitti ? 'Kalmadı (0) — izi aç' : 'İzi aç'} style={{
                           width: '100%', border: 'none', background: b < 0 ? `color-mix(in srgb, ${R.kirmizi} 14%, transparent)` : 'transparent', cursor: 'pointer',
-                          font: 'inherit', ...num, fontWeight: b ? 700 : 400, color: b < 0 ? R.kirmizi : b ? 'var(--pi-ink)' : R.not, padding: '4px 6px', borderRadius: 6, textAlign: 'right',
-                        }}>{b || '·'}</button>
+                          font: 'inherit', ...num, fontWeight: b || bitti ? 700 : 400, color: b < 0 ? R.kirmizi : b ? 'var(--pi-ink)' : bitti ? R.amber : R.not, padding: '4px 6px', borderRadius: 6, textAlign: 'right',
+                        }}>{b || (bitti ? '0' : '·')}</button>
                         {b < 0 && isteyebilir && <button type="button" onClick={() => sayimIste(k, [s])} title="Bu ürünün sayımını şubeden iste"
                           style={{ border: 'none', background: 'transparent', color: R.kirmizi, cursor: 'pointer', fontSize: 11, padding: '0 4px', font: 'inherit' }}>📦 Sayım iste</button>}
                       </td>

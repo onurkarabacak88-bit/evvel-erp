@@ -829,6 +829,9 @@ def depo_ozet(evren: Optional[str] = None):
         s["bakiye"] = {k["id"]: B.get((s["urun_id"], k["id"]), 0) for k in konumlar}
         s["eski"] = {k["id"]: eski.get((s["urun_id"], k["id"])) for k in konumlar}
         s["eksi"] = [k for k, v in s["bakiye"].items() if v < 0]
+        # adım 168 (sahip 14 Ara "kalmamış yani 0 olan ürün nokta olarak gözüküyor"): bu konumda hiç hareketi OLMUŞ ürün 0'a
+        # inince ekran "0" yazar (bitti); hiç girmemişse "·" kalır. B yalnız hareketi olan (ürün, konum) çiftlerini taşır.
+        s["hareketli"] = [k["id"] for k in konumlar if (s["urun_id"], k["id"]) in B]
         eksi += len(s["eksi"])
     satirlar = [s for s in satirlar if any(s["bakiye"].values()) or s["kategori"] not in (ESLESMEYEN_GRUP, PASIF_GRUP)]
     return {"konumlar": [{**k, "son_sayim": (sayimlar.get(k["id"]) or {}).get("son").isoformat() if (sayimlar.get(k["id"]) or {}).get("son") else None,
