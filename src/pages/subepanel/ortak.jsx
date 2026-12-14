@@ -200,6 +200,18 @@ export function BirimCipi({ u }) {
     </span>
   );
 }
+// 📦 adım 177 (sahip 14 Ara sevk farkı: kapak TANE yazıldı, maden suyu koli/adet karıştı): sayının BİRİMLE açıklaması TEK yer —
+// "12 adet = 1 koli" · "3 fişek = 300 tane" · bardak "50 adet = 1 fişek". Gönderilecek + Depodan Gelen aynı yazıyı gösterir.
+export function birimAciklama(u, n) {
+  const b = u?.birim || 'adet';
+  const x = Number(n || 0);
+  if (!x) return '';
+  if (b !== 'adet' && u?.sayim_ici) return `${x} ${b} = ${x * u.sayim_ici} tane`;
+  const k = Number(u?.koli_ici || 0);
+  if (k > 1) { const ad = k >= 50 ? 'fişek' : 'koli'; const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
+    return `${x} adet = ${tam ? `${tam} ${ad}` : ''}${tam && art ? ' + ' : ''}${art ? `${art} tane` : ''}`; }
+  return '';
+}
 // "2 paket (100 tane)" — özet / onay satırları (karma birimde "adet" yazmasın); TEK yer utils/miktar (merkez Depo da kullanır)
 export { miktarYazi } from '../../utils/miktar';
 // 📦 OLAĞANDIŞI ADET SORUSU — TEK pencere (Ürün Aç · Fire · Sipariş · Depodan Gelen; adım 147/149). liste = [[urun, n], …] eşiği geçenler.

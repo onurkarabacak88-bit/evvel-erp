@@ -5,7 +5,7 @@
 // ya da "🚚 Yola çıkar" (kısmi → kalan merkeze döner). Sunucu: evvel_yeni_panel_api (/siparis, /siparisler, /gonderilecek) → Sipariş modülü.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../utils/api';
-import { BirimCipi, olagandisiSor, adetAyarla, AdetGirdi, C, Hero, KategoriKartlari, KisiPin, Modal, ModulKapali, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, yeniIstek, panelOku } from './ortak';
+import { BirimCipi, birimAciklama, olagandisiSor, adetAyarla, AdetGirdi, C, Hero, KategoriKartlari, KisiPin, Modal, ModulKapali, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, yeniIstek, panelOku } from './ortak';
 import { tarihNokta } from '../../utils/trTarih';
 
 const DURUM = {
@@ -298,7 +298,8 @@ export function Gonderilecek({ d, subeId, adaylar, bitti }) {
             return (
               // D2 (sim 24 Eki): KISMİ seçilince kutu araya giriyor, YOK alt satıra iniyordu → sabit ızgara, kutu yeri hep ayrılı (yanlış dokunma)
               <div key={k.yon_id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto auto 80px auto', gap: 8, alignItems: 'center', padding: 8, borderRadius: 10, background: s.tur ? 'rgba(34,197,94,.08)' : C.bg2 }}>
-                <span style={{ minWidth: 0, fontWeight: 700, fontSize: 16 }}>{k.ad} <span style={{ color: C.soluk }}>× {k.adet}</span></span>
+                <span style={{ minWidth: 0, fontWeight: 700, fontSize: 16 }}>{k.ad} <span style={{ color: C.soluk }}>× {k.adet}{k.birim && k.birim !== 'adet' ? ` ${k.birim}` : ''}</span>
+                  {birimAciklama(k, adetOf(k) ?? k.adet) && <span style={{ display: 'block', fontSize: 12.5, fontWeight: 600, color: C.sari }}>📦 {birimAciklama(k, adetOf(k) ?? k.adet)} — koyduğunu bu kadar yaz</span>}</span>
                 <button type="button" className={'sp-btn sp-orta' + (s.tur === 'var' ? ' sp-yesil' : '')} onClick={() => t('var', k.adet)}>VAR</button>
                 <button type="button" className={'sp-btn sp-orta' + (s.tur === 'kismi' ? ' sp-ana' : '')} onClick={() => t('kismi', '')}>KISMİ</button>
                 <input className="sp-in" style={{ width: 80, textAlign: 'center', fontSize: 20, visibility: s.tur === 'kismi' ? 'visible' : 'hidden' }} inputMode="numeric" placeholder="kaç?" value={s.n ?? ''}

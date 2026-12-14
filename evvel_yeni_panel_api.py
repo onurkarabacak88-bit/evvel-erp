@@ -445,7 +445,8 @@ def panel_durum(sube_id: str):
                     for _p in depo_yolda:
                         for _k in _p.get("kalemler") or []:
                             _u = _bk.get(str(_k.get("urun_id"))) or {}
-                            _k.update(birim=_u.get("birim"), sayim_ici=_u.get("sayim_ici"), paket_esik=paket_tane_esik(_u.get("birim"), _u.get("sayim_ici")))
+                            _k.update(birim=_u.get("birim"), sayim_ici=_u.get("sayim_ici"), koli_ici=_u.get("koli_ici"),   # adım 177: koli / fişek yardımcısı
+                                      paket_esik=paket_tane_esik(_u.get("birim"), _u.get("sayim_ici")))
                     depo_mu = depo_sube_id(cur) == str(sube_id)
             except Exception:  # noqa: BLE001
                 log.warning("panel durum: depo okunamadı", exc_info=True)

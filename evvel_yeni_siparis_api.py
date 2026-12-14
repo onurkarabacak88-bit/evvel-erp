@@ -501,6 +501,16 @@ def gonderilecek(cur, depo_sube: str) -> List[dict]:
         g["deneme"] = g["deneme"] or bool(y["deneme"])
         g["kalemler"].append({"yon_id": y["id"], "siparis_id": y["siparis_id"], "surum": y["surum"], "urun_id": k.get("urun_id"),
                               "ad": k.get("ad"), "adet": int(y["adet"]), "hazir": y.get("hazir"), "not": y.get("notu")})
+    # adım 177 (sahip 14 Ara sevk farkları 'niye böyle bir fark çıkıyor · düzelt'): hazırlayan birimi görsün — '12 adet = 1 koli', '3 fişek = 300 tane'
+    try:
+        idler = sorted({str(k["urun_id"]) for g in grup.values() for k in g["kalemler"] if k.get("urun_id")})
+        bil = __import__("evvel_yeni_urun_api").urun_bilgi(cur, idler) if idler else {}
+        for g in grup.values():
+            for k in g["kalemler"]:
+                u = bil.get(str(k.get("urun_id"))) or {}
+                k.update(birim=u.get("birim") or "adet", sayim_ici=u.get("sayim_ici"), koli_ici=u.get("koli_ici"))
+    except Exception:  # noqa: BLE001
+        log.warning("gönderilecek: birim bilgisi okunamadı", exc_info=True)
     return list(grup.values())
 
 
