@@ -1,6 +1,6 @@
 # gstack
 
-Use the `/browse` skill from gstack for all web browsing. Never use `mcp__claude-in-chrome__*` tools.
+Claude in Chrome (`mcp__claude-in-chrome__*`) may be used for web browsing (owner allowed, 14 Dec 2026).
 
 Available gstack skills:
 - /office-hours
