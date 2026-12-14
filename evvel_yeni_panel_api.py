@@ -1073,6 +1073,23 @@ def paket_tane_esik(birim: Optional[str], sayim_ici) -> Optional[int]:
     return max(int(sayim_ici), 10)
 
 
+MERKEZ_ESIK_KAT = 10
+
+
+def konum_paket_esik(cur, konum: str, birim: Optional[str], sayim_ici) -> Optional[int]:
+    """PUBLIC (adım 175d · sahip 14 Ara "merkez depoda sayımda izin vermiyor 100 geçiyor diye"): sayım ekranının paket/tane uyarı eşiği.
+    MERKEZ DEPODA gerçekten 100+ paket kapak olur → eşik 10 katı (8oz kapak 1.000 paket); şube ve bar aynı (paket_tane_esik)."""
+    e = paket_tane_esik(birim, sayim_ici)
+    if e and str(konum or "").startswith("depo:"):
+        try:
+            from evvel_yeni_tanim_api import depo_sube_id
+            if konum == f"depo:{depo_sube_id(cur)}":
+                return e * MERKEZ_ESIK_KAT
+        except Exception:  # noqa: BLE001
+            log.warning("panel: merkez depo okunamadı (eşik)", exc_info=True)
+    return e
+
+
 def supheli_esik(birim: Optional[str], sayim_ici, olagan) -> Optional[int]:
     """Bu adet ve üstü 'emin misin?' ister (Ürün Aç / Fire). Eşikler: paket içi tane (≥10) · ortancanın 10 katı (≥10) · birimi adet olmayanda 20."""
     adaylar = []
@@ -1966,7 +1983,8 @@ def _urun_sayim_durum(cur, sube_id: str) -> Optional[dict]:
                 "not": g.get("not"), "toplam": il["toplam"], "dolu": il["dolu"], "ustlenen": il["ustlenen"] if il["ustlenen_gecerli"] else None,
                 "dk": il["dk"], "durum": r["durum"], "mesaj": r.get("mesaj")}
     return {"onay_id": r["id"], "konum": konum, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "kapsam": g.get("kapsam"),
-            "not": g.get("not"), "urunler": [{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici", "paket_esik")} for u in g.get("urunler") or []],
+            "not": g.get("not"), "urunler": [{**{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici")},
+                                              "paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))} for u in g.get("urunler") or []],
             "gonderildi": g.get("sayilan") is not None, "sayilan": g.get("sayilan") if r["durum"] == "hata" else None,
             "durum": r["durum"], "mesaj": r.get("mesaj")}
 
@@ -2005,7 +2023,7 @@ def urun_sayim_istek(body: UrunSayimIstekBody, x_evvel_oturum: Optional[str] = H
         bil = urun_bilgi(cur, idler)
         pasta = [bil[u]["ad"] for u in idler if u in bil and gununde_tuketilir(bil[u])]
         urunler = [{"id": u, "ad": bil[u].get("ad"), "birim": bil[u].get("birim"), "sayim_ici": bil[u].get("sayim_ici"),
-                    "paket_esik": paket_tane_esik(bil[u].get("birim"), bil[u].get("sayim_ici"))}
+                    "paket_esik": konum_paket_esik(cur, konum, bil[u].get("birim"), bil[u].get("sayim_ici"))}
                    for u in idler if u in bil and not gununde_tuketilir(bil[u])]
         yok = len([u for u in idler if u not in bil])   # katalogda olmayan (eski kimlik / silinmiş) — sayılamaz, sessiz düşmesin
         if not urunler:
@@ -2047,7 +2065,7 @@ def _urun_sayim_tam_iste(konum: str, tur_: str, sid: str, body, jeton) -> dict:
             for u in k["urunler"]:
                 if (tur_ == "bar" and tezgahta_sayilir(u)) or (tur_ == "depo" and not gununde_tuketilir(u)):
                     urunler.append({"id": u["id"], "ad": u["ad"], "birim": u.get("birim"), "sayim_ici": u.get("sayim_ici"),
-                                    "kategori": k["ad"], "paket_esik": paket_tane_esik(u.get("birim"), u.get("sayim_ici"))})
+                                    "kategori": k["ad"], "paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))})
         if not urunler:
             raise HTTPException(400, "Bu konumda sayılacak ürün yok")
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ey_panel_onay:{sid}:urun_sayim",))
@@ -2546,12 +2564,14 @@ def _us_telefon(cur, oid: str, p: dict, kilit: bool = False) -> tuple:
     return r, g
 
 
-def _us_gorunum(r: dict, g: dict, p: dict, sube_ad: Optional[str]) -> dict:
+def _us_gorunum(r: dict, g: dict, p: dict, sube_ad: Optional[str], cur=None) -> dict:
     il = _us_ilerleme(g)
     ben = il["ustlenen_id"] == p["id"]
     konum = g.get("konum") or ""
     return {"oid": r["id"], "sube_ad": sube_ad, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "not": g.get("not"),
-            "urunler": [{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici", "kategori", "paket_esik")} for u in g.get("urunler") or []],
+            "urunler": [{**{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici", "kategori", "paket_esik")},
+                         **({"paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))} if cur is not None else {})}
+                        for u in g.get("urunler") or []],   # adım 175d: istek anındaki eşik değil GÜNCEL kural (açık sayım da düzelsin)
             "sayilan": (g.get("sayilan") or {}) if ben else {},   # yalnız üstlenene (devralan kaldığı yerden sürdürür) — başkasına rakam yok
             "toplam": il["toplam"], "dolu": il["dolu"], "ben": ben, "kisi": p["ad"],
             "ustlenen": il["ustlenen"] if (il["ustlenen_gecerli"] and not ben) else None,
@@ -2584,7 +2604,7 @@ async def us_telefon_oku(oid: str, request: Request):
     """Telefon: sayım listesi (KÖR) + ilerleme + kim sayıyor."""
     def fn(cur, p, r, g, _v):
         ad = __import__("evvel_yeni_tanim_api").adlar(cur, "ey_sube", [r["sube_id"]]).get(str(r["sube_id"]))
-        return _us_gorunum(r, g, p, ad)
+        return _us_gorunum(r, g, p, ad, cur)
     return await _us_telefon_is(request, oid, fn)
 
 
@@ -2605,7 +2625,7 @@ async def us_telefon_ustlen(oid: str, request: Request):
         _us_yaz(cur, oid, ek)
         g.update(ek)
         ad = __import__("evvel_yeni_tanim_api").adlar(cur, "ey_sube", [r["sube_id"]]).get(str(r["sube_id"]))
-        return {"ok": True, **_us_gorunum(r, g, p, ad)}
+        return {"ok": True, **_us_gorunum(r, g, p, ad, cur)}
     return await _us_telefon_is(request, oid, fn)
 
 

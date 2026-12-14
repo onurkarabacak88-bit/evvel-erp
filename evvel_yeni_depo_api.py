@@ -1104,7 +1104,7 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
     kayit = __import__("evvel_yeni_cekirdek").json_ac(r.get("satirlar"), []) or []
     from evvel_yeni_urun_api import urun_bilgi
     _b = urun_bilgi(cur, sorted({str(k.get("urun_id")) for k in kayit if k.get("urun_id")})) if kayit else {}   # gösterim: yoksa 400 ATMAZ
-    from evvel_yeni_panel_api import paket_tane_esik   # TEK kural (Ürün Aç / Sipariş / Depodan Gelen ile aynı eşik)
+    from evvel_yeni_panel_api import konum_paket_esik   # TEK kural (sayım ekranıyla aynı; merkez depoda 10 katı — adım 175d)
     satir = []
     try:
         _merkez_konum = f"depo:{_depo_sube(cur)}"   # adım 175: merkez depoda koli kuralı yok
@@ -1112,7 +1112,7 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
         _merkez_konum = None
     for k in kayit:
         u = _b.get(str(k.get("urun_id"))) or {}
-        esik = paket_tane_esik(u.get("birim"), u.get("sayim_ici"))
+        esik = konum_paket_esik(cur, r.get("konum") or "", u.get("birim"), u.get("sayim_ici"))
         say = k.get("sayilan")
         # 📋 adım 167 (Zafer 4 Ara: 8oz Kapak 'sayılan 12.000' paket birimli üründe TANE yazılmıştı): paket içi tane kadar ya da
         # fazlası sayıldıysa satır ŞÜPHELİ — onay ekranı kırmızı gösterir, onaylamadan önce ayrıca sorar.
