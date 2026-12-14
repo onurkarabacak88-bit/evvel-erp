@@ -428,7 +428,11 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         # biriminde (paket) saklanır, sayim_ici gösterimde ("3 paket (300 tane)") ve panel uyarı eşiğinde okunur; birim_maliyet /
         # faturadan_sayima da okur ama çağrısı yok (Codex L6) — çağrı eklenirse bu kilit yeniden düşünülür. Eski adet kaymaz.
         # degisen = _dogrula SONRASI gerçek fark → aynı istekte birim / koli / fatura alanı değişirse kilit yine çalışır. İz ey_urun_iz'de.
-        birim_alanlari = {"birim", "fatura_ici", "koli_ici", "fatura_birim"}
+        # adım 175 (sahip 14 Ara "bardak 50, su 12"): koli_ici de kilit DIŞI — hareketler sayım biriminde (adet) saklanır, koli içi
+        # yalnız ekran yardımcısı (sipariş / teslim '+1 koli') ve unutulan ürün aç önerisi; eski adetlerin anlamı değişmez.
+        birim_alanlari = {"birim", "fatura_ici", "fatura_birim"}
+        if "koli" in (e.get("fatura_birim"), yeni.get("fatura_birim")):   # fatura KOLİ ise koli_ici fiyat çevrimidir (_cevrim) → kilitli kalır
+            birim_alanlari.add("koli_ici")
         if birim_alanlari & set(degisen):
             try:
                 from evvel_yeni_moduller import acik as _acik
