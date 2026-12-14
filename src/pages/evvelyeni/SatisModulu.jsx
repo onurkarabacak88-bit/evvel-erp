@@ -24,6 +24,7 @@ const DURUM = {
   bak: { tur: 'sari', ad: 'İncele' },
   normal: { tur: 'yesil', ad: 'Uyumlu' },
   birikiyor: { tur: undefined, ad: 'Referans oluşuyor' },
+  bardak_az: { tur: 'sari', ad: '📦 Bardak az görünüyor' },   // adım 175 D
   hesaplanmadi: { tur: undefined, ad: 'Veri eksik' },
 };
 
@@ -287,6 +288,7 @@ function BeklenenSatis() {
             <div style={{ padding: '10px 14px', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid var(--pi-line)' }}>
               <b style={{ fontSize: 16 }}>{s.ad}</b>
               {s.ozet.bak > 0 && <Cip tur="sari">{s.ozet.bak} gün incele</Cip>}
+              {s.ozet.bardak_az > 0 && <Cip tur="sari">📦 {s.ozet.bardak_az} gün bardak az (ürün aç girilmemiş olabilir)</Cip>}
               {s.ozet.normal > 0 && <Cip tur="yesil">{s.ozet.normal} gün uyumlu</Cip>}
               {s.ozet.birikiyor > 0 && <Cip>{s.ozet.birikiyor} gün referans oluşuyor</Cip>}
               <Cip>{s.ozet.hesaplanmadi} gün veri eksik</Cip>

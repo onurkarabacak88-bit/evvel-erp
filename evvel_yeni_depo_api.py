@@ -653,15 +653,47 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
                 (sid, konum, gun, kim, tur == "acilis" or ilk, json.dumps(kayit, ensure_ascii=False), not eski_evren,
                  "bekliyor" if onay_bekle else "onaylandi", "acilis" if (tur == "acilis" or ilk) else tur))
     if not onay_bekle:
+        if tur == "sayim" and not ilk and not eski_evren and str(konum).startswith("depo:"):
+            # adım 175 C: doğrudan işlenen merkez sayımında da tam koli eksik → TÜKETİM (onay yolu _sayim_hareketleri ile TEK kural)
+            _bil = __import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({r_[2] for r_ in rows})) or {}
+            fk = {str(k_["urun_id"]): int(k_["fark"] or 0) for k_ in kayit}
+            rows = [(r_[0], "tuketim", *r_[2:6], "dışarı:tuketim", *r_[7:10], r_[10] + f" · {koli_eksigi(_bil.get(r_[2]), konum, fk.get(r_[2], 0))} koli eksik — Ürün Aç girilmemiş, tüketime yazıldı", r_[11])
+                    if koli_eksigi(_bil.get(r_[2]), konum, fk.get(r_[2], 0)) else r_ for r_ in rows]
         _yaz(cur, rows, yeni=not eski_evren)
     return {"sayim_id": sid, "tekrar": False, "kayit": kayit, "farklar": [k for k in kayit if k["fark"]],
             "onay_bekliyor": bool(onay_bekle)}
+
+
+def koli_eksigi(u: Optional[dict], konum: str, fark: int) -> int:
+    """PUBLIC (adım 175 C · sahip 14 Ara "bazen girişi yapılan ürün sisteme girmese bile yakalanmayabilir"): depo sayımında eksik
+    TAM KOLİ katıysa (Redbull 24, su 12, bardak 50…) kaç koli — açılıp satılmış, Ürün Aç girilmemiş sayılır (kayıp değil). Değilse 0."""
+    k = int((u or {}).get("koli_ici") or 0)
+    if fark >= 0 or k <= 1 or not str(konum).startswith("depo:"):
+        return 0
+    n = round(-fark / k)
+    return n if n >= 1 and abs(-fark - n * k) <= koli_payi(k) * n else 0
+
+
+def koli_payi(k) -> int:
+    """PUBLIC (sahip 14 Ara "bardak açılışta her zaman 50'dir ya da 49, 48, 51 çıkar"): tane sayılan büyük kolide (≥50) koli başına
+    ±2 tolerans; sayılı kolide (Redbull 24, su 12) 0."""
+    return 2 if int(k or 0) >= 50 else 0
+
+
+def son_depo_sayimlari(cur) -> dict:
+    """PUBLIC (adım 175): {(konum, urun_id): en son depo sayım günü} — merkez/şube depo sayımı (onaylı ya da bekleyen; tezgah günlük hariç)."""
+    depo_hazirla(cur)
+    cur.execute("""SELECT s.konum, e->>'urun_id' AS uid, MAX(s.is_gunu) AS g FROM ey_stok_sayim s, jsonb_array_elements(s.satirlar) e
+                    WHERE s.yeni AND s.konum LIKE 'depo:%%' AND COALESCE(s.tur,'sayim') IN ('sayim','acilis')
+                      AND s.durum IN ('onaylandi','bekliyor') GROUP BY 1, 2""")
+    return {(r["konum"], r["uid"]): r["g"] for r in (dict(x) for x in cur.fetchall() or [])}
 
 
 def _sayim_hareketleri(cur, sid: str, konum: str, kayit: list, gun, kim: str, acilis: bool, yeni: bool) -> list:
     """Sabitlenmiş farktan stok hareketi satırları (onayda yazılır). Fark 0 olan satır hareket üretmez."""
     B = _bakiyeler(cur, yeni=yeni)
     _ad = _ey_urun_dogrula(cur, [k["urun_id"] for k in kayit]) if yeni else {}
+    _bil = (__import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({str(k["urun_id"]) for k in kayit})) or {}) if (yeni and not acilis) else {}
     rows = []
     for k in kayit:
         f_ = int(k.get("fark") or 0)
@@ -673,6 +705,10 @@ def _sayim_hareketleri(cur, sid: str, konum: str, kayit: list, gun, kim: str, ac
         kaynak, hedef = ("dışarı:sayim", konum) if f_ > 0 else (konum, "dışarı:sayim")
         acik = (("Açılış sayımı" if acilis else "Sayım") + f" — sayım anında defter {k.get('defter')}, sayılan {k.get('sayilan')}"
                 + f" (onay anında defter {B.get((uid, konum), 0)})")
+        n_koli = koli_eksigi(_bil.get(uid), konum, f_)
+        if n_koli:   # adım 175 C (sahip 14 Ara): tam koli eksik = açılıp satılmış, Ürün Aç girilmemiş → KAYIP değil TÜKETİM (gidere girer)
+            ht, hedef = "tuketim", "dışarı:tuketim"
+            acik += f" · {n_koli} koli eksik — Ürün Aç girilmemiş, tüketime yazıldı"
         rows.append((f"sayim:{sid}:{uid}", ht, uid, uad, abs(f_), kaynak, hedef, gun, _simdi_tr(), kim, acik, sid))
     return rows
 
@@ -1029,7 +1065,9 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
         supheli = bool(esik and isinstance(say, (int, float)) and say >= esik and (k.get("fark") or 0) > 0)
         satir.append({"urun_id": k.get("urun_id"), "ad": u.get("ad") or "❔ katalogda yok", "birim": u.get("birim"),
                       "sayim_ici": u.get("sayim_ici"), "defter": k.get("defter"), "sayilan": say, "fark": k.get("fark") or 0,
-                      "kismi": bool(k.get("kismi")), "supheli": supheli})
+                      "kismi": bool(k.get("kismi")), "supheli": supheli,
+                      "koli_eksik": koli_eksigi(u, r.get("konum") or "", int(k.get("fark") or 0)) if not r.get("acilis") else 0,
+                      "koli_ici": u.get("koli_ici")})
     satir.sort(key=lambda x: (not x["supheli"], x["fark"] == 0, -abs(x["fark"]), x["ad"]))   # şüpheli en üstte, sonra büyük fark
     kon = {k["id"]: k["ad"] for k in _konumlar(cur)}
     return {"id": r["id"], "konum": r["konum"], "konum_ad": kon.get(r["konum"], r["konum"]), "is_gunu": str(r["is_gunu"]),

@@ -181,6 +181,14 @@ def satis_kontrol(ay: Optional[str] = None):
                     satir["neden"] = f"({len(gecmis)}/{GECICI_GUN} temiz gün) — uyarı verilmez"
                 else:
                     satir["durum"] = "bak" if eksik >= esik_tl else "normal"
+                    # 📦 adım 175 D (sahip 14 Ara): ciro bardağa göre AYNI eşikle fazlaysa bardak az görünüyor — bardak kolisi açılmış,
+                    # Ürün Aç girilmemiş olabilir (bar sayımı tek başına yakalayamaz: açılan koli o günün satışını gizler). Tahmini eksik bardak.
+                    if -eksik >= esik_tl and m:
+                        n_b = round(-eksik / m)
+                        satir["durum"] = "bardak_az"
+                        satir["eksik_bardak"] = n_b
+                        satir["neden"] = (f"ciro bardağa göre yüksek — ≈{n_b} bardak kayıtsız (≈{max(1, round(n_b / 50))} koli): "
+                                          "bardak kolisi açılmış, Ürün Aç girilmemiş olabilir")
             elif not d["neden"]:
                 satir["neden"] = "karşılaştırılacak geçmiş temiz gün yok"
             satir.setdefault("durum", "hesaplanmadi")
@@ -189,7 +197,8 @@ def satis_kontrol(ay: Optional[str] = None):
         sonuc.append({"sube_id": sid, "ad": s["ad"], "gunler": gunler,
                       "panel_yok": not any(d.get("sayim_var") for (ss, gg), d in G.items() if ss == sid and gg[:7] == a_),
                       "temiz_gun": len(temiz),
-                      "ozet": {"bak": sum(1 for x in gunler if x["durum"] == "bak"), "normal": sum(1 for x in gunler if x["durum"] == "normal"),
+                      "ozet": {"bak": sum(1 for x in gunler if x["durum"] == "bak"),
+                               "bardak_az": sum(1 for x in gunler if x["durum"] == "bardak_az"), "normal": sum(1 for x in gunler if x["durum"] == "normal"),
                                "birikiyor": sum(1 for x in gunler if x["durum"] == "birikiyor"),
                                "hesaplanmadi": sum(1 for x in gunler if x["durum"] == "hesaplanmadi"),
                                "beklenen": round(sum(x.get("beklenen") or 0 for x in gunler), 2),

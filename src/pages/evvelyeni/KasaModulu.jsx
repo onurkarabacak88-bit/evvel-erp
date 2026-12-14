@@ -1519,7 +1519,11 @@ ${x.ozet}` : ''}
                 try { const r = await api(x.islem || '/evvel-yeni/kasa/gec-kapanis', { method: 'POST', body: { deneme_id: x.id } }); onToast?.(r.mesaj); yukle(); } catch (e) { onToast?.(e.message); }
               }}
               onKapanisGordum={async (x) => { try { await api(x.gordum || '/evvel-yeni/kasa/kapanis-uyari-gordum', { method: 'POST', body: { deneme_id: x.id } }); yukle(); } catch (e) { onToast?.(e.message); } }}
-              onGenelGordum={async (x) => { try { await api(x.gordum.yol, { method: 'POST', body: x.gordum.govde }); yukle(); } catch (e) { onToast?.(e.message); } }} />);
+              onGenelGordum={async (x) => { try { await api(x.gordum.yol, { method: 'POST', body: x.gordum.govde }); yukle(); } catch (e) { onToast?.(e.message); } }}
+              onGenelEylem={async (x, e) => {   // adım 175: modülün tarif ettiği düğme (ör. 'Ürün aç girilmemiş · 24 adet düş')
+                if (e.sor && !(await sor({ soru: e.sor, tamam: e.etiket }))) return;
+                try { const r = await api(e.yol, { method: 'POST', body: e.govde }); onToast?.(r?.mesaj || 'Tamam'); yukle(); } catch (er) { onToast?.(er.message); }
+              }} />);
             return (
           <div ref={islerRef} style={{ ...kart, padding: 12, display: 'flex', flexDirection: 'column', gap: 6, border: isler.length ? `2px solid ${R.amber}` : kart.border }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1717,7 +1721,7 @@ function AcikSayfa({ onCoz, onCepAc, onKapanis, yenile }) {
   );
 }
 
-function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, onPosKabul, onGecKapanis, onKapanisGordum, onGenelGordum }) {
+function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, onPosKabul, onGecKapanis, onKapanisGordum, onGenelGordum, onGenelEylem }) {
   const [say, setSay] = useState('');   // Codex: dolu gelirse saymadan onaylanır — boş başlar
   const g = Math.max(0, Math.round((new Date(`${bugun}T12:00:00`) - new Date(`${x.tarih}T12:00:00`)) / 864e5));
   const yas = g === 0 ? 'bugün' : `${g} gündür`;
@@ -1839,7 +1843,9 @@ function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, 
       <div style={{ ...satir, border: `1px solid ${alfa(x.kirmizi ? R.kirmizi : R.amber, 55)}` }}>   {/* x.kirmizi: modül 'gecikti' der (kredi 29 Eki) */}
         <Cip tur={x.kirmizi ? 'kirmizi' : 'sari'}>{x.etiket}</Cip>
         <div style={{ minWidth: 0, fontSize: 13 }}><b>{x.ad}</b><div style={{ fontSize: 11.5, color: R.not }}>{x.alt}{x.yas_yok ? '' : ` · ${yas}`}</div></div>
-        {x.gordum ? <Dugme kucuk onClick={() => onGenelGordum?.(x)}>Gördüm</Dugme>
+        {x.eylemler?.length ? <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {x.eylemler.map((e) => <Dugme key={e.etiket} kucuk ana={!!e.ana} onClick={() => onGenelEylem?.(x, e)}>{e.etiket}</Dugme>)}</span>
+          : x.gordum ? <Dugme kucuk onClick={() => onGenelGordum?.(x)}>Gördüm</Dugme>
           : x.sayfa ? <Dugme kucuk onClick={git}>{x.dugme || 'Aç'}</Dugme> : <span />}
       </div>
     );
