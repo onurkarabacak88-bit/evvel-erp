@@ -514,13 +514,13 @@ function FiyatIzi({ uid, birim }) {
               <span style={{ ...num, minWidth: 62, color: R.not }}>{tKisa(x.tarih)}</span>
               <b style={num}>{fmt(x.yeni)} ₺</b>
               {x.yuzde != null
-                ? <span style={{ ...num, color: renk, fontWeight: 700 }}>{x.yuzde > 0 ? '▲ +' : '▼ '}{x.yuzde}% ({x.fark > 0 ? '+' : ''}{fmt(x.fark)} ₺ · önce {fmt(x.onceki)})</span>
+                ? <span style={{ ...num, color: renk, fontWeight: 700 }}>{x.yuzde > 0 ? '▲ +' : x.yuzde < 0 ? '▼ ' : '= '}{x.yuzde}% ({x.fark > 0 ? '+' : ''}{fmt(x.fark)} ₺ · önce {fmt(x.onceki)}{x.kiyas === 'onceki_gecerli' ? ', o güne kadar geçerli fiyat' : ''})</span>
                 : <span style={{ color: R.not }}>ilk fiyat</span>}
               <span style={{ color: R.not, fontSize: 11.5, flex: 1, textAlign: 'right' }}>{x.seri}{String(x.kaynak || '').startsWith('fatura') ? ' · 🧾 fatura' : x.kaynak && x.kaynak !== 'elle' ? ' · tutardan' : ''}</span>
             </div>);
         })}
       </div>
-      <div style={{ fontSize: 11.5, color: R.not }}>Artış / azalış aynı toptancının bir önceki fiyatına göre (elle girilenler ayrı).</div>
+      <div style={{ fontSize: 11.5, color: R.not }}>Artış / azalış aynı toptancının bir önceki fiyatına göre; toptancının ilk fiyatı o güne kadar geçerli fiyatla kıyaslanır.</div>
       {(v.toptancilar || []).length > 1 && <div style={{ fontSize: 12, color: R.not }}>Toptancıya göre son fiyat: {v.toptancilar.map((t) => `${t.toptanci} ${fmt(t.birim)} ₺ (${tKisa(t.tarih)})`).join(' · ')}</div>}
       {(v.satirlar || []).length > 0 && <div><Dugme kucuk onClick={() => setHam((x) => !x)}>{ham ? 'Kayıtları gizle' : `Bütün kayıtlar (${v.satirlar.length}${iptal ? ` · ${iptal} iptal` : ''})`}</Dugme></div>}
       {ham && <div style={{ display: 'grid', gap: 2, fontSize: 11.5, color: R.metin2, maxHeight: 180, overflowY: 'auto' }}>

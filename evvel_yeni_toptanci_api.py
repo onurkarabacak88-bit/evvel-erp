@@ -373,11 +373,15 @@ def fiyat_izi(cur, urun_id: str) -> dict:
         onceki = seri.get(anahtar)
         b = int(r["birim"])
         if onceki is None or onceki != b:
+            kiyas = "seri"
+            if onceki is None:   # adım 171 (sahip "ne kadarlık artış"): serinin İLK fiyatı → o günden ÖNCE geçerli fiyatla kıyas (TEK kural)
+                g0 = fiyat_bilgi(cur, uid, r["tarih"] - timedelta(days=1))
+                onceki, kiyas = (g0["kurus"], "onceki_gecerli") if g0 else (None, None)
             fark = b - onceki if onceki is not None else None
             degisim.append({"tarih": r["tarih"].isoformat(), "seri": r.get("toptanci") or ("elle" if anahtar == "elle" else anahtar),
                             "onceki": _tl_sayi(onceki) if onceki is not None else None, "yeni": _tl_sayi(b),
                             "fark": _tl_sayi(fark) if fark is not None else None,
-                            "yuzde": round(fark * 100 / onceki, 1) if fark is not None and onceki else None,
+                            "yuzde": round(fark * 100 / onceki, 1) if fark is not None and onceki else None, "kiyas": kiyas,
                             "kaynak": r.get("kaynak") or r["tur"], "girilen": r.get("girilen")})
         seri[anahtar] = b
     son = {}
