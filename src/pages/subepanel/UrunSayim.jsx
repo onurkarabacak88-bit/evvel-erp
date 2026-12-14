@@ -3,7 +3,7 @@
 // ürünler KÖR sayılır (beklenen / fark ASLA gösterilmez) → 'Sayımı gönder' → ekranda QR → sayan kişi KENDİ telefonuyla onaylar.
 // Süre YOK (sayılana kadar); merkez isteği iptal edebilir. Sunucu: evvel_yeni_panel_api urun_sayim_* · kilit _sayim_kilidi (409).
 import React, { useEffect, useState } from 'react';
-import { BirimCipi, C, panelHata, panelYaz, qrBoyut, TabletQR, taslakOku, taslakYaz } from './ortak';
+import { BirimCipi, C, olagandisiSor, panelHata, panelYaz, qrBoyut, TabletQR, taslakOku, taslakYaz } from './ortak';
 
 // 📋 BÜTÜN ÜRÜNLER (adım 156 · Codex karar A): sayım personelin TELEFONUNDA — panel yalnız kilit perdesi + ilerleme (form yok, rakam yok).
 function TamSayimPerde({ u }) {
@@ -53,6 +53,9 @@ function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
   const gonder = async () => {
     if (mesgul) return;
     if (dolu < urunler.length) { setHata(`${urunler.length - dolu} ürün boş — elde yoksa 0 yaz`); return; }
+    // adım 167: paket birimli üründe TANE yazılmış olabilir (Depodan Gelen ile aynı soru, eşik sunucudan)
+    const supheli = urunler.filter((x) => x.paket_esik && Number(say[x.id]) >= x.paket_esik).map((x) => [x, Number(say[x.id])]);
+    if (supheli.length && !(await olagandisiSor(supheli, 'saydın', false))) return;
     setMesgul(true); setHata('');
     try {
       await panelYaz(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/urun-sayim`, 'POST',

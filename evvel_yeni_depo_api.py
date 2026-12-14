@@ -71,6 +71,14 @@ def depo_hazirla(cur=None) -> None:
             k.execute("ALTER TABLE ey_stok_sayim ADD COLUMN IF NOT EXISTS onay_zaman TIMESTAMPTZ")
             k.execute("ALTER TABLE ey_stok_sayim ADD COLUMN IF NOT EXISTS red_sebep TEXT")
             k.execute("CREATE INDEX IF NOT EXISTS idx_ey_stok_sayim_durum ON ey_stok_sayim (durum, konum)")
+            # 📋 adım 167 (sahip 14 Ara): sayımın TÜRÜ saklanır — panelin her gün yazdığı açılış/kapanış tezgah sayımı ('gunluk':
+            # düşüş = tüketim) "Sayım gün gün" ekranında KAYIP gibi görünüyordu. Eski satırlar bir kez doldurulur (tur NULL olanlar).
+            k.execute("ALTER TABLE ey_stok_sayim ADD COLUMN IF NOT EXISTS tur TEXT")
+            k.execute("""UPDATE ey_stok_sayim SET tur = CASE
+                             WHEN konum LIKE 'bar:%%' AND COALESCE(kim, '') NOT LIKE '%%merkez istedi%%'
+                                  AND (COALESCE(kim, '') LIKE 'şube paneli%%' OR COALESCE(kim, '') LIKE 'merkez (geç kapanış)%%') THEN 'gunluk'
+                             WHEN acilis THEN 'acilis' ELSE 'sayim' END
+                           WHERE tur IS NULL""")
             k.execute("CREATE INDEX IF NOT EXISTS idx_ey_stok_h_kaynak ON ey_stok_hareket (yeni, kaynak, is_gunu)")
             k.execute("CREATE INDEX IF NOT EXISTS idx_ey_stok_h_hedef ON ey_stok_hareket (yeni, hedef, is_gunu)")
             k.execute("CREATE INDEX IF NOT EXISTS idx_ey_stok_h_bag ON ey_stok_hareket (bag)")
@@ -640,10 +648,10 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
         v_ = cur.fetchone()
         if v_:
             raise HTTPException(409, "Bu konumda onay bekleyen bir sayım var — önce onu onayla ya da reddet")
-    cur.execute("""INSERT INTO ey_stok_sayim (id, konum, is_gunu, kim, acilis, satirlar, yeni, zaman, durum)
-                   VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s, clock_timestamp(), %s)""",
+    cur.execute("""INSERT INTO ey_stok_sayim (id, konum, is_gunu, kim, acilis, satirlar, yeni, zaman, durum, tur)
+                   VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s, clock_timestamp(), %s, %s)""",
                 (sid, konum, gun, kim, tur == "acilis" or ilk, json.dumps(kayit, ensure_ascii=False), not eski_evren,
-                 "bekliyor" if onay_bekle else "onaylandi"))
+                 "bekliyor" if onay_bekle else "onaylandi", "acilis" if (tur == "acilis" or ilk) else tur))
     if not onay_bekle:
         _yaz(cur, rows, yeni=not eski_evren)
     return {"sayim_id": sid, "tekrar": False, "kayit": kayit, "farklar": [k for k in kayit if k["fark"]],
@@ -824,7 +832,10 @@ def depo_ozet(evren: Optional[str] = None):
         eksi += len(s["eksi"])
     satirlar = [s for s in satirlar if any(s["bakiye"].values()) or s["kategori"] not in (ESLESMEYEN_GRUP, PASIF_GRUP)]
     return {"konumlar": [{**k, "son_sayim": (sayimlar.get(k["id"]) or {}).get("son").isoformat() if (sayimlar.get(k["id"]) or {}).get("son") else None,
-                          "acilis_sayimi": bool((sayimlar.get(k["id"]) or {}).get("acilis"))} for k in konumlar],
+                          # adım 167: tezgah (bar) her açılış/kapanışta sayılıyor — onaylı herhangi bir sayımı başlangıç sayılır
+                          # (bar sayımları 'gunluk' türünde, açılış bayrağı hiç TRUE olmadığı için üç bar hep "açılış sayımı YOK" görünüyordu)
+                          "acilis_sayimi": bool((sayimlar.get(k["id"]) or {}).get("acilis")) or bool(k.get("bar") and sayimlar.get(k["id"]))}
+                         for k in konumlar],
             "satirlar": satirlar, "eksi_sayi": eksi, "senkron": _senkron_son(), "evren": "yeni" if yeni else "eski",
             "varsayilan_evren": "yeni" if varsayilan_yeni else "eski",
             "baslangic": BASLANGIC.isoformat(),
@@ -1004,18 +1015,33 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
     kayit = __import__("evvel_yeni_cekirdek").json_ac(r.get("satirlar"), []) or []
     from evvel_yeni_urun_api import urun_bilgi
     _b = urun_bilgi(cur, sorted({str(k.get("urun_id")) for k in kayit if k.get("urun_id")})) if kayit else {}   # gösterim: yoksa 400 ATMAZ
+    from evvel_yeni_panel_api import paket_tane_esik   # TEK kural (Ürün Aç / Sipariş / Depodan Gelen ile aynı eşik)
     satir = []
     for k in kayit:
         u = _b.get(str(k.get("urun_id"))) or {}
+        esik = paket_tane_esik(u.get("birim"), u.get("sayim_ici"))
+        say = k.get("sayilan")
+        # 📋 adım 167 (Zafer 4 Ara: 8oz Kapak 'sayılan 12.000' paket birimli üründe TANE yazılmıştı): paket içi tane kadar ya da
+        # fazlası sayıldıysa satır ŞÜPHELİ — onay ekranı kırmızı gösterir, onaylamadan önce ayrıca sorar.
+        supheli = bool(esik and isinstance(say, (int, float)) and say >= esik and (k.get("fark") or 0) > 0)
         satir.append({"urun_id": k.get("urun_id"), "ad": u.get("ad") or "❔ katalogda yok", "birim": u.get("birim"),
-                      "defter": k.get("defter"), "sayilan": k.get("sayilan"), "fark": k.get("fark") or 0,
-                      "kismi": bool(k.get("kismi"))})
-    satir.sort(key=lambda x: (x["fark"] == 0, -abs(x["fark"]), x["ad"]))   # farkı büyük olan üstte, fark yok en sonda
+                      "sayim_ici": u.get("sayim_ici"), "defter": k.get("defter"), "sayilan": say, "fark": k.get("fark") or 0,
+                      "kismi": bool(k.get("kismi")), "supheli": supheli})
+    satir.sort(key=lambda x: (not x["supheli"], x["fark"] == 0, -abs(x["fark"]), x["ad"]))   # şüpheli en üstte, sonra büyük fark
     kon = {k["id"]: k["ad"] for k in _konumlar(cur)}
     return {"id": r["id"], "konum": r["konum"], "konum_ad": kon.get(r["konum"], r["konum"]), "is_gunu": str(r["is_gunu"]),
             "kim": r.get("kim"), "acilis": bool(r.get("acilis")), "durum": r.get("durum"), "zaman": r.get("zaman"),
             "onaylayan": r.get("onaylayan"), "onay_zaman": r.get("onay_zaman"), "red_sebep": r.get("red_sebep"),
-            "satirlar": satir, "fark_adet": sum(1 for x in satir if x["fark"]), "urun_adet": len(satir)}
+            "tur": r.get("tur"), "satirlar": satir, "fark_adet": sum(1 for x in satir if x["fark"]), "urun_adet": len(satir),
+            "supheli_adet": sum(1 for x in satir if x["supheli"])}
+
+
+def _sayim_engeli(cur, r: dict) -> Optional[str]:
+    """📋 adım 167: bekleyen sayım hâlâ onaylanabilir mi? (onaylamadan ÖNCE ekranda söylensin — merkez 409'u düğmeye basınca öğreniyordu).
+    Kural aynı: _sayim_gecerli_mi (tek yer). Yalnız okur."""
+    if r.get("durum") != "bekliyor":
+        return None
+    return _sayim_gecerli_mi(cur, r, __import__("evvel_yeni_cekirdek").json_ac(r.get("satirlar"), []) or [])
 
 
 @router.get("/sayim/bekleyenler")
@@ -1025,7 +1051,8 @@ def sayim_bekleyenler(x_evvel_oturum: Optional[str] = Header(default=None)):
         depo_hazirla(cur)
         merkez_aktor(cur, x_evvel_oturum)
         cur.execute("SELECT * FROM ey_stok_sayim WHERE durum='bekliyor' ORDER BY zaman DESC LIMIT 40")
-        return {"sayimlar": [_sayim_satir_zengin(cur, dict(r)) for r in cur.fetchall() or []]}
+        return {"sayimlar": [{**_sayim_satir_zengin(cur, r), "engel": _sayim_engeli(cur, r)}
+                             for r in [dict(x) for x in cur.fetchall() or []]]}
 
 
 @router.get("/sayim/{sid}")
@@ -1037,7 +1064,7 @@ def sayim_ayrinti(sid: str, x_evvel_oturum: Optional[str] = Header(default=None)
         r = cur.fetchone()
         if not r:
             raise HTTPException(404, "Sayım bulunamadı")
-        return _sayim_satir_zengin(cur, dict(r))
+        return {**_sayim_satir_zengin(cur, dict(r)), "engel": _sayim_engeli(cur, dict(r))}
 
 
 @router.post("/sayim/{sid}/onayla")
@@ -1067,12 +1094,13 @@ def sayim_farklari(ay: Optional[str] = None, konum: Optional[str] = None, x_evve
         ay = (ay or "")[:7]
         if not __import__("re").match(r"^\d{4}-\d{2}$", ay):
             ay = _is_gunu().strftime("%Y-%m")
-        kos, par = ["yeni", "to_char(is_gunu, 'YYYY-MM') = %s"], [ay]
+        # 📋 adım 167: panelin günlük açılış/kapanış tezgah sayımı (düşüş = TÜKETİM) burada değil — "eksik" diye görünüyordu
+        kos, par = ["yeni", "to_char(is_gunu, 'YYYY-MM') = %s", "COALESCE(tur, '') <> 'gunluk'"], [ay]
         if konum:
             kos.append("konum = %s")
             par.append(konum)
         cur.execute("SELECT * FROM ey_stok_sayim WHERE " + " AND ".join(kos) + " ORDER BY is_gunu DESC, zaman DESC LIMIT 400", par)
-        hepsi = [_sayim_satir_zengin(cur, dict(r)) for r in cur.fetchall() or []]
+        hepsi = [{**_sayim_satir_zengin(cur, r), "engel": _sayim_engeli(cur, r)} for r in [dict(x) for x in cur.fetchall() or []]]
         gunler = {}
         for x in hepsi:
             g = gunler.setdefault(x["is_gunu"], {"gun": x["is_gunu"], "sayimlar": [], "arti": 0, "eksi": 0, "bekleyen": 0})

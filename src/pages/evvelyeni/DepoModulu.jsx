@@ -92,6 +92,7 @@ function SayimFarklari({ onToast }) {
         <Dugme kucuk onClick={yukle}>Yenile</Dugme>
       </div>
       {hata && <div style={{ ...kart, padding: 14, color: R.kirmizi }}>{hata}</div>}
+      <div style={{ fontSize: 12, color: R.not }}>Merkezin istediği ve merkezde yapılan sayımlar. Şube panelinin her gün yaptığı açılış / kapanış tezgah sayımı burada yok — o düşüş kayıp değil, tüketimdir (Bar / Gider'de görünür).</div>
       {!hata && !gunler.length && <div style={{ ...kart, padding: 14, color: R.not }}>Bu ayda sayım yok.</div>}
       {gunler.map((g) => (
         <div key={g.gun} style={{ ...kart, padding: 12, display: 'grid', gap: 8 }}>
@@ -109,6 +110,8 @@ function SayimFarklari({ onToast }) {
                 <b>{x.konum_ad}</b>
                 <Cip tur={x.durum === 'onaylandi' ? 'yesil' : x.durum === 'bekliyor' ? 'sari' : 'kirmizi'}>
                   {x.durum === 'onaylandi' ? 'onaylandı' : x.durum === 'bekliyor' ? 'onay bekliyor' : 'reddedildi'}</Cip>
+                {x.engel ? <Cip tur="kirmizi">onaylanamaz — reddet, yeniden iste</Cip> : null}
+                {x.supheli_adet ? <Cip tur="kirmizi">⚠ {x.supheli_adet} üründe tane/paket şüphesi</Cip> : null}
                 <span style={{ color: R.not }}>{x.urun_adet} ürün · {x.fark_adet} fark{x.kim ? ` · ${x.kim}` : ''}</span>
                 {x.onay_zaman && <span style={{ color: R.not, fontSize: 11.5 }}>onay {tKisa(String(x.onay_zaman).slice(0, 10))}{x.onaylayan ? ` · ${x.onaylayan}` : ''}</span>}
                 {x.fark_adet ? <Dugme kucuk onClick={() => setAcik(acik === x.id ? '' : x.id)}>{acik === x.id ? 'Kapat' : 'Ürünleri gör'}</Dugme> : null}
@@ -151,7 +154,14 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
   const [hepsi, setHepsi] = useState(false);
   const farkli = (sayim.satirlar || []).filter((x) => x.fark);
   const liste = hepsi ? (sayim.satirlar || []) : farkli;
+  const supheli = (sayim.satirlar || []).filter((x) => x.supheli);   // adım 167: paket birimli üründe TANE yazılmış olabilir
   const onayla = async () => {
+    // adım 167 (Zafer 4 Ara · 8oz Kapak 12.000): şüpheli satır varsa ÖNCE ayrıca sorulur — ana düğme "Vazgeç" (telaşta güvenli taraf)
+    if (supheli.length && !(await sor({
+      soru: `⚠ ${supheli.length} üründe paket yerine TANE yazılmış olabilir — yine de onaylansın mı?`,
+      vurgu: supheli.slice(0, 3).map((x) => `${x.ad}: ${adet(x.sayilan)} ${x.birim || ''}${x.sayim_ici ? ` (1 ${x.birim} = ${x.sayim_ici} tane)` : ''}`).join(' · '),
+      ipucu: 'Emin değilsen Reddet de ve şubeden yeniden saymasını iste.', tamam: 'Evet, rakamlar doğru',
+    }))) return;
     if (!(await sor({
       soru: `${sayim.konum_ad} · ${sayim.fark_adet} üründe fark — hepsi stoğa işlensin mi?`,
       vurgu: farkli.slice(0, 3).map((x) => `${x.ad} ${x.fark > 0 ? '+' : ''}${x.fark}`).join(' · ') || 'fark yok',
@@ -186,8 +196,9 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
           </tr></thead>
           <tbody>
             {liste.map((x) => (
-              <tr key={x.urun_id}>
-                <td style={hucre}>{x.ad}{x.birim ? <span style={{ color: R.not, fontSize: 11.5 }}> · {x.birim}</span> : null}</td>
+              <tr key={x.urun_id} style={x.supheli ? { background: 'rgba(200,40,40,.08)' } : undefined}>
+                <td style={hucre}>{x.ad}{x.birim ? <span style={{ color: R.not, fontSize: 11.5 }}> · {x.birim}{x.sayim_ici ? ` (1 = ${x.sayim_ici} tane)` : ''}</span> : null}
+                  {x.supheli ? <div style={{ color: R.kirmizi, fontSize: 11.5, fontWeight: 700 }}>⚠ paket yerine tane yazılmış olabilir</div> : null}</td>
                 <td style={{ ...hucre, textAlign: 'right', color: R.metin2 }}>{adet(x.defter)}</td>
                 <td style={{ ...hucre, textAlign: 'right' }}><b>{adet(x.sayilan)}</b></td>
                 <td style={{ ...hucre, textAlign: 'right', color: x.fark > 0 ? R.yesil : x.fark < 0 ? R.kirmizi : R.not, fontWeight: x.fark ? 700 : 400 }}>
@@ -198,8 +209,12 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
         </table>
       </div>
       <div style={{ fontSize: 11.5, color: R.not }}>“Sistem” sütunu SAYIM ANINDAKİ defterdir. Onaylarsan bu fark güncel stoğa eklenir — sayımdan sonra gelen / çıkan mal silinmez.</div>
+      {supheli.length > 0 && !sayim.engel && (
+        <div style={{ color: R.kirmizi, fontSize: 12.5, fontWeight: 700 }}>⚠ {supheli.length} üründe sayı paket içi tane kadar ya da fazla — tane yazılmış olabilir. Emin değilsen reddet, şube yeniden saysın.</div>)}
+      {sayim.engel && (   // adım 167: onaylanamayacağı ÖNCEDEN söylenir (eskiden düğmeye basınca 409 dönüyordu)
+        <div style={{ color: R.kirmizi, fontSize: 12.5 }}><b>Bu sayım artık onaylanamaz.</b> {sayim.engel}</div>)}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <Dugme ana disabled={!!mesgul} onClick={onayla}>{mesgul === 'onay' ? 'İşleniyor…' : '✓ Tümünü onayla'}</Dugme>
+        {!sayim.engel && <Dugme ana disabled={!!mesgul} onClick={onayla}>{mesgul === 'onay' ? 'İşleniyor…' : '✓ Tümünü onayla'}</Dugme>}
         <Dugme kucuk disabled={!!mesgul} onClick={reddet}>{mesgul === 'red' ? 'Reddediliyor…' : 'Reddet'}</Dugme>
       </div>
     </div>
@@ -212,7 +227,9 @@ function IstenenSayimlar({ istekler, adlar, yukle, onToast, bekleyenler, onOnay 
   const [mesgul, setMesgul] = useState('');
   const [acikId, setAcikId] = useState('');   // 📋 8 Ara: sonucu incele — tek tek bakılabilsin
   const bekleyen = (konum) => (bekleyenler || []).find((b) => b.konum === konum);
-  if (!istekler || !istekler.length) return null;
+  // adım 167: 7 günden eski istekten gelen BEKLEYEN sayım şeritten kayboluyordu (istek listesi son 7 gün) → hem görünmüyor
+  // hem de aynı konumda yeni sayımı 409 ile tıkıyordu. Bekleyen sayım varsa şerit HER ZAMAN görünür.
+  if (!(istekler || []).length && !(bekleyenler || []).length) return null;
   const yer = (k) => (String(k || '').startsWith('bar:') ? 'bar' : 'depo');
   const iptal = async (x) => {
     if (!(await sor({ soru: `${x.sube} ${yer(x.konum)} sayım isteği iptal edilsin mi? Panel kilidi kalkar.`, tamam: 'Evet, iptal et' }))) return;
@@ -224,7 +241,7 @@ function IstenenSayimlar({ istekler, adlar, yukle, onToast, bekleyenler, onOnay 
   return (
     <div style={{ ...kart, padding: '10px 12px', display: 'grid', gap: 6, fontSize: 13 }}>
       <b>📋 İstenen sayımlar</b>
-      {(bekleyenler || []).filter((b) => !istekler.some((x) => x.konum === b.konum)).map((b) => (
+      {(bekleyenler || []).filter((b) => !(istekler || []).some((x) => x.konum === b.konum)).map((b) => (
         <div key={b.id} style={{ display: 'grid', gap: 6 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <Cip tur="sari">onay bekliyor</Cip>
@@ -233,7 +250,7 @@ function IstenenSayimlar({ istekler, adlar, yukle, onToast, bekleyenler, onOnay 
           </div>
           {acikId === b.konum && <SayimSonucu sayim={b} onToast={onToast} onBitti={() => { setAcikId(''); onOnay?.(); }} />}
         </div>))}
-      {istekler.map((x) => (
+      {(istekler || []).map((x) => (
         <div key={x.id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <Cip tur={x.kapsam === 'tam' ? undefined : 'kirmizi'}>{x.kapsam === 'tam' ? '📋 tam' : '🔴 kırmızı'}</Cip>
           {x.acik ? <Cip tur="sari">{x.durum === 'isleniyor' ? (x.kapsam === 'tam' ? 'kaydediliyor' : 'onaylanıyor')

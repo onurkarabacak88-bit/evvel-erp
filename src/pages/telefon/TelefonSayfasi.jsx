@@ -577,6 +577,11 @@ function UrunSayimIslem({ oid }) {
     setBitiriliyor(true); setIsHata('');
     try {
       if (!(await hepsiniGonder())) { setIsHata('Bazı kutular kaydedilemedi — kırmızı kutuyu yeniden yaz'); return; }
+      // adım 167 (Zafer 4 Ara · 8oz Kapak 12.000 TANE yazılmıştı, birim paket): paket içi tane kadar/fazla yazılan ürün varsa önce sor
+      const supheli = (b?.urunler || []).filter((u) => u.paket_esik && Number(say[u.id] || 0) >= u.paket_esik);
+      if (supheli.length && !(await sor({ soru: `⚠ ${supheli.length} üründe PAKET yerine TANE yazmış olabilirsin`,
+        alt: supheli.slice(0, 4).map((u) => `${u.ad}: ${say[u.id]} ${u.birim} (1 ${u.birim} = ${u.sayim_ici} tane)`).join(' · ') + ' — rakamlar paket sayısı mı?',
+        tamam: 'Evet, paket sayısı doğru', iptal: 'Düzelteceğim' }))) return;
       if (!(await sor({ soru: 'Sayımı bitir?', alt: `${b.toplam} ürünün hepsi sayıldı. Bitirince merkeze gider, değiştirilemez.`, tamam: '✅ Bitir', iptal: 'Kontrol edeceğim' }))) return;
       setMesgul(true);
       const r = await imzaliJson('telefon', 'POST', `${yol}/bitir`, { lat: konum.lat, lng: konum.lng });
@@ -636,7 +641,9 @@ function UrunSayimIslem({ oid }) {
                   <div style={{ position: 'sticky', top: 52, zIndex: 1, background: T.zemin, padding: '6px 8px', borderRadius: 8, fontWeight: 800 }}>{g.ad || 'Diğer'}</div>
                   {g.u.map((u) => (
                     <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 10, background: (say[u.id] ?? '') !== '' ? '#EEF7EE' : T.yuzey }}>
-                      <span style={{ flex: 1, fontWeight: 700 }}>{u.ad}<span className="tq-silik"> · {u.birim || 'adet'}{u.sayim_ici ? ` (1 = ${u.sayim_ici} tane)` : ''}</span></span>
+                      <span style={{ flex: 1, fontWeight: 700 }}>{u.ad}<span className="tq-silik"> · {u.birim || 'adet'}{u.sayim_ici ? ` (1 = ${u.sayim_ici} tane)` : ''}</span>
+                        {u.paket_esik && Number(say[u.id] || 0) >= u.paket_esik
+                          ? <span style={{ display: 'block', color: T.kirmizi, fontSize: 12.5 }}>⚠ {u.birim} sayısını yaz, tane değil</span> : null}</span>
                       <input id={`us-${u.id}`} inputMode="numeric" autoComplete="off" placeholder="?" value={say[u.id] ?? ''} onChange={(e) => yaz(u.id, e.target.value)} disabled={bitiriliyor || mesgul}
                         style={{ ...GIRDI, width: 96, textAlign: 'center', fontSize: 24, fontWeight: 800, padding: '6px 8px', borderColor: kayit[u.id] === 'hata' ? T.kirmizi : T.kenar }} />
                     </div>
