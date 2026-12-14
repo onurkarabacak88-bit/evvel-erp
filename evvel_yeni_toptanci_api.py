@@ -37,7 +37,12 @@ from evvel_yeni_cekirdek import aktor as _aktor, bugun as _bugun, is_gunu as _is
 router = APIRouter(prefix="/api/evvel-yeni/toptanci", tags=["evvel-yeni-toptanci"])
 log = logging.getLogger(__name__)
 _HAZIR = False
-SAPMA_ORAN = 0.30
+SAPMA_ORAN = 0.30   # (eski) — adım 169'dan beri yalnız GERİYE UYUMLULUK için; kullanılmıyor
+# 📈 adım 169 (sahip 14 Ara "bu sapmayı yüzde 5 indir"): UYARI eşiği %5. ÖĞRENME ayrı kural (_fiyat_ogren): yalnız TEK kalemli
+# teslimde, sapma ≤ %5 ise; çok kalemli teslimde oranla dağıtma KALKTI (Sıcak Çikolata 384,54 ↔ faturada 479,75 — farkı bütün
+# kalemlere eşit oranda yaymak yanlış fiyat öğretiyordu). Çok kalemde gerçek fiyat: "Faturadaki fiyatları gir" (kalem_fiyat_yaz).
+SAPMA_UYARI = 0.05
+SAPMA_OGRENME = 0.05
 BILINMEYEN_UYARI_GUN = 7
 
 
@@ -113,6 +118,8 @@ def _toptanci_ddl(cur) -> None:
     cur.execute("""CREATE TABLE IF NOT EXISTS ey_urun_fiyat_gecmis (
         id TEXT PRIMARY KEY, urun_id TEXT NOT NULL, tur TEXT NOT NULL, toptanci_id TEXT, birim BIGINT, tarih DATE NOT NULL,
         kaynak TEXT, girilen TEXT, zaman TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS ey_urun_fiyat_gecmis_iptal (
+        gecmis_id TEXT PRIMARY KEY, sebep TEXT NOT NULL, kim TEXT, zaman TIMESTAMPTZ NOT NULL DEFAULT NOW())""")   # adım 169
     if not _var(cur, "idx_ey_fiyat_g"):
         cur.execute("CREATE INDEX IF NOT EXISTS idx_ey_fiyat_g ON ey_urun_fiyat_gecmis (urun_id, tur, tarih DESC, zaman DESC)")
     # E1 (sahip onayı 2026-10-19): fatura belgesi TESLİMİN EKİ — ayrı fatura nesnesi / OCR / eşleştirme YOK (eski hastalık).
@@ -148,6 +155,34 @@ def _fiyat_gecmis_yaz(cur, urun_id: str, tur: str, birim: Optional[int], tarih: 
     cur.execute("""INSERT INTO ey_urun_fiyat_gecmis (id, urun_id, tur, toptanci_id, birim, tarih, kaynak, girilen)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                 ("fg-" + uuid.uuid4().hex[:16], str(urun_id), tur, toptanci_id, birim, tarih, kaynak, girilen))
+
+
+def _gecmis_iptal(cur, kosul: str, prm: tuple, sebep: str, kim: Optional[str]) -> int:
+    """📈 adım 169: koşula uyan (henüz iptal edilmemiş) fiyat geçmişi satırlarını İPTAL işaretler — satır silinmez, izde kalır."""
+    cur.execute(f"""INSERT INTO ey_urun_fiyat_gecmis_iptal (gecmis_id, sebep, kim)
+                    SELECT g.id, %s, %s FROM ey_urun_fiyat_gecmis g WHERE ({kosul}){_IPTAL_DEGIL}
+                    ON CONFLICT (gecmis_id) DO NOTHING""", (sebep[:200], kim) + tuple(prm))
+    return cur.rowcount or 0
+
+
+def _fatura_fiyatli(cur, tid: str) -> bool:
+    cur.execute("SELECT 1 FROM ey_urun_fiyat_gecmis g WHERE kaynak LIKE %s" + _IPTAL_DEGIL + " LIMIT 1", (f"fatura · teslim {tid}%",))
+    return cur.fetchone() is not None
+
+
+def _toptanci_fiyat_turet(cur, toptanci_id: str, urun_id: str) -> None:
+    """📈 adım 169 (denetim B3): ey_toptanci_fiyat GEÇMİŞTEN türetilir (iptaller hariç, en yeni tarih/zaman) — upsert'e güvenilmez:
+    geriye tarihli fatura fiyatı daha yeni tarihli kirli değeri ezemiyordu."""
+    cur.execute("""SELECT birim, tarih, kaynak FROM ey_urun_fiyat_gecmis g WHERE urun_id=%s AND tur='toptanci' AND toptanci_id=%s
+                     AND birim IS NOT NULL""" + _IPTAL_DEGIL + " ORDER BY tarih DESC, zaman DESC LIMIT 1", (str(urun_id), str(toptanci_id)))
+    r = cur.fetchone()
+    if not r:
+        cur.execute("DELETE FROM ey_toptanci_fiyat WHERE toptanci_id=%s AND urun_anahtar=%s", (str(toptanci_id), str(urun_id)))
+        return
+    r = dict(r)
+    cur.execute("""INSERT INTO ey_toptanci_fiyat (toptanci_id, urun_anahtar, birim, tarih, kaynak) VALUES (%s,%s,%s,%s,%s)
+                   ON CONFLICT (toptanci_id, urun_anahtar) DO UPDATE SET birim=EXCLUDED.birim, tarih=EXCLUDED.tarih, kaynak=EXCLUDED.kaynak, zaman=NOW()""",
+                (str(toptanci_id), str(urun_id), int(r["birim"]), r["tarih"], ("fatura" if str(r.get("kaynak") or "").startswith("fatura") else "kesin tutar")))
 
 
 from evvel_yeni_cekirdek import ad_anahtari as _n  # noqa: E402 — ad anahtarı TEK yerde (F#6)
@@ -253,26 +288,33 @@ def _fiyat_ogren(cur, t: dict, gun: date) -> None:
     """Kesin tutar gelince bu toptancı için birim fiyatları öğren (tahmin oranına göre dağıt; tek ürünse tutar ÷ adet)."""
     kal = __import__("evvel_yeni_cekirdek").json_ac(t["kalemler"], [])
     kesin = t.get("kesin_tutar")
+    if t.get("id"):   # adım 169: tutar değişti → bu teslimden önce ÖĞRENİLMİŞ (kesin tutar) satırlar geçersiz; fatura satırları KALIR
+        _gecmis_iptal(cur, "kaynak = %s", (f"kesin tutar · teslim {t['id']}",), "teslimin kesin tutarı değişti", "sistem")
     if not kal or not kesin:
         return
-    if t.get("tahmini") and abs(kesin - int(t["tahmini"])) / int(t["tahmini"]) > SAPMA_ORAN:
-        return   # Fable: %30+ sapma = birim karışmış olabilir → bu tutardan fiyat ÖĞRENME (sonraki tahminler bozulmasın)
-    if len(kal) == 1 and kal[0].get("adet"):
-        birimler = {kal[0]["anahtar"]: int(round(kesin / int(kal[0]["adet"])))}
-    elif t.get("tahmini") and all(x.get("tutar") is not None for x in kal):
-        oran = kesin / int(t["tahmini"])
-        birimler = {x["anahtar"]: int(round(_kr(x["birim"]) * oran)) for x in kal if x.get("adet")}
-    else:
+    if t.get("id") and _fatura_fiyatli(cur, t["id"]):
+        return   # denetim B: faturadaki kalem fiyatları girilmiş teslimde toplamdan öğrenme YOK (faturayı ezmesin)
+    # adım 169: yalnız TEK kalem, fiyatı eksik değil, sapma ≤ %5 → tutar ÷ adet. Çok kalemde oranla dağıtma KALKTI.
+    if len(kal) != 1 or not kal[0].get("adet") or not t.get("tahmini") or int(t.get("fiyat_eksik") or 0):
         return
+    if abs(kesin - int(t["tahmini"])) / int(t["tahmini"]) > SAPMA_OGRENME:
+        return
+    birimler = {kal[0]["anahtar"]: int(round(kesin / int(kal[0]["adet"])))}
     from evvel_yeni_urun_api import urun_bilgi
     yeni_idler = set(urun_bilgi(cur, [a for a in birimler if not str(a).startswith("ad:")]))   # Fable: geçmişe yalnız ey_urun kimliği
     for an, b in birimler.items():
         if b > 0 and an in yeni_idler:
             _fiyat_gecmis_yaz(cur, an, "toptanci", b, gun, f"kesin tutar · teslim {t.get('id') or ''}".strip(" ·"), toptanci_id=t["toptanci_id"])
-        if b > 0:
+        if b > 0 and an not in yeni_idler:   # eski kimlik / ad anahtarı (geçiş) — geçmişe girmez, eski yoldan kalır
             cur.execute("""INSERT INTO ey_toptanci_fiyat (toptanci_id, urun_anahtar, birim, tarih, kaynak) VALUES (%s,%s,%s,%s,'kesin tutar')
                            ON CONFLICT (toptanci_id, urun_anahtar) DO UPDATE SET birim=EXCLUDED.birim, tarih=EXCLUDED.tarih, zaman=NOW()
                            WHERE ey_toptanci_fiyat.tarih <= EXCLUDED.tarih""", (t["toptanci_id"], an, b, gun))
+    for an in [a for a in birimler if a in yeni_idler]:
+        _toptanci_fiyat_turet(cur, t["toptanci_id"], an)
+
+
+# 📈 adım 169 (bağımsız denetim B1): geçmiş YALNIZ EKLENİR — yanlış öğrenilmiş satır silinmez/ezilmez, ayrı tabloda İPTAL işaretlenir.
+_IPTAL_DEGIL = " AND NOT EXISTS (SELECT 1 FROM ey_urun_fiyat_gecmis_iptal i WHERE i.gecmis_id = g.id)"
 
 
 def fiyat_bilgi(cur, urun_id: str, gun: Optional[date] = None, toptanci_id: Optional[str] = None) -> Optional[dict]:
@@ -289,7 +331,7 @@ def fiyat_bilgi(cur, urun_id: str, gun: Optional[date] = None, toptanci_id: Opti
     # Fable: o güne kadar EN YENİ satır kazanır (toptancıdan öğrenilen ya da merkezin elle girdiği) — elle düzeltme toptancı fiyatını
     # ezebilir; en yeni satır "elle kaldırıldı" ise toptancının o güne kadarki en yeni fiyatına düşülür.
     tq, tp = ("", ()) if not toptanci_id else (" AND (tur <> 'toptanci' OR toptanci_id = %s)", (str(toptanci_id),))
-    cur.execute(f"""SELECT tur, birim, tarih FROM ey_urun_fiyat_gecmis WHERE urun_id=%s AND tarih <= %s{tq}
+    cur.execute(f"""SELECT tur, birim, tarih FROM ey_urun_fiyat_gecmis g WHERE urun_id=%s AND tarih <= %s{tq}{_IPTAL_DEGIL}
                     ORDER BY tarih DESC, zaman DESC LIMIT 1""", (uid, g) + tp)
     r = cur.fetchone()
     if r and dict(r)["birim"] is not None:
@@ -297,17 +339,66 @@ def fiyat_bilgi(cur, urun_id: str, gun: Optional[date] = None, toptanci_id: Opti
         return {"kurus": int(r["birim"]), "kdv_dahil": True, "birim": "sayim", "kaynak": "toptancı" if r["tur"] == "toptanci" else "elle",
                 "tarih": r["tarih"].isoformat()}
     if r:   # en yeni = elle fiyat kaldırıldı
-        cur.execute(f"""SELECT birim, tarih FROM ey_urun_fiyat_gecmis WHERE urun_id=%s AND tur='toptanci' AND tarih <= %s AND birim IS NOT NULL{tq}
+        cur.execute(f"""SELECT birim, tarih FROM ey_urun_fiyat_gecmis g WHERE urun_id=%s AND tur='toptanci' AND tarih <= %s AND birim IS NOT NULL{tq}{_IPTAL_DEGIL}
                         ORDER BY tarih DESC, zaman DESC LIMIT 1""", (uid, g) + tp)
         t = cur.fetchone()
         return {"kurus": int(dict(t)["birim"]), "kdv_dahil": True, "birim": "sayim", "kaynak": "toptancı",
                 "tarih": dict(t)["tarih"].isoformat()} if t else None
-    cur.execute("SELECT 1 FROM ey_urun_fiyat_gecmis WHERE urun_id=%s LIMIT 1", (uid,))
+    cur.execute("SELECT 1 FROM ey_urun_fiyat_gecmis g WHERE urun_id=%s" + _IPTAL_DEGIL + " LIMIT 1", (uid,))
     if cur.fetchone():
         return None   # geçmişi var ama o gün geçerli fiyat yok (sonra girilmiş) — UYDURMA
     cur.execute("SELECT birim FROM ey_urun_fiyat WHERE urun_id=%s", (uid,))
     r = cur.fetchone()
     return {"kurus": int(dict(r)["birim"]), "kdv_dahil": True, "birim": "sayim", "kaynak": "elle", "tarih": None} if r else None
+
+
+def fiyat_izi(cur, urun_id: str) -> dict:
+    """📈 adım 169 (sahip 14 Ara "ürüne tıkladığımda iz mantığında göreyim tarihleriyle, ne kadarlık artış"): ürünün fiyat geçmişi.
+    YALNIZ OKUR. Artış/azalış TOPTANCI BAŞINA hesaplanır (bağımsız denetim C: toptancılar dönüşümlü gelince "genel geçerli fiyat"
+    zikzak çizip sahte artış gösterirdi); elle girilenler ayrı seri. İptal edilen (yanlış öğrenilmiş) satır seride yok, kayıtlarda
+    üstü çizili görünür. guncel = fiyat_bilgi (TEK kural — Gider'in kullandığı fiyat)."""
+    toptanci_hazirla(cur)
+    uid = str(urun_id or "").strip()
+    cur.execute("""SELECT g.id, g.tur, g.birim, g.tarih, g.kaynak, g.girilen, g.zaman, g.toptanci_id, t.ad AS toptanci,
+                          i.sebep AS iptal_sebep
+                     FROM ey_urun_fiyat_gecmis g LEFT JOIN ey_toptanci t ON t.id = g.toptanci_id
+                     LEFT JOIN ey_urun_fiyat_gecmis_iptal i ON i.gecmis_id = g.id
+                    WHERE g.urun_id=%s ORDER BY g.tarih, g.zaman""", (uid,))
+    rs = [dict(r) for r in cur.fetchall() or []]
+    seri, degisim = {}, []
+    for r in rs:
+        if r["iptal_sebep"] or r["birim"] is None:
+            continue
+        anahtar = r["toptanci_id"] if r["tur"] == "toptanci" else "elle"
+        onceki = seri.get(anahtar)
+        b = int(r["birim"])
+        if onceki is None or onceki != b:
+            fark = b - onceki if onceki is not None else None
+            degisim.append({"tarih": r["tarih"].isoformat(), "seri": r.get("toptanci") or ("elle" if anahtar == "elle" else anahtar),
+                            "onceki": _tl_sayi(onceki) if onceki is not None else None, "yeni": _tl_sayi(b),
+                            "fark": _tl_sayi(fark) if fark is not None else None,
+                            "yuzde": round(fark * 100 / onceki, 1) if fark is not None and onceki else None,
+                            "kaynak": r.get("kaynak") or r["tur"], "girilen": r.get("girilen")})
+        seri[anahtar] = b
+    son = {}
+    for r in rs:
+        if r["tur"] == "toptanci" and r["birim"] is not None and not r["iptal_sebep"]:
+            son[r["toptanci_id"]] = r
+    g = fiyat_bilgi(cur, uid)
+    return {"urun_id": uid, "guncel": _tl_sayi(g["kurus"]) if g else None, "guncel_kaynak": g["kaynak"] if g else None,
+            "guncel_tarih": g.get("tarih") if g else None, "degisimler": degisim,
+            "satirlar": [{"tarih": r["tarih"].isoformat(), "birim": _tl_sayi(int(r["birim"])) if r["birim"] is not None else None,
+                          "tur": r["tur"], "kaynak": r.get("kaynak"), "toptanci": r.get("toptanci"), "girilen": r.get("girilen"),
+                          "zaman": str(r["zaman"])[:16], "iptal": r.get("iptal_sebep")} for r in reversed(rs)],
+            "toptancilar": sorted([{"toptanci": r.get("toptanci") or r["toptanci_id"], "birim": _tl_sayi(int(r["birim"])),
+                                    "tarih": r["tarih"].isoformat()} for r in son.values()], key=lambda x: x["tarih"], reverse=True)}
+
+
+@router.get("/fiyat/{urun_id}/gecmis")
+def urun_fiyat_gecmisi(urun_id: str, x_evvel_oturum: Optional[str] = Header(default=None)):
+    with db() as (conn, cur):
+        merkez_aktor(cur, x_evvel_oturum)   # çekirdek kapısı (F#2)
+        return fiyat_izi(cur, urun_id)
 
 
 def guncel_fiyat(cur, urun_id: str, gun: Optional[date] = None) -> Optional[int]:
@@ -384,8 +475,14 @@ def teslim_yaz(cur, *, kaynak_ref: str, toptanci_id: str, toptanci_ad: str, sube
                  fatura_geldi, kesin_tutar, (fatura_no or "").strip()[:40] or None, kesin_kaynak if kesin_tutar else None,
                  teslim_alan, (aciklama or "").strip()[:300] or None))
     r = cur.fetchone()
+    # 📈 adım 169 (METRO 27 Kas / PASTA 17·27 Kas: şube tutar bilinmeyince "1 ₺" yazdı → borç ~22.000 ₺ eksik göründü):
+    # şubenin yazdığı tutar, tam (fiyatı eksik kalemi olmayan) tahminin %10'undan azsa kayıt DURUR — gerçek toplam istenir.
+    if r and kesin_tutar and kesin_kaynak == "şube" and tahmini and not eksik and kesin_tutar * 10 < tahmini:
+        raise HTTPException(400, f"Yazılan tutar ({_tl_tr(kesin_tutar)}) bu teslim için çok düşük — faturanın en altındaki ÖDENECEK TOPLAMI "
+                                 "(KDV dahil) yaz. Tutarı göremiyorsan 'Fatura geldi mi?' sorusuna HAYIR de, merkez sonra girer.")
     if r and kesin_tutar and kesin_kaynak != "şube":   # sahip (2026-10-19, E5): fiyat YALNIZ merkez kesinleştirince öğrenilir
-        _fiyat_ogren(cur, {"toptanci_id": toptanci_id, "kalemler": satir, "kesin_tutar": kesin_tutar, "tahmini": tahmini}, gun)
+        _fiyat_ogren(cur, {"id": dict(r)["id"], "toptanci_id": toptanci_id, "kalemler": satir, "kesin_tutar": kesin_tutar, "tahmini": tahmini,
+                           "fiyat_eksik": eksik}, gun)
     return dict(r)["id"] if r else None
 
 
@@ -423,6 +520,10 @@ def _hesap(cur, bugun: date):
     if _var(cur, "ey_toptanci_belge"):   # canlı 503 dersi: belge tablosu henüz yoksa Toptancılar yine AÇILIR
         cur.execute("SELECT teslim_id, COUNT(*) AS n FROM ey_toptanci_belge WHERE NOT iptal GROUP BY teslim_id")
         belge_say = {dict(r)["teslim_id"]: int(dict(r)["n"]) for r in cur.fetchall() or []}
+    # adım 169: faturadaki kalem fiyatları girilmiş teslimler (ekranda "fiyatlar faturadan ✓")
+    cur.execute("SELECT DISTINCT split_part(substr(kaynak, length('fatura · teslim ') + 1), ' ', 1) AS tid FROM ey_urun_fiyat_gecmis g "
+                "WHERE kaynak LIKE 'fatura · teslim %%'" + _IPTAL_DEGIL)
+    fatura_fiyatli = {dict(r)["tid"] for r in cur.fetchall() or []}
     cur.execute("SELECT * FROM ey_toptanci_teslim ORDER BY tarih, zaman")
     teslimler = [dict(r) for r in cur.fetchall() or []]
     # 📁 1 KASIM KESİMİ (Opus retro ❌ + Fable L4b D, 28 Eki): eski şube panelinin 1 Kasım ÖNCESİ teslimi (urun_sevk:) ESKİ defterin
@@ -460,7 +561,7 @@ def _hesap(cur, bugun: date):
             kal = __import__("evvel_yeni_cekirdek").json_ac(x["kalemler"], [])
             borc = int(x["kesin_tutar"]) if x.get("kesin_tutar") is not None else (int(x["tahmini"]) if x.get("tahmini") is not None else None)
             sapma = None
-            if x.get("kesin_tutar") and x.get("tahmini"):
+            if x.get("kesin_tutar") and x.get("tahmini") and not int(x.get("fiyat_eksik") or 0):   # adım 169: tahmin kısmiyse sapma YOK
                 sapma = (int(x["kesin_tutar"]) - int(x["tahmini"])) / int(x["tahmini"])
             vade = (x["tarih"] + timedelta(days=vg)) if vg is not None else None
             if not x["iptal"] and not x["eski_defter"]:
@@ -478,7 +579,8 @@ def _hesap(cur, bugun: date):
                         "fatura_geldi": x.get("fatura_geldi"), "fatura_no": x.get("fatura_no"), "kesin_kaynak": x.get("kesin_kaynak"),
                         "borc": _tl_sayi(borc) if borc is not None else None, "eski_defter": x["eski_defter"],
                         "durum": ("eski" if x["eski_defter"] else "kesin" if x.get("kesin_tutar") is not None else "tahmini" if borc is not None else "bilinmiyor"),
-                        "sapma": round(sapma * 100) if sapma is not None else None, "sapma_uyari": bool(sapma is not None and abs(sapma) > SAPMA_ORAN),
+                        "sapma": round(sapma * 100) if sapma is not None else None, "sapma_uyari": bool(sapma is not None and abs(sapma) > SAPMA_UYARI),
+                        "fatura_fiyatli": x["id"] in fatura_fiyatli,
                         "vade": vade.isoformat() if vade else None, "teslim_alan": x.get("teslim_alan"), "aciklama": x.get("aciklama"),
                         "iptal": x["iptal"], "iptal_sebep": x.get("iptal_sebep"), "iz": x.get("iz") or [],
                         "belge_sayi": belge_say.get(x["id"], 0),
@@ -727,11 +829,164 @@ def teslim_tutar(tid: str, body: TutarBody, x_evvel_oturum: Optional[str] = Head
         _fiyat_ogren(cur, x, x["tarih"])
         tekrar = _ayni_fatura_uyari(cur, x["toptanci_id"], (body.fatura_no or "").strip() or x.get("fatura_no"), tid)
     sap = ""
-    if x.get("tahmini"):
+    if x.get("tahmini") and not int(x.get("fiyat_eksik") or 0):
         s = (t - int(x["tahmini"])) / int(x["tahmini"])
-        if abs(s) > SAPMA_ORAN:
-            sap = f" ⚠ tahminden %{round(s * 100)} farklı — birim (koli/adet) karışmış olabilir"
+        if abs(s) > SAPMA_UYARI:
+            sap = (f" ⚠ tahminden %{round(s * 100)} farklı — fiyat değişmiş ya da birim karışmış olabilir"
+                   + (" · faturadaki kalem fiyatlarını gir" if len(__import__("evvel_yeni_cekirdek").json_ac(x.get("kalemler"), []) or []) > 1 else ""))
     return {"ok": True, "mesaj": f"Tutar kesinleşti: {_tl_tr(t)}{sap}{tekrar}"}
+
+
+class KalemFiyat(BaseModel):
+    urun_id: str
+    birim: TrTutar                 # 1 SAYIM birimi fiyatı, KDV DAHİL (faturadaki birim fiyat + KDV)
+
+
+class KalemFiyatBody(BaseModel):
+    fiyatlar: List[KalemFiyat]
+    tarih: Optional[str] = None    # faturanın tarihi (YYYY-AA-GG) — yoksa teslim günü
+    belge: Optional[str] = None    # fatura no / belge adı — kaynağa yazılır
+    mutabakat_yok: bool = False    # satırlar teslimin bütün kalemini kapsamıyorsa (fatura başka ürünleri de içeriyor) → sebep ZORUNLU
+    sebep: Optional[str] = None
+
+
+def kalem_fiyat_yaz(cur, tid: str, body: KalemFiyatBody, kim: str, dene: bool = False) -> dict:
+    """📈 adım 169 · "Faturadaki fiyatları gir" (sahip 14 Ar "yüklenmiş faturalardan fiyatlama çıkart ve fiyatları tekrar güncelle").
+    Kalem kalem KDV DAHİL birim fiyat → fiyat geçmişine tur='toptanci' (bu toptancı), kaynak 'fatura · teslim <id> · <belge>',
+    tarih = fatura tarihi. Sistemde OCR YOK (sahip 19 Eki E1) — fiyatı merkez (ya da sahip onayıyla asistan) okuyup yazar.
+    Kurallar (bağımsız denetim): teslim kilitlenir · aynı değer ikinci kez yazılmaz (belirlenimci kimlik) · aynı teslim+ürün için farklı
+    değer gelirse önceki fatura satırı İPTAL edilir · teslimin bütün kalemleri fiyatlıysa Σ(adet × fiyat) ≈ kesin tutar (±max(1 ₺, %0,5))
+    yoksa YAZILMAZ · ey_toptanci_fiyat geçmişten türetilir · açık tahminler tazelenir. dene=True: hiçbir şey yazmaz, ne olacağını döner."""
+    import hashlib
+    toptanci_hazirla(cur)
+    cur.execute("SELECT * FROM ey_toptanci_teslim WHERE id=%s AND NOT iptal FOR UPDATE", (tid,))
+    x = cur.fetchone()
+    if not x:
+        raise HTTPException(404, "Teslim bulunamadı ya da iptal")
+    x = dict(x)
+    if not body.fiyatlar:
+        raise HTTPException(400, "En az bir kalem fiyatı yaz")
+    gun = x["tarih"]
+    if body.tarih:
+        try:
+            gun = date.fromisoformat(body.tarih[:10])
+        except ValueError:
+            raise HTTPException(400, "Fatura tarihi YYYY-AA-GG olmalı")
+        if gun > _is_gunu() or (x["tarih"] - gun).days > 45 or (gun - x["tarih"]).days > 45:
+            raise HTTPException(400, "Fatura tarihi teslim gününden en çok 45 gün uzak olabilir (gelecek tarih olmaz)")
+    from evvel_yeni_urun_api import urun_bilgi
+    idler = [str(f.urun_id) for f in body.fiyatlar]
+    if len(set(idler)) != len(idler):
+        raise HTTPException(400, "Aynı ürün iki kez yazılmış")
+    bil = urun_bilgi(cur, idler)
+    yok = [i for i in idler if i not in bil]
+    if yok:
+        raise HTTPException(400, f"Ürün yeni katalogda yok ({len(yok)}) — listeyi yenile")
+    fiyat = {}
+    for f in body.fiyatlar:
+        b = _kurus(f.birim)
+        if b <= 0:
+            raise HTTPException(400, f"{bil[str(f.urun_id)]['ad']}: fiyat sıfırdan büyük olmalı")
+        fiyat[str(f.urun_id)] = b
+    kal = __import__("evvel_yeni_cekirdek").json_ac(x["kalemler"], []) or []
+    kal_id = {str(k.get("urun_id")): int(k.get("adet") or 0) for k in kal if k.get("urun_id")}
+    mutabakat = None
+    if kal_id and set(kal_id) <= set(fiyat) and x.get("kesin_tutar") is not None:
+        top = sum(fiyat[u] * a for u, a in kal_id.items())
+        fark = top - int(x["kesin_tutar"])
+        tol = max(100, int(abs(int(x["kesin_tutar"])) * 0.005))
+        mutabakat = {"satir_toplam": _tl_sayi(top), "kesin": _tl_sayi(int(x["kesin_tutar"])), "fark": _tl_sayi(fark), "tutuyor": abs(fark) <= tol}
+        if not mutabakat["tutuyor"] and not body.mutabakat_yok:
+            raise HTTPException(409, f"Kalem fiyatlarının toplamı {_tl_tr(top)}, teslimin kesin tutarı {_tl_tr(int(x['kesin_tutar']))} "
+                                     f"(fark {_tl_tr(fark)}) — fiyatları ya da kesin tutarı kontrol et (KDV dahil mi?)")
+    elif not body.mutabakat_yok and kal_id and not set(kal_id) <= set(fiyat):
+        raise HTTPException(400, "Teslimin bütün kalemlerine fiyat yaz — yalnız bir kısmıysa 'mutabakat yok' işaretle ve sebep yaz")
+    if body.mutabakat_yok and len((body.sebep or "").strip()) < 5:
+        raise HTTPException(400, "Mutabakat yapılmayacaksa sebep yaz (en az 5 harf)")
+    belge = (body.belge or x.get("fatura_no") or "").strip()[:60]
+    kaynak = f"fatura · teslim {tid}" + (f" · {belge}" if belge else "")
+    plan = []
+    for uid, b in fiyat.items():
+        onceki = fiyat_bilgi(cur, uid, gun, x["toptanci_id"])
+        gid = "fgf-" + hashlib.md5(f"{tid}:{uid}:{b}:{gun}".encode()).hexdigest()[:16]
+        plan.append({"urun_id": uid, "ad": bil[uid]["ad"], "birim": _tl_sayi(b), "onceki": _tl_sayi(onceki["kurus"]) if onceki else None,
+                     "yuzde": round((b - onceki["kurus"]) * 100 / onceki["kurus"], 1) if onceki and onceki["kurus"] else None,
+                     "teslimde": uid in kal_id, "_gid": gid, "_b": b})
+    if dene:
+        return {"dene": True, "tarih": gun.isoformat(), "kaynak": kaynak, "mutabakat": mutabakat,
+                "plan": [{k: v for k, v in p.items() if not k.startswith("_")} for p in plan]}
+    yazilan = 0
+    for p in plan:
+        # aynı teslim + ürün için önceki FARKLI fatura satırı → iptal (düzeltme); aynı değer → belirlenimci kimlik, ikinci kez yazılmaz
+        _gecmis_iptal(cur, "urun_id = %s AND kaynak LIKE %s AND id <> %s", (p["urun_id"], f"fatura · teslim {tid}%", p["_gid"]),
+                      "aynı teslimin fatura fiyatı düzeltildi", kim)
+        cur.execute("""INSERT INTO ey_urun_fiyat_gecmis (id, urun_id, tur, toptanci_id, birim, tarih, kaynak, girilen)
+                       VALUES (%s,%s,'toptanci',%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING""",
+                    (p["_gid"], p["urun_id"], x["toptanci_id"], p["_b"], gun, kaynak[:200], kim))
+        yazilan += cur.rowcount or 0
+        _toptanci_fiyat_turet(cur, x["toptanci_id"], p["urun_id"])
+    # bu teslimden TOPLAMDAN öğrenilmiş satırlar artık geçersiz (fatura kalem fiyatı esas)
+    _gecmis_iptal(cur, "kaynak = %s", (f"kesin tutar · teslim {tid}",), "faturadaki kalem fiyatı girildi", kim)
+    iz = (x.get("iz") or []) + [{"zaman": _bugun().isoformat(), "kim": kim, "eski": None, "yeni": None,
+                                 "sebep": f"faturadaki kalem fiyatları girildi ({len(plan)} ürün{', mutabakat yok: ' + body.sebep.strip()[:80] if body.mutabakat_yok else ''})"}]
+    cur.execute("UPDATE ey_toptanci_teslim SET iz=%s::jsonb WHERE id=%s", (json.dumps(iz, ensure_ascii=False), tid))
+    tahminleri_tazele(cur)
+    artan = [p for p in plan if p["yuzde"] and p["yuzde"] > 0]
+    return {"ok": True, "yazilan": yazilan, "mutabakat": mutabakat, "plan": [{k: v for k, v in p.items() if not k.startswith("_")} for p in plan],
+            "mesaj": f"{len(plan)} ürünün fatura fiyatı kaydedildi" + (f" · {len(artan)} üründe artış" if artan else "")
+                     + ("" if yazilan else " (zaten kayıtlıydı)")}
+
+
+@router.post("/teslim/{tid}/kalem-fiyat")
+def teslim_kalem_fiyat(tid: str, body: KalemFiyatBody, dene: bool = False, x_evvel_oturum: Optional[str] = Header(default=None)):
+    _hazirla()
+    with db() as (conn, cur):
+        kim = _aktor(cur, x_evvel_oturum)
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('ey_toptanci_fiyat_yaz'))")   # denetim: fiyat yazımı + tazele tek sırada
+        return kalem_fiyat_yaz(cur, tid, body, kim, dene=dene)
+
+
+class FiyatTemizleBody(BaseModel):
+    sebep: str = "çok kalemli teslimde oranla öğrenilmiş fiyat (adım 169: bu kural kaldırıldı)"
+
+
+@router.post("/fiyat-temizle")
+def fiyat_temizle(body: FiyatTemizleBody, dene: bool = True, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """📈 adım 169 · ÇOK KALEMLİ teslimden ORANLA öğrenilmiş fiyat satırlarını İPTAL eder (silmez). Varsayılan dene=True: yalnız listeler.
+    Her ürün için şimdiki ve iptal sonrası geçerli fiyat yan yana döner (sahip görmeden yazılmaz)."""
+    _hazirla()
+    with db() as (conn, cur):
+        kim = _aktor(cur, x_evvel_oturum)
+        toptanci_hazirla(cur)
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('ey_toptanci_fiyat_yaz'))")
+        cur.execute("""SELECT g.id, g.urun_id, g.toptanci_id, g.birim, g.tarih, g.kaynak FROM ey_urun_fiyat_gecmis g
+                        WHERE g.tur='toptanci' AND g.kaynak LIKE 'kesin tutar · teslim %%'""" + _IPTAL_DEGIL)
+        aday = []
+        for r in [dict(z) for z in cur.fetchall() or []]:
+            t = r["kaynak"][len("kesin tutar · teslim "):].split(" ")[0]
+            cur.execute("SELECT kalemler FROM ey_toptanci_teslim WHERE id=%s", (t,))
+            k = cur.fetchone()
+            n = len(__import__("evvel_yeni_cekirdek").json_ac(dict(k)["kalemler"], []) or []) if k else 0
+            if n > 1:
+                aday.append(r)
+        from evvel_yeni_urun_api import urun_bilgi
+        bil = urun_bilgi(cur, sorted({r["urun_id"] for r in aday}))
+        once = {u: fiyat_bilgi(cur, u) for u in {r["urun_id"] for r in aday}}
+        for r in aday:
+            cur.execute("INSERT INTO ey_urun_fiyat_gecmis_iptal (gecmis_id, sebep, kim) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                        (r["id"], body.sebep[:200], kim))
+        sonra = {u: fiyat_bilgi(cur, u) for u in once}
+        for r in {(r["toptanci_id"], r["urun_id"]) for r in aday}:
+            _toptanci_fiyat_turet(cur, *r)
+        liste = [{"urun_id": u, "ad": (bil.get(u) or {}).get("ad"), "satir": sum(1 for r in aday if r["urun_id"] == u),
+                  "simdi": _tl_sayi(once[u]["kurus"]) if once[u] else None, "sonra": _tl_sayi(sonra[u]["kurus"]) if sonra[u] else None,
+                  "sonra_kaynak": sonra[u]["kaynak"] if sonra[u] else None} for u in once]
+        if dene:
+            conn.rollback()   # deneme: hiçbir şey kalmaz
+        else:
+            tahminleri_tazele(cur)
+    return {"dene": dene, "satir": len(aday), "urunler": sorted(liste, key=lambda z: z["ad"] or ""),
+            "mesaj": (f"DENEME — {len(aday)} satır iptal EDİLECEK ({len(liste)} ürün)" if dene else f"{len(aday)} satır iptal edildi ({len(liste)} ürün)")}
 
 
 class IptalBody(BaseModel):
@@ -1127,7 +1382,7 @@ def tahminleri_tazele(cur) -> int:
     tahmin 'fiyat yok'a dönerdi; Ekim tahmini son hâliyle DONAR (kesin tutar girilince zaten kapanır)."""
     from evvel_yeni_cekirdek import panel_baslangic, yeni_donem
     sinir = panel_baslangic(cur) if yeni_donem(cur) else date(2000, 1, 1)
-    cur.execute("SELECT id, toptanci_id, tarih, kalemler FROM ey_toptanci_teslim WHERE kesin_tutar IS NULL AND NOT iptal AND tarih >= %s",
+    cur.execute("SELECT id, toptanci_id, tarih, kalemler FROM ey_toptanci_teslim WHERE kesin_tutar IS NULL AND NOT iptal AND tarih >= %s ORDER BY id",
                 (sinir,))
     n = 0
     for x in [dict(r) for r in cur.fetchall() or []]:
@@ -1135,8 +1390,8 @@ def tahminleri_tazele(cur) -> int:
         if not kal:
             continue
         satir, tahmini, eksik = _tahmin(cur, x["toptanci_id"], [{"urun_id": k.get("urun_id"), "urun_ad": k.get("ad"), "adet": k.get("adet")} for k in kal], x["tarih"])
-        cur.execute("UPDATE ey_toptanci_teslim SET kalemler=%s::jsonb, tahmini=%s, fiyat_eksik=%s WHERE id=%s",
-                    (json.dumps(satir, ensure_ascii=False), tahmini, eksik, x["id"]))
+        cur.execute("UPDATE ey_toptanci_teslim SET kalemler=%s::jsonb, tahmini=%s, fiyat_eksik=%s WHERE id=%s AND kesin_tutar IS NULL",
+                    (json.dumps(satir, ensure_ascii=False), tahmini, eksik, x["id"]))   # denetim: araya giren kesin tutar ezilmesin
         n += 1
     return n
 

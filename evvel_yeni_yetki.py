@@ -231,6 +231,9 @@ _Y = [
     ("GET", "/toptanci/belge/{x}", "toptanci.liste"), ("POST", "/toptanci/belge/{x}/kaldir", "toptanci.belge"),
     ("POST", "/toptanci/teslim/{x}/iptal", "toptanci.teslim"), ("GET", "/toptanci/fiyatlar", "toptanci.fiyat|urun.katalog"),
     ("POST", "/toptanci/fiyat", "toptanci.fiyat.islem"),
+    ("GET", "/toptanci/fiyat/{x}/gecmis", "toptanci.fiyat|urun.katalog"),   # adım 169: fiyat izi
+    ("POST", "/toptanci/teslim/{x}/kalem-fiyat", "toptanci.fiyat.islem"),   # adım 169: faturadaki kalem fiyatları
+    ("POST", "/toptanci/fiyat-temizle", "toptanci.fiyat.islem"),   # adım 169: oranla öğrenilmiş fiyatları iptal (önce deneme)
     # ürün (katalog ortak liste — sipariş / depo / sayım seçicileri)
     ("GET", "/urun/katalog", "*"), ("GET", "/urun/{x}/iz", "urun.katalog|depo.nerede"),
     ("POST", "/urun/kategori", "urun.islem"), ("POST", "/urun/kategori/{x}", "urun.islem"),

@@ -77,7 +77,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
     if (!toptanci) { setHata('Tedarikçi seçin'); return; }
     if (fatura === null) { setHata('🧾 Fatura geldi mi? — EVET ya da HAYIR seçin'); return; }
     if (ftTutar && !(tutarNum(ftTutar) > 0)) { setHata('Tutarı sayı olarak yazın (ör. 1250,50)'); return; }
-    if (fatura === true && !(tutarNum(ftTutar) > 0)) { setHata('Fatura geldiyse faturadaki TOPLAM tutarı yazın'); return; }
+    if (fatura === true && !(tutarNum(ftTutar) > 0)) { setHata('Fatura geldiyse faturanın en altındaki ÖDENECEK TOPLAM tutarı yazın (KDV dahil)'); return; }
     // Codex F (24 Eki): bu tedarikçiden açık sipariş kartı olan ürün kart işaretlenmeden eklendiyse sor (yoksa sipariş sonsuza "bekleniyor")
     const bagliUrun = new Set(beklenenler.filter((y) => secYon.includes(y.yon_id)).map((y) => y.urun_id));   // o üründen kart işaretliyse bağlı
     const bagsiz = disi ? [] : beklenenler.filter((y) => !bagliUrun.has(y.urun_id) && (adet[y.urun_id] || 0) > 0);
@@ -178,7 +178,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
               <button type="button" className={'sp-btn' + (fatura === false ? ' sp-ana' : '')} style={{ flex: 1 }} onClick={() => setFatura(false)}>HAYIR</button>
             </div>
             {fatura !== null && (<>
-              <label style={{ display: 'grid', gap: 4 }}><span style={{ fontSize: 13, color: C.soluk }}>{fatura ? 'Faturadaki TOPLAM tutar (₺) *' : 'Kâğıtta (irsaliye / fiş) tutar yazıyorsa ₺ — yazmıyorsa BOŞ bırak'}</span>
+              <label style={{ display: 'grid', gap: 4 }}><span style={{ fontSize: 13, color: C.soluk }}>{fatura ? 'Faturadaki ÖDENECEK TOPLAM (KDV dahil, ₺) *' : 'Kâğıtta (irsaliye / fiş) tutar yazıyorsa ₺ — yazmıyorsa BOŞ bırak'}</span>
                 <input className="sp-in" inputMode="decimal" value={ftTutar} onChange={(e) => setFtTutar(tutar(e.target.value))} placeholder="0,00" /></label>
               {fatura && <label style={{ display: 'grid', gap: 4 }}><span style={{ fontSize: 13, color: C.soluk }}>Fatura no (varsa)</span>
                 <input className="sp-in" style={{ fontSize: 16 }} value={ftNo} onChange={(e) => setFtNo(e.target.value.slice(0, 40))} /></label>}
