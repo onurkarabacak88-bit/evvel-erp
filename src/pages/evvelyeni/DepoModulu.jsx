@@ -166,7 +166,7 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
       soru: `${sayim.konum_ad} · ${sayim.fark_adet} üründe fark — hepsi stoğa işlensin mi?`,
       vurgu: farkli.slice(0, 3).map((x) => `${x.ad} ${x.fark > 0 ? '+' : ''}${x.fark}`).join(' · ') || 'fark yok',
       ipucu: 'Sayım anındaki fark işlenir — sayımdan sonra gelen / çıkan mal silinmez.'
-        + ((sayim.satirlar || []).some((x) => x.koli_eksik) ? ` 📦 ${(sayim.satirlar || []).filter((x) => x.koli_eksik).length} üründe tam koli eksik → kayıp değil tüketim (gider) yazılır.` : ''),
+        + ((sayim.satirlar || []).some((x) => x.koli_eksik) ? ` 📦 ${(sayim.satirlar || []).filter((x) => x.koli_eksik).length} üründe tam koli / fişek eksik → kayıp değil tüketim (gider) yazılır.` : ''),
       tamam: '✓ Tümünü onayla',
     }))) return;
     setMesgul('onay');
@@ -201,7 +201,7 @@ function SayimSonucu({ sayim, onBitti, onToast }) {
               <tr key={x.urun_id} style={x.supheli ? { background: 'rgba(200,40,40,.08)' } : undefined}>
                 <td style={hucre}>{x.ad}{x.birim ? <span style={{ color: R.not, fontSize: 11.5 }}> · {x.birim}{x.sayim_ici ? ` (1 = ${x.sayim_ici} tane)` : ''}</span> : null}
                   {x.supheli ? <div style={{ color: R.kirmizi, fontSize: 11.5, fontWeight: 700 }}>⚠ paket yerine tane yazılmış olabilir</div> : null}
-                  {x.koli_eksik ? <div style={{ color: R.amber, fontSize: 11.5, fontWeight: 700 }}>📦 tam {x.koli_eksik} koli ({x.koli_ici}'li) eksik — açılıp satılmış, Ürün Aç girilmemiş: onayda kayıp değil TÜKETİM (gider) yazılır</div> : null}</td>
+                  {x.koli_eksik ? <div style={{ color: R.amber, fontSize: 11.5, fontWeight: 700 }}>📦 tam {x.koli_eksik} {x.koli_ici >= 50 ? 'fişek' : 'koli'} ({x.koli_ici}'li) eksik — açılıp satılmış, Ürün Aç girilmemiş: onayda kayıp değil TÜKETİM (gider) yazılır</div> : null}</td>
                 <td style={{ ...hucre, textAlign: 'right', color: R.metin2 }}>{adet(x.defter)}</td>
                 <td style={{ ...hucre, textAlign: 'right' }}><b>{adet(x.sayilan)}</b></td>
                 <td style={{ ...hucre, textAlign: 'right', color: x.fark > 0 ? R.yesil : x.fark < 0 ? R.kirmizi : R.not, fontWeight: x.fark ? 700 : 400 }}>

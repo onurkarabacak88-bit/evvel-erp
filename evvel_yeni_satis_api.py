@@ -187,8 +187,8 @@ def satis_kontrol(ay: Optional[str] = None):
                         n_b = round(-eksik / m)
                         satir["durum"] = "bardak_az"
                         satir["eksik_bardak"] = n_b
-                        satir["neden"] = (f"ciro bardağa göre yüksek — ≈{n_b} bardak kayıtsız (≈{max(1, round(n_b / 50))} koli): "
-                                          "bardak kolisi açılmış, Ürün Aç girilmemiş olabilir")
+                        satir["neden"] = (f"ciro bardağa göre yüksek — ≈{n_b} bardak kayıtsız (≈{max(1, round(n_b / 50))} fişek): "
+                                          "bardak fişeği açılmış, Ürün Aç girilmemiş olabilir")
             elif not d["neden"]:
                 satir["neden"] = "karşılaştırılacak geçmiş temiz gün yok"
             satir.setdefault("durum", "hesaplanmadi")

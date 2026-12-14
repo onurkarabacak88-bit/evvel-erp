@@ -675,12 +675,14 @@ def _ac_eksik_isleri(cur, baglam) -> list:
     for x in ac_eksik_listesi(cur):
         koli = int(x["koli_ici"] or 0)
         n_koli = x["oneri"] // koli if koli > 1 else None
+        from evvel_yeni_depo_api import acilis_birimi
+        kb = acilis_birimi(koli)   # bardak 'fişek' (50), içecek 'koli' (sahip 14 Ara)
         g = x["gun"]
         out.append({"genel": True, "tur": "bar_ac_eksik", "grup": "tedarik", "kirmizi": True, "id": f"ae:{_ae_anahtar(x['sube_id'], g, x['urun_id'])}",
                     "tarih": g, "etiket": "📦 Ürün aç girilmemiş", "sayfa": "bar",
                     "ad": f"{x['sube']} · {x['urun']} · {g[8:10]}.{g[5:7]}",
                     "alt": (f"sabah {x['acilis']} + açılan {x['acilan']} → akşam {x['kapanis']}: {x['eksik']} fazla sayıldı — "
-                            + (f"büyük ihtimalle {n_koli} koli ({x['oneri']} adet) açıldı, {x['satilan']} satıldı" if n_koli
+                            + (f"büyük ihtimalle {n_koli} {kb} ({x['oneri']} adet) açıldı, {x['satilan']} satıldı" if n_koli
                                else f"{x['oneri']} adet açılmış")
                             + " · düşülünce depo azalır, satılan gidere girer"),
                     "eylemler": [{"etiket": f"{x['oneri']} adet düş", "ana": True, "yol": "/evvel-yeni/bar/ac-eksik/dus",

@@ -684,6 +684,12 @@ def koli_eksigi(u: Optional[dict], konum: str, fark: int) -> int:
     return n if 1 <= n <= 10 and abs(-fark - n * k) <= koli_payi(k) * n else 0
 
 
+def acilis_birimi(k) -> str:
+    """PUBLIC (sahip 14 Ara "ürün açta koli olarak değil fişekte 50 adet vardır"): açılan birimin adı — bardak fişeği (≥50 tane) 'fişek',
+    Redbull / su / süt 'koli'. Yalnız yazı; hesap koli_ici ile."""
+    return "fişek" if int(k or 0) >= 50 else "koli"
+
+
 def koli_payi(k) -> int:
     """PUBLIC (sahip 14 Ara "bardak açılışta her zaman 50'dir ya da 49, 48, 51 çıkar"): tane sayılan büyük kolide (≥50) koli başına
     ±2 tolerans; sayılı kolide (Redbull 24, su 12) 0."""
@@ -718,7 +724,7 @@ def koli_tuketim_satirlari(cur, *, sid: str, konum: str, uid: str, uad, fark: in
     onceki = dict(cur.fetchone() or {}).get("g") or (gun - timedelta(days=45) if isinstance(gun, date) else date.fromisoformat(str(gun)[:10]) - timedelta(days=45))
     X = -int(fark)
     F = min(X, _bar_fazla_acik(cur, sube, uid, onceki, gun))
-    ek = f" · {n} koli eksik — Ürün Aç girilmemiş" + (f"; {F} adedi barda sahte fazla olarak görünmüştü (bara taşındı, geri alındı)" if F else "")
+    ek = f" · {n} {acilis_birimi(koli_ici)} eksik — Ürün Aç girilmemiş" + (f"; {F} adedi barda sahte fazla olarak görünmüştü (bara taşındı, geri alındı)" if F else "")
     rows = []
     if X - F > 0:
         rows.append((f"sayim:{sid}:{uid}", "tuketim", uid, uad, X - F, konum, "dışarı:tuketim", gun, _simdi_tr(), kim, acik + ek + " — tüketime yazıldı", sid))
