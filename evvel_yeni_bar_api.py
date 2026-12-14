@@ -661,7 +661,7 @@ def ac_eksik_listesi(cur, bugun: Optional[date] = None) -> list:
         if an in yok or f"ac_eksik:{an}" in yapildi:
             continue
         sg = sayildi.get((f"depo:{sid}", k["kod"]))
-        if sg and str(sg)[:10] > gun:
+        if sg and str(sg)[:10] >= gun:   # Codex P1.1: AYNI gün depo sayımı da (akşam sayılıp ertesi gün A düşülürse çift düşerdi)
             continue
         eksik = int(k["ac_eksik"])
         oneri = _koli_oneri(eksik, u.get("koli_ici"))
@@ -715,7 +715,11 @@ def _ae_kim(cur, x_evvel_oturum) -> str:
 
 
 def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
-    from evvel_yeni_depo_api import hareket_yaz
+    from evvel_yeni_depo_api import hareket_yaz, konum_kilitle
+    if b.adet is not None and b.adet <= 0:   # Codex P3.3
+        raise HTTPException(400, "Adet 1 ya da daha fazla olmalı")
+    # Codex P1.2: depo sayımıyla AYNI konum kilidi — kilitten SONRA yeniden doğrula (arada sabitlenen sayım farkı çift düşmesin)
+    konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")
     gun = date.fromisoformat(b.gun[:10])
     x = next((r for r in ac_eksik_listesi(cur, bugun=max(gun + timedelta(days=1), __import__("evvel_yeni_cekirdek").is_gunu()))
               if r["sube_id"] == b.sube_id and r["gun"] == gun.isoformat() and r["urun_id"] == b.urun_id), None)
@@ -728,7 +732,8 @@ def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
     bag, depo, bar = f"ac_eksik:{an}", f"depo:{b.sube_id}", f"bar:{b.sube_id}"
     acik = f"Ürün aç girilmemiş — merkez düzeltmesi ({x['acilis']} + {x['acilan']} → {x['kapanis']}, {x['eksik']} fazla sayıldı)"
     ortak = dict(urun_id=b.urun_id, urun_ad=x["urun"], kim=kim, bag=bag, gun=gun)
-    hareket_yaz(cur, kaynak_ref=f"{bag}:ac", tur="ac", adet=adet, kaynak=depo, hedef=bar, aciklama=acik, **ortak)
+    if not hareket_yaz(cur, kaynak_ref=f"{bag}:ac", tur="ac", adet=adet, kaynak=depo, hedef=bar, aciklama=acik, **ortak):
+        raise HTTPException(409, "Bu düzeltme az önce başka biri tarafından yazıldı — sayfayı yenile")   # Codex P1.6
     hareket_yaz(cur, kaynak_ref=f"{bag}:sayim", tur="sayim", adet=x["eksik"], kaynak=bar, hedef="dışarı:sayim",
                 aciklama="Kapanış sayımının sahte 'fazla'sı geri (ürün aç girilmediği için)", **ortak)
     if adet - x["eksik"] > 0:

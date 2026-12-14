@@ -610,6 +610,10 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
             def ad_coz(u):   # noqa: E306
                 return (_b.get(str(u)) or {}).get("ad")
     rows, kayit, gorulen = [], [], set()
+    _koli_an = {}
+    if not eski_evren and tur == "sayim" and str(konum).startswith("depo:"):   # adım 175 / Codex P1.7
+        _koli_an = {k_: v_.get("koli_ici") for k_, v_ in (__import__("evvel_yeni_urun_api").urun_bilgi(
+            cur, sorted({str(x.get("urun_id")) for x in satirlar if x.get("urun_id")})) or {}).items() if v_.get("koli_ici")}
     for s in satirlar:
         v = s.get("sayilan")
         if v in (None, ""):
@@ -623,7 +627,8 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
         gorulen.add(uid)
         onceki = B.get((uid, konum), 0)
         f_ = say - onceki
-        kayit.append({"urun_id": uid, "sayilan": say, "defter": onceki, "fark": f_})
+        kayit.append({"urun_id": uid, "sayilan": say, "defter": onceki, "fark": f_,
+                      **({"koli_ici": _koli_an.get(uid)} if _koli_an.get(uid) else {})})   # Codex P1.7: koli içi sayım anında sabit
         if f_:
             uad = ad_coz(uid) if ad_coz else s.get("urun_ad")
             if tur == "gunluk" and f_ < 0:
@@ -654,11 +659,15 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
                  "bekliyor" if onay_bekle else "onaylandi", "acilis" if (tur == "acilis" or ilk) else tur))
     if not onay_bekle:
         if tur == "sayim" and not ilk and not eski_evren and str(konum).startswith("depo:"):
-            # adım 175 C: doğrudan işlenen merkez sayımında da tam koli eksik → TÜKETİM (onay yolu _sayim_hareketleri ile TEK kural)
-            _bil = __import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({r_[2] for r_ in rows})) or {}
-            fk = {str(k_["urun_id"]): int(k_["fark"] or 0) for k_ in kayit}
-            rows = [(r_[0], "tuketim", *r_[2:6], "dışarı:tuketim", *r_[7:10], r_[10] + f" · {koli_eksigi(_bil.get(r_[2]), konum, fk.get(r_[2], 0))} koli eksik — Ürün Aç girilmemiş, tüketime yazıldı", r_[11])
-                    if koli_eksigi(_bil.get(r_[2]), konum, fk.get(r_[2], 0)) else r_ for r_ in rows]
+            # adım 175 C: doğrudan işlenen sayımda da TEK kural (koli_tuketim_satirlari — onay yolu ile aynı)
+            kmap = {str(k_["urun_id"]): k_ for k_ in kayit}
+            yeni_rows = []
+            for r_ in rows:
+                k_ = kmap.get(str(r_[2])) or {}
+                kr = koli_tuketim_satirlari(cur, sid=sid, konum=konum, uid=str(r_[2]), uad=r_[3], fark=int(k_.get("fark") or 0), gun=gun,
+                                            kim=kim, acik=r_[10], koli_ici=k_.get("koli_ici"))
+                yeni_rows += kr if kr else [r_]
+            rows = yeni_rows
         _yaz(cur, rows, yeni=not eski_evren)
     return {"sayim_id": sid, "tekrar": False, "kayit": kayit, "farklar": [k for k in kayit if k["fark"]],
             "onay_bekliyor": bool(onay_bekle)}
@@ -671,13 +680,52 @@ def koli_eksigi(u: Optional[dict], konum: str, fark: int) -> int:
     if fark >= 0 or k <= 1 or not str(konum).startswith("depo:"):
         return 0
     n = round(-fark / k)
-    return n if n >= 1 and abs(-fark - n * k) <= koli_payi(k) * n else 0
+    # Codex P2.3: tolerans koli sayısıyla büyür — 10 koliden fazlası otomatik sınıflanmaz (gerçek kayıp / sevk olabilir)
+    return n if 1 <= n <= 10 and abs(-fark - n * k) <= koli_payi(k) * n else 0
 
 
 def koli_payi(k) -> int:
     """PUBLIC (sahip 14 Ara "bardak açılışta her zaman 50'dir ya da 49, 48, 51 çıkar"): tane sayılan büyük kolide (≥50) koli başına
     ±2 tolerans; sayılı kolide (Redbull 24, su 12) 0."""
     return 2 if int(k or 0) >= 50 else 0
+
+
+def _bar_fazla_acik(cur, sube_id: str, uid: str, bas, son) -> int:
+    """Codex P1.4 (adım 175): (bas, son] aralığında bar günlük sayımının yazdığı, henüz geri alınmamış 'fazla' (dışarı:sayim → bar).
+    Ürün Aç girilmeyen kolinin bara geçen kısmı bu sahte fazla olarak görünür — depo koli eksiğinden düşülmezse gider şişer."""
+    bar = f"bar:{sube_id}"
+    cur.execute("""SELECT COALESCE(SUM(CASE WHEN kaynak='dışarı:sayim' AND hedef=%s THEN adet ELSE 0 END),0)
+                        - COALESCE(SUM(CASE WHEN kaynak=%s AND hedef='dışarı:sayim'
+                                             AND (kaynak_ref LIKE 'ac_eksik:%%' OR kaynak_ref LIKE '%%:barfazla_geri') THEN adet ELSE 0 END),0) AS n
+                     FROM ey_stok_hareket WHERE yeni AND NOT iptal AND tur='sayim' AND urun_id=%s AND is_gunu > %s AND is_gunu <= %s""",
+                (bar, bar, uid, bas, son))
+    return max(0, int(dict(cur.fetchone() or {}).get("n") or 0))
+
+
+def koli_tuketim_satirlari(cur, *, sid: str, konum: str, uid: str, uad, fark: int, koli_ici, gun, kim: str, acik: str) -> Optional[list]:
+    """PUBLIC — adım 175 C TEK kural (onay ve doğrudan işlem aynı yoldan): şube DEPOSUNDA (merkez depo HARİÇ — sahip 14 Ara 'merkez depoda
+    bardak 100'ü geçer', Codex P1.3: orada tam koli eksiği sevk hatası olabilir) tam koli eksik → açılıp satılmış. Barın o arada yazdığı
+    sahte fazla (F) depo→bar taşınıp geri alınır; gider = eksik − F. Uygulanmazsa None (çağıran normal sayım satırını yazar)."""
+    if not str(konum).startswith("depo:") or konum == f"depo:{_depo_sube(cur)}":
+        return None
+    n = koli_eksigi({"koli_ici": koli_ici}, konum, fark)
+    if not n:
+        return None
+    sube = konum.split(":", 1)[1]
+    cur.execute("""SELECT MAX(is_gunu) AS g FROM ey_stok_sayim WHERE konum=%s AND yeni AND durum='onaylandi' AND id<>%s
+                     AND COALESCE(tur,'sayim') IN ('sayim','acilis') AND is_gunu < %s
+                     AND EXISTS (SELECT 1 FROM jsonb_array_elements(satirlar) e WHERE e->>'urun_id' = %s)""", (konum, sid, gun, uid))
+    onceki = dict(cur.fetchone() or {}).get("g") or (gun - timedelta(days=45) if isinstance(gun, date) else date.fromisoformat(str(gun)[:10]) - timedelta(days=45))
+    X = -int(fark)
+    F = min(X, _bar_fazla_acik(cur, sube, uid, onceki, gun))
+    ek = f" · {n} koli eksik — Ürün Aç girilmemiş" + (f"; {F} adedi barda sahte fazla olarak görünmüştü (bara taşındı, geri alındı)" if F else "")
+    rows = []
+    if X - F > 0:
+        rows.append((f"sayim:{sid}:{uid}", "tuketim", uid, uad, X - F, konum, "dışarı:tuketim", gun, _simdi_tr(), kim, acik + ek + " — tüketime yazıldı", sid))
+    if F:
+        rows.append((f"sayim:{sid}:{uid}:barfazla_ac", "ac", uid, uad, F, konum, f"bar:{sube}", gun, _simdi_tr(), kim, acik + ek, sid))
+        rows.append((f"sayim:{sid}:{uid}:barfazla_geri", "sayim", uid, uad, F, f"bar:{sube}", "dışarı:sayim", gun, _simdi_tr(), kim, acik + ek, sid))
+    return rows
 
 
 def son_depo_sayimlari(cur) -> dict:
@@ -705,10 +753,12 @@ def _sayim_hareketleri(cur, sid: str, konum: str, kayit: list, gun, kim: str, ac
         kaynak, hedef = ("dışarı:sayim", konum) if f_ > 0 else (konum, "dışarı:sayim")
         acik = (("Açılış sayımı" if acilis else "Sayım") + f" — sayım anında defter {k.get('defter')}, sayılan {k.get('sayilan')}"
                 + f" (onay anında defter {B.get((uid, konum), 0)})")
-        n_koli = koli_eksigi(_bil.get(uid), konum, f_)
-        if n_koli:   # adım 175 C (sahip 14 Ara): tam koli eksik = açılıp satılmış, Ürün Aç girilmemiş → KAYIP değil TÜKETİM (gidere girer)
-            ht, hedef = "tuketim", "dışarı:tuketim"
-            acik += f" · {n_koli} koli eksik — Ürün Aç girilmemiş, tüketime yazıldı"
+        if yeni and not acilis:   # adım 175 C — koli içi SAYIM ANINDA sabitlenmişse o (Codex P1.7), yoksa güncel
+            kr = koli_tuketim_satirlari(cur, sid=sid, konum=konum, uid=uid, uad=uad, fark=f_, gun=gun, kim=kim, acik=acik,
+                                        koli_ici=k.get("koli_ici") if "koli_ici" in k else (_bil.get(uid) or {}).get("koli_ici"))
+            if kr:
+                rows += kr
+                continue
         rows.append((f"sayim:{sid}:{uid}", ht, uid, uad, abs(f_), kaynak, hedef, gun, _simdi_tr(), kim, acik, sid))
     return rows
 
@@ -1056,6 +1106,10 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
     _b = urun_bilgi(cur, sorted({str(k.get("urun_id")) for k in kayit if k.get("urun_id")})) if kayit else {}   # gösterim: yoksa 400 ATMAZ
     from evvel_yeni_panel_api import paket_tane_esik   # TEK kural (Ürün Aç / Sipariş / Depodan Gelen ile aynı eşik)
     satir = []
+    try:
+        _merkez_konum = f"depo:{_depo_sube(cur)}"   # adım 175: merkez depoda koli kuralı yok
+    except HTTPException:
+        _merkez_konum = None
     for k in kayit:
         u = _b.get(str(k.get("urun_id"))) or {}
         esik = paket_tane_esik(u.get("birim"), u.get("sayim_ici"))
@@ -1066,7 +1120,8 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
         satir.append({"urun_id": k.get("urun_id"), "ad": u.get("ad") or "❔ katalogda yok", "birim": u.get("birim"),
                       "sayim_ici": u.get("sayim_ici"), "defter": k.get("defter"), "sayilan": say, "fark": k.get("fark") or 0,
                       "kismi": bool(k.get("kismi")), "supheli": supheli,
-                      "koli_eksik": koli_eksigi(u, r.get("konum") or "", int(k.get("fark") or 0)) if not r.get("acilis") else 0,
+                      "koli_eksik": (koli_eksigi({"koli_ici": k.get("koli_ici", u.get("koli_ici"))}, r.get("konum") or "", int(k.get("fark") or 0))
+                                     if not r.get("acilis") and r.get("konum") != _merkez_konum else 0),
                       "koli_ici": u.get("koli_ici")})
     satir.sort(key=lambda x: (not x["supheli"], x["fark"] == 0, -abs(x["fark"]), x["ad"]))   # şüpheli en üstte, sonra büyük fark
     kon = {k["id"]: k["ad"] for k in _konumlar(cur)}
