@@ -1602,8 +1602,25 @@ def sevk_yaz(cur, *, kaynak_sube: str, hedef_sube: str, kalemler: List[dict], ki
     return {"parti_id": pid, "tekrar": False, "kalem": len(ozet), "eksi": eksi, "kalemler": ozet}   # sıralı — i = paket kalem indeksi
 
 
+def _giris_izi_yaz(izi: Optional[dict]) -> str:
+    """'3 koli × 12 + 0' — personelin yazdığı HÂLİ (hesabı değil). Bozuk / eksik iz sessizce atlanır, kabul durmaz."""
+    try:
+        if not isinstance(izi, dict):
+            return ""
+        ham = [izi.get("koli"), izi.get("koli_ici"), izi.get("tek") or 0]
+        # L6 P2 (Codex): eksi / kesirli / metin değer "geçerli iz" gibi yazılmasın — incelemenin kanıtı bozulur
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or float(x) != int(x) or int(x) < 0 for x in ham):
+            return ""
+        k, ki, tek = int(ham[0]), int(ham[1]), int(ham[2])
+        if k <= 0 or ki <= 1 or k > 99999 or ki > 99999 or tek > 99999:
+            return ""
+        return f" · giriş: {k} koli × {ki}" + (f" + {tek}" if tek else "")
+    except Exception:  # noqa: BLE001 — iz yazılamazsa kabul yine yazılır
+        return ""
+
+
 def kabul_yaz(cur, *, bag: str, sayilan: int, hasarli: int = 0, kim: str, gun: Optional[date] = None,
-              beklenen_hedef: Optional[str] = None) -> dict:
+              beklenen_hedef: Optional[str] = None, giris_izi: Optional[dict] = None) -> dict:
     """PUBLIC (panel Depodan gelen): bir sevk kaleminin KÖR sayımla kabulü. sayılan = sağlam gelen; 0 da GERÇEK kayıttır ("hiç gelmedi").
     · kabul = min(sağlam, sevk − hasarlı) yolda → depo:hedef · fazlası → askıda (fazla_kabul) · hasarlı (sahip P3) → askıda (hasar)
     · merkez daha önce adına kabul ettiyse o iptal edilir (şubenin adedi geçer) · aynı adet ikinci kez → tekrar; farklı → 409."""
@@ -1656,8 +1673,10 @@ def kabul_yaz(cur, *, bag: str, sayilan: int, hasarli: int = 0, kim: str, gun: O
     if cur.rowcount:   # merkez adına kabulün gününde tüketimi de geri alınır
         cur.execute("UPDATE ey_stok_hareket SET iptal=TRUE, iptal_sebep='merkez kabulü geri alındı' WHERE kaynak_ref=%s AND NOT iptal",
                     (f"{bag}:merkez_kabul:gununde",))
+    # adım 179 (Codex L4b): personelin NE SAYDIĞI kaybolmasın — "3 koli × 12 + 0" girişi hesaplanan adetle birlikte ize yazılır.
+    # Fark incelenirken "36 mı yazdı, 3 koli mi saydı" sorusu bir daha sorulmaz. Yeni tablo yok; defterdeki açıklama alanı.
     satir = [(f"{bag}:kabul", "kabul", sv["urun_id"], sv["urun_ad"], kab, "yolda", f"depo:{hedef}", g, ts, kim,
-              f"Şube kör sayımla kabul [sayılan {sayilan} · hasarlı {hasarli}]", bag)]
+              f"Şube kör sayımla kabul [sayılan {sayilan} · hasarlı {hasarli}]" + _giris_izi_yaz(giris_izi), bag)]
     if h:
         satir.append((f"{bag}:hasar", "hasar", sv["urun_id"], sv["urun_ad"], h, "yolda", "askida", g, ts, kim,
                       "Hasarlı geldi — merkez karar verecek (fire / iade)", bag))
@@ -1732,10 +1751,21 @@ def yoldakiler(cur, hedef_sube: str) -> list:
         kal = [{"bag": f"sevk:{p['id']}:{i}", "urun_id": k["urun_id"], "ad": k["ad"]} for i, k in enumerate(p["kalemler"] or [])
                if f"sevk:{p['id']}:{i}" not in kabul]
         if kal:
+            # adım 179 (Codex L4b): sevk NOTU kabulden ÖNCE şubeye GİTMEZ — serbest metin "3 koli su" diyebilir, kör sayım delinir.
+            # Not kabul YANITINDA döner (sevk_notu) — personel yine görür, ama saydıktan SONRA.
             out.append({"parti_id": p["id"], "nereden": ad.get(p["kaynak"], p["kaynak"]), "gun": p["is_gunu"].isoformat(),
-                        "not": p.get("notu"), "zaman": p["zaman"].isoformat(), "kalemler": kal, "toplam_kalem": len(p["kalemler"] or []),
+                        "zaman": p["zaman"].isoformat(), "kalemler": kal, "toplam_kalem": len(p["kalemler"] or []),
                         "merkez_yazdi": any(k["bag"] in merkez for k in kal)})
     return out
+
+
+def sevk_notu(cur, parti_id: str) -> Optional[str]:
+    """PUBLIC (panel · kabul YANITI) — sevkin serbest notu. Kabulden ÖNCE verilmez (kör sayım delinmesin); sonra gösterilir."""
+    if not _var_tablo(cur, "ey_sevk_parti"):
+        return None
+    cur.execute("SELECT notu FROM ey_sevk_parti WHERE id = %s", (str(parti_id),))
+    r = cur.fetchone()
+    return (dict(r)["notu"] or None) if r else None
 
 
 def sevk_kalem_durumlari(cur, baglar: List[str]) -> dict:

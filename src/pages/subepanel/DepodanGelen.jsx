@@ -14,6 +14,9 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
   const p = paketler.find((x) => x.parti_id === secPid) || null;
   const anahtar = p ? `sp_taslak:${subeId}:depo_kabul:${p.parti_id}` : null;
   const [say, setSay] = useState({});      // bag → {n, h}  (n = sağlam, h = hasarlı) — boş = sayılmadı
+  // adım 179 (Codex L4b A+D): "kaç koli + kaç tek" — Tedarikçiden Teslim'de KANITLANMIŞ kalıp, kabul ekranına da geldi.
+  // Personel gördüğünü yazar, çarpmayı sistem yapar; sunucuya yalnız ADET gider, bu ayrım İZ olarak saklanır.
+  const [koli, setKoli] = useState({});    // bag → {koli, tek}
   const [istek, setIstek] = useState(yeniIstek);
   const [onay, setOnay] = useState(0);     // 0 · 1 kişi + PIN · 2 özet
   const [kisi, setKisi] = useState('');
@@ -22,13 +25,13 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
   const [hata, setHata] = useState('');
   useEffect(() => {   // paket değişince o paketin taslağı (yarım sayım kaybolmasın)
     if (!anahtar) return;
-    const t = taslakOku(anahtar); setSay(t?.say || {}); setIstek(t?.istek || yeniIstek());
+    const t = taslakOku(anahtar); setSay(t?.say || {}); setKoli(t?.koli || {}); setIstek(t?.istek || yeniIstek());
     setHata(''); setOnay(0); setPin(''); setKisi('');
   }, [anahtar]);
   useEffect(() => {
     if (!anahtar) return;
-    taslakYaz(anahtar, { say, istek });
-  }, [say, istek, anahtar]);
+    taslakYaz(anahtar, { say, koli, istek });
+  }, [say, koli, istek, anahtar]);
   useEffect(() => { if (secPid && !p) setSecPid(null); }, [secPid, p]);   // paket başka yerden kabul edildiyse
 
   if (d.depo_acik === false) {
@@ -37,7 +40,22 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
   const kalemler = p?.kalemler || [];
   const sayilan = kalemler.filter((k) => (say[k.bag]?.n ?? '') !== '').length;
   const yaz = (bag, alan, deger) => setSay((o) => ({ ...o, [bag]: { ...(o[bag] || {}), [alan]: deger === '' ? '' : Math.max(0, Math.min(99999, Number(deger) || 0)) } }));
-  const art = (bag, dlt) => setSay((o) => { const n = o[bag]?.n; return { ...o, [bag]: { ...(o[bag] || {}), n: Math.max(0, (n === '' || n == null ? 0 : n) + dlt) } }; });
+  // L6 P1 (Codex): + / − de koli izini DÜŞÜRMELİ. Yoksa "3 koli + 1 hasarlı" uyarısı, sağlam elle 35'e çekildikten
+  // sonra da duruyor ve "34 yap" diyordu — öneriye uyan personel GERÇEK eksik üretiyordu; iz de yanlış kalıyordu.
+  const koliSil = (bag) => setKoli((o) => { if (!(bag in o)) return o; const y = { ...o }; delete y[bag]; return y; });
+  const art = (bag, dlt) => { koliSil(bag); setSay((o) => { const n = o[bag]?.n; return { ...o, [bag]: { ...(o[bag] || {}), n: Math.max(0, (n === '' || n == null ? 0 : n) + dlt) } }; }); };
+  // "2 koli × 12 + 3" → sağlam adet. Sunucuya giden hep ADET; koli/tek ayrımı yalnız iz (Tedarikçiden Teslim ile aynı hesap).
+  const koliYaz = (k, alan, deger) => {
+    const n = deger === '' ? 0 : Math.max(0, Math.min(9999, Number(deger) || 0));
+    const x = { ...(koli[k.bag] || { koli: 0, tek: 0 }), [alan]: n };
+    const toplam = x.koli * Number(k.koli_ici || 0) + x.tek;
+    // L6 P2 (Codex): sessiz kırpma yok — yazılan ile kaydedilen ayrışmasın
+    if (toplam > 99999) { setHata(`${k.ad}: bu kadar çok olamaz (${toplam}) — koli sayısını kontrol et`); return; }
+    setHata('');
+    setKoli((o) => ({ ...o, [k.bag]: x }));
+    yaz(k.bag, 'n', toplam);
+  };
+  const elle = (bag, deger) => { koliSil(bag); yaz(bag, 'n', deger); };   // kutuya elle yazdıysa koli izi düşer
   const onayAc = async () => {
     setHata('');
     if (sayilan < kalemler.length) { setHata(`Her ürünü say — ${kalemler.length - sayilan} ürün boş. Hiç gelmediyse 0 yaz.`); return; }
@@ -53,10 +71,12 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
     try {
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/depodan-kabul`, { method: 'POST', body: {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, parti_id: p.parti_id,
-        satirlar: kalemler.map((k) => ({ bag: k.bag, sayilan: Number(say[k.bag]?.n || 0), hasarli: Number(say[k.bag]?.h || 0) })) } });
+        satirlar: kalemler.map((k) => ({ bag: k.bag, sayilan: Number(say[k.bag]?.n || 0), hasarli: Number(say[k.bag]?.h || 0),
+          koli: koli[k.bag]?.koli ? { ...koli[k.bag], koli_ici: Number(k.koli_ici || 0) } : null })) } });
       taslakKaldir(anahtar);
-      setOnay(0); setPin(''); setKisi(''); setSay({}); setSecPid(null);
-      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : (r.mesaj || 'Paket kabul edildi') + (p.not ? ` · 📝 depo notu: ${p.not}` : ''), !!r.kuru);
+      setOnay(0); setPin(''); setKisi(''); setSay({}); setKoli({}); setSecPid(null);
+      // adım 179: depo notu artık KABULDEN SONRA sunucudan gelir (önce verilseydi "3 koli su" yazısı kör sayımı delerdi)
+      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : (r.mesaj || 'Paket kabul edildi') + (r.not ? ` · 📝 depo notu: ${r.not}` : ''), !!r.kuru);
     } catch (e) {
       // TEK hata kuralı (Dalga 5, F#54): internet · PIN · 409 'zaten' (farklı içerik → yeni istek, form durur)
       const t = panelHata(e, { setHata, pinSifirla: () => { setPin(''); setOnay(1); }, yeniIstekVer: () => setIstek(yeniIstek()) });
@@ -105,23 +125,37 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
                   <span style={{ flex: 1, minWidth: 140, fontWeight: 700, fontSize: 16 }}>{k.ad} <BirimCipi u={k} /></span>
                   <button type="button" className="sp-pm" onClick={() => art(k.bag, -1)}>−</button>
                   <input className="sp-in" style={{ width: 96, textAlign: 'center', fontSize: 30, fontWeight: 800, padding: '4px 6px' }} inputMode="numeric"
-                    value={s.n ?? ''} placeholder="?" onChange={(e) => yaz(k.bag, 'n', e.target.value.replace(/\D/g, ''))} />
+                    value={s.n ?? ''} placeholder="?" onChange={(e) => elle(k.bag, e.target.value.replace(/\D/g, ''))} />
+                  <span style={{ fontSize: 15, fontWeight: 700, color: C.soluk, minWidth: 40 }}>{k.birim || 'adet'}</span>
                   <button type="button" className="sp-pm" onClick={() => art(k.bag, 1)}>+</button>
                 </div>
-                {/* adım 177: koli / fişek yardımcısı + tane yazıldıysa ANINDA uyarı (Zafer 14 Ara: plastik kapağa 100 yazıldı → 99 fazla) */}
+                {/* adım 179 (Codex L4b A+D): koli'li üründe "kaç koli × kaç + kaç tek" — Zafer 16 Ara: 3 koli su sayıldı, kutuya 3 yazıldı,
+                    33 adet "eksik" göründü. Personel gördüğünü yazar, çarpmayı sistem yapar. Düğme değil GİRİŞ — elle yazmak atlatamaz. */}
+                {Number(k.koli_ici || 0) > 1 && (k.birim || 'adet') === 'adet' && (
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', fontSize: 14 }}>
+                    🧮 <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" placeholder="0"
+                      value={koli[k.bag]?.koli || ''} onChange={(e) => koliYaz(k, 'koli', e.target.value.replace(/\D/g, ''))} />
+                    <span>{acilisAd(k.koli_ici)} × {k.koli_ici} +</span>
+                    <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" placeholder="0"
+                      value={koli[k.bag]?.tek || ''} onChange={(e) => koliYaz(k, 'tek', e.target.value.replace(/\D/g, ''))} />
+                    <span>tek</span>
+                  </div>)}
+                {/* adım 177: birim açıklaması + tane yazıldıysa ANINDA uyarı (Zafer 14 Ara: plastik kapağa 100 yazıldı → 99 fazla) */}
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                  {Number(k.koli_ici || 0) > 1 && (k.birim || 'adet') === 'adet' && [1, 2].map((x) => (
-                    <button key={x} type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }}
-                      onClick={() => art(k.bag, x * k.koli_ici)}>+{x} {acilisAd(k.koli_ici)} ({x * k.koli_ici})</button>))}
                   {(k.birim || 'adet') !== 'adet' && <button type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }} onClick={() => art(k.bag, 1)}>+1 {k.birim}</button>}
+                  {(s.n ?? '') !== '' && <span style={{ fontSize: 14, fontWeight: 800 }}>Toplam: {Number(s.n || 0)} {k.birim || 'adet'}</span>}
                   {birimAciklama(k, s.n) && <span style={{ fontSize: 13, fontWeight: 700, color: C.sari }}>📦 {birimAciklama(k, s.n)}</span>}
                 </div>
+                {/* adım 179 (Codex uç durumu): "3 koli yazdım + 1 hasarlı" = 37 olur. Hasarlı o kolinin İÇİNDEYSE sağlam 35 olmalı. */}
+                {koli[k.bag]?.koli > 0 && Number(s.h || 0) > 0 && (
+                  <div style={{ color: C.sari, fontWeight: 700, fontSize: 13 }}>⚠ {koli[k.bag].koli} {acilisAd(k.koli_ici)} = {Number(s.n || 0)} {k.birim || 'adet'} sağlam
+                    + {s.h} hasarlı = {Number(s.n || 0) + Number(s.h || 0)}. Hasarlı o {acilisAd(k.koli_ici)}nin içinden çıktıysa sağlamı {Math.max(0, Number(s.n || 0) - Number(s.h || 0))} yap.</div>)}
                 {k.paket_esik && Number(s.n || 0) >= k.paket_esik && (
                   <div style={{ color: C.kirmizi, fontWeight: 800, fontSize: 14 }}>⚠ {s.n} {k.birim} yazdın = {Number(s.n) * (k.sayim_ici || 1)} tane! Tane saydıysan {k.birim} sayısını yaz
                     ({Math.round(Number(s.n) / (k.sayim_ici || 1)) || 1} {k.birim}).</div>)}
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: C.soluk, justifyContent: 'flex-end' }}>
                   💔 hasarlı <input className="sp-in" style={{ width: 70, textAlign: 'center' }} inputMode="numeric" value={s.h || ''} placeholder="0"
-                    onChange={(e) => yaz(k.bag, 'h', e.target.value.replace(/\D/g, ''))} /></label>
+                    onChange={(e) => yaz(k.bag, 'h', e.target.value.replace(/\D/g, ''))} /> {k.birim || 'adet'}</label>
               </div>
             );
           })}

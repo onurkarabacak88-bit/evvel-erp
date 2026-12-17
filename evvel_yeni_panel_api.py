@@ -25,7 +25,7 @@ from decimal import Decimal
 
 from evvel_yeni_cekirdek import TrTutar   # para alanı: Türkçe tutar kuralı (E2E #10)
 from evvel_yeni_cekirdek import tl as _tl_tr   # Türkçe para biçimi TEK yer (f-string içinde iç içe tırnak YOK — canlı Python 3.11)
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -1163,6 +1163,9 @@ class DepoKabulSatir(BaseModel):
     bag: str
     sayilan: int
     hasarli: int = 0
+    # adım 179: personelin yazdığı hâli {koli, koli_ici, tek} — YALNIZ İZ, adet 'sayilan'dan okunur.
+    # L6 P2 (Codex): tip dict değilse 422 ile KABUL DURMASIN — iz sessizce atlanır (sözleşme: bozuk iz kabulü engellemez)
+    koli: Optional[Any] = None
 
 
 class DepoKabulBody(BaseModel):
@@ -1189,7 +1192,9 @@ def depodan_kabul(sube_id: str, b: DepoKabulBody):
         kok = panel_kok("depo_kabul", sube_id, b.istek_id)
         if bek is None:   # tekrar gönderim (aynı istek) ya da başka yerden kabul edildi / merkez geri aldı
             if __import__("evvel_yeni_olay").kok_var(cur, kok):
-                return {"tekrar": True, "mesaj": "Bu paket zaten kabul edilmişti ✓"}
+                # L6 P2 (Codex): ilk yanıt kaybolduysa (bağlantı koptu) personel depo notunu hiç göremiyordu
+                return {"tekrar": True, "not": __import__("evvel_yeni_depo_api").sevk_notu(cur, b.parti_id),
+                        "mesaj": "Bu paket zaten kabul edilmişti ✓"}
             raise HTTPException(409, "Bu paket artık bekleyenlerde yok — sayfayı yenile")
         gerek = {k["bag"]: k["ad"] for k in bek["kalemler"]}
         gelen = {x.bag: x for x in b.satirlar}
@@ -1207,10 +1212,15 @@ def depodan_kabul(sube_id: str, b: DepoKabulBody):
             return {"tekrar": True, "mesaj": "Bu paket zaten kabul edilmişti ✓"}
         fark = False
         for x in sorted(b.satirlar, key=lambda z: int(z.bag.rsplit(":", 1)[1])):   # Fable S3 #1: kalem İNDEKS sırası (sevk_iptal ile aynı)
-            r = kabul_yaz(cur, bag=x.bag, sayilan=x.sayilan, hasarli=x.hasarli, kim=kim, gun=c["gun"], beklenen_hedef=str(sube_id))
+            r = kabul_yaz(cur, bag=x.bag, sayilan=x.sayilan, hasarli=x.hasarli, kim=kim, gun=c["gun"], beklenen_hedef=str(sube_id),
+                          giris_izi=x.koli)
             fark = fark or bool(r.get("eksik") or r.get("fazla") or r.get("hasar"))
         # KÖR kalır: personele rakam söylenmez (beklenen sızmasın) — yalnız "merkeze iletildi"
+        # adım 179: sevk notu kabulden SONRA döner (önce verilseydi "3 koli su" yazısı kör sayımı delerdi).
+        # L6 P2 (Codex): DENEME (kuru) modunda kabul geri alınır — not da verilmez, yoksa paket hâlâ sayılmayı
+        # beklerken not okunup kör sayım delinebilirdi.
         return {"olay": oid, "tekrar": False,
+                "not": None if c.get("kuru") else __import__("evvel_yeni_depo_api").sevk_notu(cur, b.parti_id),
                 "mesaj": f"{len(b.satirlar)} ürün kabul edildi ✓ · sayım merkeze iletildi"}   # G26: fark VAR/YOK personele söylenmez (kör)
     return _calistir(sube_id, b.istek_id, is_, tur=_TUR, govde=b.model_dump(mode="json"))
 
