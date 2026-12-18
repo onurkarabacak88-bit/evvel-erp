@@ -50,7 +50,10 @@ export default function BarModulu() {
         k.acilis_bilgi ? (k.acilis == null ? '—' : `${k.acilis} (vitrin, bilgi)`) : (k.acilis ?? 'sayılmadı'),
         k.devir_fark ? { t: isaret(k.devir_fark), renk: k.devir_fark < 0 ? R.kirmizi : R.amber, kalin: true } : (k.devir_fark === 0 ? '0' : '—'),
         k.gun_ici_ac || '', k.kapanis ?? 'sayılmadı',
-        k.net_eksilme == null ? '—' : k.net_eksilme < 0 ? { t: `${fmt(k.net_eksilme)} · ${k.acilis_bilgi ? 'kabul başka güne girilmiş?' : 'ürün aç eksik?'}`, renk: R.kirmizi, kalin: true } : fmt(k.net_eksilme)]),
+        // adım 180: eksi net sabah sayımının düşüklüğüyle açıklanıyorsa 'ürün aç eksik' değil 'sabah sayımı eksik' (sunucu sayim_suphe)
+        k.net_eksilme == null ? '—' : k.net_eksilme < 0 ? (k.ac_eksik
+          ? { t: `${fmt(k.net_eksilme)} · ${k.acilis_bilgi ? 'kabul başka güne girilmiş?' : 'ürün aç eksik?'}`, renk: R.kirmizi, kalin: true }
+          : { t: `${fmt(k.net_eksilme)} · sabah sayımı eksik?`, renk: R.amber, kalin: true }) : fmt(k.net_eksilme)]),
     },
   });
 

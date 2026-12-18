@@ -304,7 +304,11 @@ def _calistir(sube_id: str, istek_id: Optional[str], is_fn, tur: Optional[str] =
         if igd != gun0:
             did = _deneme_ac(sube_id, tur, igd, govde or {}) if tur else None
             _deneme_kapat(did, "ret", f"gün değişti — tablette {igd.isoformat()} günü girilmişti")
-            raise HTTPException(409, "Gün değişti — bu kayıt merkeze iletildi")
+            # adım 180 (sahip 18 Ara Zafer "biz girdik"): yalnız KAPANIŞ merkezde 'geç kapanış' olarak işlenir — Ürün Aç / fire / diğerleri
+            # İŞLENMEZ. Eski metin herkese "merkeze iletildi" diyordu → personel girdiğini sanıyordu, stok hiç düşmüyordu.
+            if tur == "kapanis":
+                raise HTTPException(409, "Gün değişti — bu kayıt merkeze iletildi")
+            raise HTTPException(409, "Gün değişti — bu kayıt KAYDEDİLMEDİ. Sayfayı yenile ve yeniden gir.")
     did = _deneme_ac(sube_id, tur, gun0, govde or {}) if tur and not merkez else None   # Fable: merkez koşusu yeni deneme açmaz
     try:
         sonuc = _calistir_ic(sube_id, istek_id, is_fn, gun, merkez, isle_deneme)
@@ -2907,6 +2911,55 @@ def kapanis_duzelt(body: KapanisDuzeltBody, x_evvel_oturum: Optional[str] = Head
             raise HTTPException(503, "Kasa güncellenemedi — tekrar dene (hiçbir şey değişmedi)")
     return {"ok": True, "panel": "değişmedi (zaten böyleydi)" if eski == yeni else "düzeltildi", "kasa": ks,
             "mesaj": ("Panel kapanışı zaten bu rakamlardaydı" if eski == yeni else "Panel kapanışı düzeltildi") + " · " + _KASA_SONUC.get(ks, ks)}
+
+
+def urun_ac_retleri(cur, bas: date, son: date) -> dict:
+    """PUBLIC (adım 180 · sahip 18 Ara Zafer "biz girdik diyor" · Codex 5. bölüm): REDDEDİLEN / hata veren Ürün Aç denemeleri
+    {(şube, iş günü, ürün): [{saat, sebep, adet, personel}]}. Ret izi ey_panel_deneme'de duruyordu ama merkezde yalnız kapanış
+    retleri görünüyordu — "personel girdi, sistem almadı" sorusu cevapsız kalıyordu. İş günü = denemenin GERÇEK zamanının iş günü
+    (02:00 kuralı) — 'gün değişti' retinde kayıt tabletin ESKİ gününe yazılır ama koli o an (yeni günde) açılmıştır; bar uyarısı da
+    o günün satırında çıkar. Salt okur; tablo yoksa boş."""
+    out: dict = {}
+    if not __import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_panel_deneme"):
+        return out
+    from evvel_yeni_cekirdek import json_ac, tr_duvar, tr_tarih_saat
+    from evvel_yeni_tanim_api import secim_listeleri
+    # aynı istek sonra BAŞARIYLA geçtiyse (PIN yanlış → düzeltildi) ret gösterilmez — personel girdi, kayıt var (gürültü olmasın)
+    cur.execute("""SELECT d.sube_id, d.is_gunu, d.sonuc, d.sebep, d.zaman, d.personel_id, d.govde FROM ey_panel_deneme d
+                    WHERE d.tur='urun_ac' AND d.sonuc IN ('ret','hata') AND d.is_gunu BETWEEN %s AND %s
+                      AND NOT (d.istek_id IS NOT NULL AND EXISTS (SELECT 1 FROM ey_panel_deneme o WHERE o.tur='urun_ac'
+                               AND o.istek_id = d.istek_id AND o.sube_id = d.sube_id AND o.sonuc IN ('ok','ok_uyarili')))
+                    ORDER BY d.zaman""", (bas - timedelta(days=1), son))
+    satirlar = [dict(x) for x in cur.fetchall() or []]   # secim_listeleri imleci tüketmeden ÖNCE
+    if not satirlar:
+        return out
+    adlar = {str(p["id"]): p["ad"] for p in (secim_listeleri(cur).get("personel") or [])}
+    for r in satirlar:
+        g = json_ac(r.get("govde"), {})
+        for k in g.get("kalemler") or []:
+            if not isinstance(k, dict) or not k.get("urun_id"):
+                continue
+            z = tr_duvar(r["zaman"])   # TR duvar saati; 02:00'den önce = önceki iş günü (çekirdek iş günü kuralı)
+            ig = (z.date() - timedelta(days=1)) if z.hour < 2 else z.date()
+            if not (bas <= ig <= son):
+                continue
+            an = (str(r["sube_id"]), ig.isoformat(), str(k["urun_id"]))
+            out.setdefault(an, []).append({"saat": tr_tarih_saat(r["zaman"]), "sebep": r.get("sebep") or r["sonuc"],
+                                           "adet": k.get("adet"), "personel": adlar.get(str(r.get("personel_id")), "?")})
+    return out
+
+
+@router.get("/urun-ac-retleri")
+def urun_ac_retleri_uc(gun: int = 14, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """adım 180: merkez — son N günün reddedilen Ürün Aç denemeleri (şube · gün · ürün · saat · sebep · personel). Salt okur."""
+    gun = max(1, min(int(gun or 14), 60))
+    with db() as (_c, cur):
+        __import__("evvel_yeni_cekirdek").merkez_aktor(cur, x_evvel_oturum)
+        son = _bugun()
+        r = urun_ac_retleri(cur, son - timedelta(days=gun), son)
+        bil = __import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({u for _s, _g, u in r})) if r else {}
+    return {"satirlar": [{"sube_id": s, "gun": g, "urun_id": u, "urun": (bil.get(u) or {}).get("ad") or u, "denemeler": d}
+                         for (s, g, u), d in sorted(r.items(), key=lambda x: (x[0][1], x[0][0]), reverse=True)]}
 
 
 def _kapanis_isleri(cur) -> list:

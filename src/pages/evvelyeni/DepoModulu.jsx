@@ -250,6 +250,11 @@ function AcEksikListesi({ onToast, onDegisti }) {
       const k_ = `${x.sube_id}${x.gun}${x.urun_id}`;
       const a = Number(n[k_] ?? x.oneri);
       if (dus && (!a || a < x.eksik)) { onToast?.(`En az ${x.eksik} adet olmalı (akşam sayımı bu kadar fazla)`); return; }
+      // adım 180 (Codex P1-2): kanıt görülmeden düşülmesin — depoya / gidere etkisi + o günün Ürün Aç kaydı + reddedilen denemeler
+      if (dus && !(await sor({ soru: `${x.sube} · ${x.urun} · ${tKisa(x.gun)}: ${a} adet düşülsün mü?`,
+        ipucu: `Depodan ${a} adet bara geçer · ${a - x.eksik > 0 ? `${a - x.eksik} adet tüketim (gider) yazılır` : 'gidere bir şey girmez'}`
+          + (x.kayitli ? ` · Bilgi: o gün personel ${x.kayitli} adet Ürün Aç girmiş — ikinci koli mi açıldı, sayım mı yanlış, kontrol et` : '')
+          + (x.retler?.length ? ` · ${x.retler.length} REDDEDİLEN deneme var` : ''), tamam: `${a} adet düş` }))) return;
       const r = await api(`/evvel-yeni/bar/ac-eksik/${dus ? 'dus' : 'yoksay'}`, { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, ...(dus ? { adet: a } : {}) } });
       onToast?.(r?.mesaj || 'Tamam'); yukle(); onDegisti?.();
     } catch (e) { onToast?.(e.message); }
@@ -261,7 +266,9 @@ function AcEksikListesi({ onToast, onDegisti }) {
       {l.map((x) => (
         <div key={`${x.sube_id}${x.gun}${x.urun_id}`} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${R.cizgi}`, paddingTop: 6, fontSize: 13 }}>
           <span style={{ flex: 1, minWidth: 240 }}><b>{x.sube} · {x.urun} · {tKisa(x.gun)}</b>
-            <span style={{ color: R.not }}> — sabah {x.acilis} + açılan {x.acilan} → akşam {x.kapanis}: {x.eksik} fazla · {x.koli_ici > 1 ? `${x.oneri / x.koli_ici} ${x.birim_adi} (${x.oneri} adet), ${x.satilan} satılmış` : `${x.oneri} adet`}</span></span>
+            <span style={{ color: R.not }}> — sabah {x.acilis} + açılan {x.acilan} → akşam {x.kapanis}: {x.eksik} fazla · {x.koli_ici > 1 ? `${x.oneri / x.koli_ici} ${x.birim_adi} (${x.oneri} adet), ${x.satilan} satılmış` : `${x.oneri} adet`}</span>
+            {/* adım 180: personel "girdim" diyorsa cevap — sistemin REDDETTİĞİ Ürün Aç denemeleri (saat · kim · sebep) */}
+            {(x.retler || []).map((r, i) => <div key={i} style={{ color: R.kirmizi, fontSize: 12, fontWeight: 700 }}>⚠ Reddedilen Ürün Aç: {r.saat} · {r.personel} · {r.adet ?? '?'} adet · {r.sebep}</div>)}</span>
           {yapabilir('depo.sayim.islem') && <>
             <input inputMode="numeric" value={n[`${x.sube_id}${x.gun}${x.urun_id}`] ?? x.oneri} title="Düşülecek adet — gerekirse düzelt"
               onChange={(e) => setN((o) => ({ ...o, [`${x.sube_id}${x.gun}${x.urun_id}`]: e.target.value.replace(/\D/g, '').slice(0, 5) }))}
@@ -269,6 +276,25 @@ function AcEksikListesi({ onToast, onDegisti }) {
             <Dugme kucuk ana onClick={() => yap(x, true)}>adet düş</Dugme>
             <Dugme kucuk onClick={() => yap(x, false)}>Sayım hatası</Dugme></>}
         </div>))}
+    </div>
+  );
+}
+
+// 📦 adım 180 (sahip 18 Ara Zafer "biz girdik diyor" · Codex): sistemin REDDETTİĞİ Ürün Aç denemeleri — son 14 gün. Ret izi sunucuda
+// vardı ama merkezde yalnız kapanış retleri görünüyordu. Uyarı satırı düşülüp kapansa da kanıt burada kalır. Salt okur.
+function UrunAcRetleri() {
+  const [l, setL] = useState(null);
+  useEffect(() => { api('/evvel-yeni/panel/urun-ac-retleri?gun=14').then((r) => setL(r.satirlar || [])).catch(() => setL([])); }, []);
+  if (!l || !l.length) return null;
+  return (
+    <div style={{ ...kart, padding: 12, display: 'grid', gap: 4 }}>
+      <b>⚠ Reddedilen Ürün Aç denemeleri — son 14 gün</b>
+      <div style={{ fontSize: 12, color: R.not }}>Personel gönderdi, sistem kabul etmedi — stok düşmedi. Personel "girdim" diyorsa sebebi burada.</div>
+      {l.map((x) => x.denemeler.map((d, i) => (
+        <div key={`${x.sube_id}${x.gun}${x.urun_id}${i}`} style={{ fontSize: 12.5, borderTop: `1px solid ${R.cizgi}`, paddingTop: 4 }}>
+          <b>{x.sube_id.replace('sube-', '').toLocaleUpperCase('tr')} · {x.urun} · {tKisa(x.gun)}</b>
+          <span style={{ color: R.not }}> — {d.saat} · {d.personel} · {d.adet ?? '?'} adet · </span><span style={{ color: R.kirmizi }}>{d.sebep}</span>
+        </div>)))}
     </div>
   );
 }
@@ -397,6 +423,7 @@ function Nerede({ onToast }) {
       <IstenenSayimlar istekler={istekler} adlar={adlar} yukle={() => { istekYukle(); yukle(); }} onToast={onToast}
         bekleyenler={bekleyenler} onOnay={() => { bekYukle(); istekYukle(); yukle(); }} />
       <AcEksikListesi onToast={onToast} onDegisti={yukle} />
+      <UrunAcRetleri />
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {v.konumlar.filter((k) => k.id.startsWith('depo:') || k.id.startsWith('bar:')).map((k) => (
           <Cip key={k.id} tur={k.acilis_sayimi ? 'yesil' : 'sari'}>{k.ad}: {k.acilis_sayimi ? `açılış sayımı var${k.son_sayim ? ` · son ${tKisa(k.son_sayim)}` : ''}` : 'açılış sayımı YOK'}</Cip>

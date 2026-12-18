@@ -1,0 +1,112 @@
+=== A/B/D: eski ↔ yeni (bölüm | no | senaryo | sayılar | ESKİ | YENİ | doğru mu) ===
+A | 1 | Doğru: gün içinde 12 Ürün Aç | dünK 3 · gece 0 · sabah 3 · gün içi 12 · akşam 13 · net 2 · devir 0 | ✓ temiz | ✓ temiz | ✅
+A | 2 | Hiç Ürün Aç yok, koli bara kondu (canlı laktozsuz 16.12) | dünK 3 · gece 0 · sabah 3 · gün içi 0 · akşam 13 · net -10 · devir 0 | 🚩 ürün aç eksik 10 | 🚩 ürün aç eksik 10 | ✅
+A | 3 | Yanlış ürün seçildi (Yarım Yağlı) | dünK 3 · gece 0 · sabah 3 · gün içi 0 · akşam 13 · net -10 · devir 0 | 🚩 ürün aç eksik 10 | 🚩 ürün aç eksik 10 | ✅
+A | 4 | Ürün Aç açılıştan ÖNCE, koli sayımdan SONRA bara | dünK 3 · gece 12 · sabah 3 · gün içi 0 · akşam 13 · net -10 · devir -12 | 🚩 ürün aç eksik 10 | ⚠ sabah sayımı? 10 · devir -12 görünür | ✅
+A | 5 | Ürün Aç açılıştan önce, koli sayımda bardaydı | dünK 3 · gece 12 · sabah 15 · gün içi 0 · akşam 13 · net 2 · devir 0 | ✓ temiz | ✓ temiz | ✅
+A | 6 | Sabah koli sayılmadı (canlı su 17.12) | dünK 26 · gece 0 · sabah 14 · gün içi 0 · akşam 17 · net -3 · devir -12 | 🚩 ürün aç eksik 3 | ⚠ sabah sayımı? 3 · devir -12 görünür | ✅
+A | 7 | Kayıt doğru, akşam 1 FAZLA sayıldı | dünK 2 · gece 0 · sabah 2 · gün içi 12 · akşam 15 · net -1 · devir 0 | 🚩 ürün aç eksik 1 | 🚩 ürün aç eksik 1 | ✅
+A | 8 | Koli açtı ama kutuya 1 yazdı | dünK 2 · gece 0 · sabah 2 · gün içi 1 · akşam 10 · net -7 · devir 0 | 🚩 ürün aç eksik 7 | 🚩 ürün aç eksik 7 | ✅
+A | 9 | Gece GERÇEK kayıp 12 + gün içinde koli açıldı, girilmedi | dünK 26 · gece 0 · sabah 14 · gün içi 0 · akşam 17 · net -3 · devir -12 | 🚩 ürün aç eksik 3 | ⚠ sabah sayımı? 3 · devir -12 görünür | ✅
+A | 10 | Sabah eksik sayım + AYRICA Ürün Aç unutuldu | dünK 20 · gece 0 · sabah 8 · gün içi 0 · akşam 25 · net -17 · devir -12 | 🚩 ürün aç eksik 17 | 🚩 ürün aç eksik 5 · devir -12 görünür | ✅
+A | 11 | Sabah FAZLA sayıldı (devir +), kayıt yok | dünK 10 · gece 0 · sabah 12 · gün içi 0 · akşam 14 · net -2 · devir 2 | 🚩 ürün aç eksik 2 | 🚩 ürün aç eksik 2 · devir +2 görünür | ✅
+A | 12 | Dün kapalı (son kapanış 2 gün önce), kayıt yok | dünK 5 · gece 0 · sabah 5 · gün içi 0 · akşam 15 · net -10 · devir 0 | 🚩 ürün aç eksik 10 | 🚩 ürün aç eksik 10 | ✅
+A | 13 | Kayıt yok ama tüketim yüksek (eksik gizlenir) | dünK 2 · gece 0 · sabah 2 · gün içi 0 · akşam 1 · net 1 · devir 0 | ✓ temiz | ✓ temiz | ✅
+A | 14 | Gece Ürün Aç (kapanıştan sonra, açılıştan önce), koli sayımda | dünK 5 · gece 12 · sabah 17 · gün içi 0 · akşam 10 · net 7 · devir 0 | ✓ temiz | ✓ temiz | ✅
+A | 15 | Merkez daha önce düşmüş (ac_eksik düzeltmesi) → gün temiz | dünK 3 · gece 0 · sabah 3 · gün içi 12 · akşam 13 · net 2 · devir 0 | ✓ temiz | ✓ temiz | ✅
+A | 16 | Bardak fişek (50): sabah fişek sayılmadı | dünK 80 · gece 0 · sabah 30 · gün içi 0 · akşam 60 · net -30 · devir -50 | 🚩 ürün aç eksik 30 | ⚠ sabah sayımı? 30 · devir -50 görünür | ✅
+A | 17 | Açılış yok (yalnız kapanış) | dünK 3 · gece 0 · sabah None · gün içi 0 · akşam 13 · net None · devir None | ✓ temiz | ✓ temiz | ✅
+A | 18 | Kapanış yok | dünK 3 · gece 0 · sabah 3 · gün içi 0 · akşam None · net None · devir 0 | ✓ temiz | ✓ temiz | ✅
+B | 1 | Canlı laktozsuz 16.12 (kayıt yok) |  | Laktozsuz Süt 12-16 eksik 10 → öneri 12 (gider 2) | Laktozsuz Süt 12-16 eksik 10 → öneri 12 (gider 2) · SORU: Depodan 12 adet bara geçer · 2 adet tüketim (gider) yazılır | ✅
+B | 2 | Aynı + REDDEDİLEN deneme (gün değişti) |  | Laktozsuz Süt 12-16 eksik 10 → öneri 12 (gider 2) | Laktozsuz Süt 12-16 eksik 10 → öneri 12 (gider 2) · SORU: Depodan 12 adet bara geçer · 2 adet tüketim (gider) yazılır · REDDEDİLEN deneme: 16.12 14:05 · İBRAHİM GÖKKAYA · 12 adet · gün değişti — tablette 2026-12-15 günü girilmişti | ✅
+B | 3 | Kayıt doğru, akşam 1 fazla (koli kuralı korunur, bilgi notu) |  | Laktozsuz Süt 12-16 eksik 1 → öneri 12 (gider 11) | Laktozsuz Süt 12-16 eksik 1 → öneri 12 (gider 11) · SORU: Depodan 12 adet bara geçer · 11 adet tüketim (gider) yazılır · Bilgi: o gün personel bu üründen 12 adet Ürün Aç girmiş — ikinci koli mi açıldı, sayım mı yanlış, kontrol et | ✅
+B | 4 | Canlı su 17.12 (sabah koli sayılmadı) |  | Su 12-17 eksik 3 → öneri 12 (gider 9) | liste boş | ✅
+B | 5 | Bardak 8oz: 13 fazla, kayıt yok (fişek 50) |  | 8oz Bardak 12-17 eksik 13 → öneri 50 (gider 37) | 8oz Bardak 12-17 eksik 13 → öneri 50 (gider 37) · SORU: Depodan 50 adet bara geçer · 37 adet tüketim (gider) yazılır | ✅
+D | 2026-12-10 | 45 gün taraması (bugün 10.12.2026) |  | 2026-10, 2026-12 | 2026-10, 2026-11, 2026-12 | ✅
+D | 2026-12-18 | 45 gün taraması (bugün 18.12.2026) |  | 2026-11, 2026-12 | 2026-11, 2026-12 | ✅
+D | 2027-01-05 | 45 gün taraması (bugün 05.01.2027) |  | 2026-11, 2027-01 | 2026-11, 2026-12, 2027-01 | ✅
+D | 2026-03-01 | 45 gün taraması (bugün 01.03.2026) |  | 2026-01, 2026-03 | 2026-01, 2026-02, 2026-03 | ✅
+
+=== B6-B7 ===
+B6 | Su 17.12 (sabah koli sayılmadı / ya da gece kayıp + unutulan Ürün Aç)
+   ESKİ: [('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
+   YENİ: [('bar_sayim_suphe', 'ZAFER · Su · 17.12', ['Kontrol ettim'])]
+B7 | Sabah 12 eksik sayım + AYRICA 5 fazla (ürün aç unutuldu)
+   ESKİ: [('bar_ac_eksik', 'ZAFER · Su · 17.12', ['24 adet düş', 'Sayım hatası'])]
+   YENİ: [('bar_sayim_suphe', 'ZAFER · Su · 17.12', ['Kontrol ettim']), ('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
+   → 'Kontrol ettim' (sayım satırı) basıldı:
+   YENİ sonra: [('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
+   → 'Sayım hatası' (ürün aç satırı) basıldı:
+   YENİ sonra: []
+
+DÜŞÜM UCU (ac_eksik_dus_yaz) — gerçek fonksiyon
+   B6 su 17.12 (artık ürün aç satırı yok): 409 · Bu gün için ürün aç eksiği yok ya da zaten düşülmüş / sayım hatası işaretlenmiş — sayfayı yenile
+   B7 kalan 5 fazla → 12 düş: OK · Su: 12 adet ürün aç düşüldü (7 satış gidere girdi) · hareketler: ac 12 depo:sube-zafer→bar:sube-zafer, sayim 5 bar:sube-zafer→dışarı:sayim, tuketim 7 bar:sube-zafer→dışarı:tuketim
+   B7 eksikten az (4) düş: 400 · En az 5 adet düşülmeli (akşam sayımı bu kadar fazla)
+
+=== C: Ürün Aç ucu — ESKİ ===
+### 0 · Normal gönderim
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 1 · Tablet dünden açık (gün değişti)
+  sunucu     : 409 RET · ekranda: «Gün değişti — bu kayıt merkeze iletildi»
+### 2 · Gün kapanmış
+  sunucu     : 409 RET · ekranda: «Gün kapandı — bu işlem yapılamaz»
+### 3 · Ara kasa sayımı bekliyor
+  sunucu     : 409 RET · ekranda: «⏱ Ara kasa sayımı bekliyor — önce çekmeceyi say ve telefonla onayla»
+### 4 · Merkez ürün sayımı istemiş
+  sunucu     : 409 RET · ekranda: «📦 Merkez ürün sayımı istedi — önce ekrandaki ürünleri say ve telefonla onayla»
+### 5 · PIN yanlış
+  sunucu     : 403 RET · ekranda: «PIN hatalı»
+### 6 · QR girişi yok
+  sunucu     : 400 RET · ekranda: «Önce telefonundan QR ile giriş yap»
+### 7 · Olağandışı adet, onaysız
+  sunucu     : 400 RET · ekranda: «Olağandışı adet (Laktozsuz Süt 12) — sayfayı yenileyip ekranda onaylayın»
+### 7b· Olağandışı adet, onaylı
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 8 · Panel DENEME modu
+  sunucu     : 200 · sunucu mesajı «DENEME — kaydedilmedi (panel henüz açılmadı)» (DENEME modu)
+### 9 · Pasif ürün
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 10a· Tekrar gönderim — ilk
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 10b· Tekrar gönderim — AYNI istek ikinci kez
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı» · tekrar=True
+=== C: Ürün Aç ucu — YENİ ===
+### 0 · Normal gönderim
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 1 · Tablet dünden açık (gün değişti)
+  sunucu     : 409 RET · ekranda: «Gün değişti — bu kayıt KAYDEDİLMEDİ. Sayfayı yenile ve yeniden gir.»
+### 2 · Gün kapanmış
+  sunucu     : 409 RET · ekranda: «Gün kapandı — bu işlem yapılamaz»
+### 3 · Ara kasa sayımı bekliyor
+  sunucu     : 409 RET · ekranda: «⏱ Ara kasa sayımı bekliyor — önce çekmeceyi say ve telefonla onayla»
+### 4 · Merkez ürün sayımı istemiş
+  sunucu     : 409 RET · ekranda: «📦 Merkez ürün sayımı istedi — önce ekrandaki ürünleri say ve telefonla onayla»
+### 5 · PIN yanlış
+  sunucu     : 403 RET · ekranda: «PIN hatalı»
+### 6 · QR girişi yok
+  sunucu     : 400 RET · ekranda: «Önce telefonundan QR ile giriş yap»
+### 7 · Olağandışı adet, onaysız
+  sunucu     : 400 RET · ekranda: «Olağandışı adet (Laktozsuz Süt 12) — sayfayı yenileyip ekranda onaylayın»
+### 7b· Olağandışı adet, onaylı
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 8 · Panel DENEME modu
+  sunucu     : 200 · sunucu mesajı «DENEME — kaydedilmedi (panel henüz açılmadı)» (DENEME modu)
+### 9 · Pasif ürün
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 10a· Tekrar gönderim — ilk
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı»
+### 10b· Tekrar gönderim — AYNI istek ikinci kez
+  sunucu     : 200 · sunucu mesajı «1 kalem · 12 adet açıldı» · tekrar=True
+
+=== E: PostgreSQL ===
+  sube-koycegiz · 2026-12-16 · lak → {'saat': '16.12 23:59', 'sebep': 'Gün kapandı', 'adet': 12, 'personel': '?'}
+  sube-zafer · 2026-12-16 · lak → {'saat': '16.12 10:00', 'sebep': 'gün değişti — tablette 2026-12-15 günü girilmişti', 'adet': 12, 'personel': 'İBRAHİM GÖKKAYA'}
+  sube-zafer · 2026-12-16 · lak → {'saat': '16.12 14:05', 'sebep': 'gün değişti — tablette 2026-12-15 günü girilmişti', 'adet': 12, 'personel': 'İBRAHİM GÖKKAYA'}
+  sube-zafer · 2026-12-16 · su → {'saat': '16.12 16:00', 'sebep': 'deadlock', 'adet': 12, 'personel': 'GÖKÇE DEĞİRMENCİ'}
+  sube-zafer · 2026-12-16 · su → {'saat': '17.12 01:30', 'sebep': 'Gün kapandı', 'adet': 12, 'personel': 'GÖKÇE DEĞİRMENCİ'}
+  sube-zafer · 2026-12-17 · lak → {'saat': '17.12 09:00', 'sebep': 'QR', 'adet': 6, 'personel': 'GÖKÇE DEĞİRMENCİ'}
+BEKLENEN: True | gerçek: {('sube-zafer', '2026-12-16', 'lak'): 2, ('sube-zafer', '2026-12-16', 'su'): 2, ('sube-koycegiz', '2026-12-16', 'lak'): 1, ('sube-zafer', '2026-12-17', 'lak'): 1}
+  - #2 PIN hatası aynı istekle sonra OK → gizlendi: True
+  - Köyceğiz'de aynı istek_id 'i2' (başka şube) → gizlenmedi: True
+  - fire türü dahil değil, 01.11 aralık dışı, bozuk gövde atlandı, istek_id NULL ret gösterildi
