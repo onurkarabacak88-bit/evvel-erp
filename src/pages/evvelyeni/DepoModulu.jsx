@@ -275,10 +275,7 @@ function AcEksikListesi({ onToast, onDegisti }) {
               style={{ ...ALAN, width: 70, textAlign: 'center', fontWeight: 800 }} />
             <Dugme kucuk ana onClick={() => yap(x, true)}>adet düş</Dugme>
             <Dugme kucuk onClick={() => yap(x, false)}>Sayım hatası</Dugme>
-            {x.ssd && <Dugme kucuk onClick={async () => {   // adım 180 · 4. tur (Codex P2-2): yanlış 'Sabah sayımı doğruydu' işaretini geri al
-              if (!(await sor({ soru: `${x.sube} · ${x.urun} · ${tKisa(x.gun)}: sabah sayımı işareti geri alınsın mı?`, ipucu: 'Satır eski hâline (sabah sayımı şüphesi) döner. Stoğa dokunulmaz.', tamam: 'Geri al' }))) return;
-              try { const r = await api('/evvel-yeni/bar/ac-eksik/geri-al', { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, tur: 'dogrula' } }); onToast?.(r?.mesaj || 'Tamam'); yukle(); onDegisti?.(); } catch (e) { onToast?.(e.message); }
-            }}>Sabah sayımı işaretini geri al</Dugme>}</>}
+</>}
         </div>))}
     </div>
   );

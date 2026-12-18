@@ -11,19 +11,12 @@ ck.ayar_oku = lambda cur, k: AYAR.get(k, "[]")
 ck.ayar_yaz = lambda cur, k, v, kim: AYAR.__setitem__(k, v)
 ck.merkez_aktor = lambda cur, j: "merkez"
 import evvel_yeni_bar_api as YB
-# adım 180 · 4. tur: karar tablosu (ey_bar_ac_karar) bellekte — gerçek SQL davranışı tur4_pg.py'de gerçek PostgreSQL ile sınanır
+# adım 180 · 5. tur: kararlar ayar listesinde — bellekte (gerçek kilit / tarih temizliği tur5_pg.py'de gerçek PostgreSQL ile)
 KARAR = {}
-YB._karar_hazirla = lambda cur: None
-def _ky(cur, sube_id, gun, urun_id, tur, kim): KARAR[(sube_id, gun, urun_id, tur)] = False
-def _ki(cur, sube_id, gun, urun_id, tur, kim):
-    if KARAR.get((sube_id, gun, urun_id, tur)) is False: KARAR[(sube_id, gun, urun_id, tur)] = True; return 1
-    return 0
-YB._karar_yaz, YB._karar_iptal = _ky, _ki
-_eski_oku = YB._ae_yoksaylar
-def _oku(cur):
-    out = set(json.loads(AYAR.get("bar_ac_eksik_yoksay", "[]")))
-    return out | {YB._AE_ONEK[t] + YB._ae_anahtar(s_, g_, u_) for (s_, g_, u_, t), ip in KARAR.items() if not ip}
-YB._ae_yoksaylar = _oku
+def _ekle(cur, anahtar, kim):
+    l = set(json.loads(AYAR.get("bar_ac_eksik_yoksay", "[]"))); l.add(anahtar); AYAR["bar_ac_eksik_yoksay"] = json.dumps(sorted(l))
+YB._ae_karar_ekle = _ekle
+YB._ae_yoksaylar = lambda cur: set(json.loads(AYAR.get("bar_ac_eksik_yoksay", "[]")))
 YB.db = lambda: types.SimpleNamespace(__enter__=lambda s: (None, None), __exit__=lambda s, *a: False)
 class _C:
     def __enter__(self): return (None, None)

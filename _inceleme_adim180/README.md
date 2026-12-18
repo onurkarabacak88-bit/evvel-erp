@@ -21,20 +21,18 @@ python3 -I _inceleme_adim180/tur2_pg.py    # X18–X27 + savepoint (personel tab
 node _inceleme_adim180/tur2_js.mjs         # X28: koli düğmesi GERÇEK adetAyarla ile (npm ci gerekir)
 ```
 
-## 3. tur (Codex 3. tur — ikinci düşüm yolu kaldırıldı)
-"Personel doğruladı · N düş" (':ss' bag) KALDIRILDI. Yerine "Sabah sayımı doğruydu" = stoka DOKUNMAYAN işaret ('ssd:' anahtarı);
-işaretli gün/üründe sabah sayımı kuralı uygulanmaz → fark NORMAL 'Ürün aç girilmemiş' satırına döner → TEK düşüm yolu
-(depo sayımı koruması, yapıldı kontrolü, koli kuralı). O gün düşüm zaten yapıldıysa işaret verilmez (kilit altında 409).
-Düşümde `beklenen_eksik`: ekranın gördüğü eksik değiştiyse 409 (eski ekran kararı yazılmaz; göndermeyen eski istemci yine çalışır).
-```bash
-python3 _inceleme_adim180/tur3_sim.py      # Y1–Y18 + N1/N2: her işlemden sonra hareket deftere eklenir, hesap yenilenir, TOPLAMLAR doğrulanır
-```
+## 3.–4. tur → 5. turda SADELEŞTİRİLDİ
+"Sabah sayımı doğruydu" işareti (3. tur) ve karar tablosu (4. tur) her Codex turunda yeni altyapı riski açtı (5. tur: tablo hazırlığı
+rollback, okunamazsa stok yazımı, işaret sonrası ayrı bağlantı). KALDIRILDI. Sabah sayımı şüphesi yalnız BİLGİ kartı ("Kontrol ettim");
+gerçek gece kaybı + girilmemiş koli → fark sahibin kuralıyla depo sayımında (Codex 4. tur 6.1: B7 uzlaşıyor). tur3/tur4 testleri silindi.
 
-## 4. tur (Codex 4. tur — kararlar ayrı satır)
-Merkez kararları (Sayım hatası · Kontrol ettim · Sabah sayımı doğruydu) artık `ey_bar_ac_karar` tablosunda TEK SATIR (PK, ON CONFLICT):
-2000 kesmesi ve eşzamanlı kayıp yok; eski ayar listesi okunmaya devam eder. "Sabah sayımı işaretini geri al" (düşüm yoksa).
-Sayım hatası ile kapatılmış satırda sabah işareti açıkça 409. Kaldırılan tur='sayim' düşüm isteği 409. `beklenen_oneri`. Eski ':ss' hareketi 'yapıldı'.
+## 5. tur (sade sürüm)
+- Kararlar (Sayım hatası · 'ss:' Kontrol ettim) ortak ayar listesinde: okuma savepoint içinde, okunamazsa 503 (eksik kararla stok yazılmaz);
+  yazma ayar başına işlem kilidi + kilit altında yeniden okuma (eşzamanlı kayıp yok); temizlik TARİHLE (120 gün), alfabetik kesme yok.
+- Düşüm ucu korumaları: beklenen_eksik / beklenen_oneri (eski ekran 409), kaldırılan tur='sayim' 409, eski ':ss' hareketi 'yapıldı'.
+- YENİ: POST /bar/ac-eksik/dus-geri-al {sube_id, gun, urun_id, sebep} — merkezin ürün aç düzeltmesini aynı bag ile iptal (iz kalır,
+  sonradan sayılan satır kalır). Yetki depo.sayim.islem. Zafer su 17.12 (eski kodun '3 fazla → 12 düş' kararı) yayından sonra bununla geri alınacak.
 ```bash
-python3 _inceleme_adim180/tur4_sim.py        # Z4, Z5, Z5b, P3-2, Z10, Z14, Z8/Z9
-python3 -I _inceleme_adim180/tur4_pg.py      # gerçek PostgreSQL: 2000 eski karar, eşzamanlı yazım (iki bağlantı), geri al / yeniden, savepoint
+python3 _inceleme_adim180/tur5_sim.py      # S1–S4 + Z1–Z4 (Zafer su 17.12: geri al → gün 'sabah sayımı eksik?' kartı, düşüm önerisi yok)
+python3 -I _inceleme_adim180/tur5_pg.py    # gerçek PostgreSQL: ayar listesi (2500 karar, eşzamanlı, tarih temizliği, 503) + gerçek hareket_iptal
 ```

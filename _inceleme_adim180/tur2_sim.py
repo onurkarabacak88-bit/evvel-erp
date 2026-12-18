@@ -12,7 +12,7 @@ def kart(mod):
 kurX1 = lambda: (S("kapanis","2026-12-16","23:49",{SU:18},"x"), S("acilis","2026-12-17","09:07",{SU:6},"x"), S("kapanis","2026-12-17","23:50",{SU:18},"x"))
 sifirla(); AYAR.clear(); KARAR.clear(); kurX1()
 k = kart(YENI)
-kayit("X1a", "18→6→18 şüphe kartı: Kontrol ettim + Sabah sayımı doğruydu (stoka dokunmaz)", [e for _t, _a, e in k], [e for _t, _a, ee in k for e in ee] == [("Kontrol ettim", "sayim"), ("Sabah sayımı doğruydu", "dogrula")])
+kayit("X1a", "18→6→18 şüphe kartı: yalnız 'Kontrol ettim' (5. tur: sabah işareti kaldırıldı)", [e for _t, _a, e in k], [e for _t, _a, ee in k for e in ee] == [("Kontrol ettim", "sayim")])
 kayit("X1b", "kart metninde gider etkisi (P1-3)", k[0][1][-160:], "gideri ≈12 adet FAZLA" in k[0][1])
 # X1c–X14c (':ss' ikinci düşüm yolu) 3. turda KALDIRILDI → tur3_sim.py yeni akışla (işaret → tek düşüm yolu) sınar
 

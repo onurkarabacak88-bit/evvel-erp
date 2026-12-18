@@ -1,0 +1,91 @@
+"""ADIM 180 · 5. TUR — GERÇEK PostgreSQL: kararlar ayar listesinde (gerçek ayar_oku/ayar_yaz, gerçek _ae_karar_ekle / _ae_yoksaylar)
+· iki bağlantı eşzamanlı karar (kilit) · tarihle temizlik (alfabetik kesme yok) · okuma hatası 503 + işlem zehirlenmez."""
+import os as _os, sys, json, types, contextlib, re, threading, time
+from datetime import date, timedelta
+_HERE = _os.path.dirname(_os.path.abspath(__file__)); _REPO = _os.environ.get("EVVEL_REPO", _os.path.dirname(_HERE)); sys.path.insert(0, _REPO)
+import psycopg2, psycopg2.extras
+@contextlib.contextmanager
+def savepoint(cur, ad="sp"):
+    ad = re.sub(r"[^a-zA-Z0-9_]", "", ad)[:40] or "sp"; cur.execute(f"SAVEPOINT {ad}")
+    try: yield
+    except Exception:
+        cur.execute(f"ROLLBACK TO SAVEPOINT {ad}"); cur.execute(f"RELEASE SAVEPOINT {ad}"); raise
+    else: cur.execute(f"RELEASE SAVEPOINT {ad}")
+_B0 = dict(host=_os.environ.get("PGHOST", "/tmp/pgsim"), port=int(_os.environ.get("PGPORT", "55432")), user="postgres", dbname="postgres")
+@contextlib.contextmanager
+def _db():   # database.db ile aynı sözleşme: (conn, cur), başarıda commit
+    c = psycopg2.connect(cursor_factory=psycopg2.extras.RealDictCursor, **_B0)
+    try:
+        yield c, c.cursor(); c.commit()
+    except Exception:
+        c.rollback(); raise
+    finally:
+        c.close()
+db = types.ModuleType("database"); db.db = _db; db.savepoint = savepoint; sys.modules["database"] = db
+ts = types.ModuleType("tr_saat"); ts.bugun_tr = lambda: date.today(); sys.modules["tr_saat"] = ts
+import evvel_yeni_cekirdek as ck
+import evvel_yeni_bar_api as YB
+from fastapi import HTTPException
+B = dict(host=_os.environ.get("PGHOST", "/tmp/pgsim"), port=int(_os.environ.get("PGPORT", "55432")), user="postgres", dbname="postgres",
+         cursor_factory=psycopg2.extras.RealDictCursor)
+c0 = psycopg2.connect(**B); c0.autocommit = True; c0.cursor().execute("DROP TABLE IF EXISTS ey_ayar CASCADE")
+T = []
+def t(no, ad, kosul, bilgi=""): T.append(bool(kosul)); print(f"{'✅' if kosul else '❌'} {no} | {ad} | {bilgi}")
+bugun = ck.is_gunu()
+g_ = lambda n: (bugun - timedelta(days=n)).isoformat()
+# 1) 2500 güncel karar + 300 eski (200 gün önce) varken yeni 'ss:' eklenir → yeni kalır, eskiler tarihle temizlenir, güncellerin hiçbiri atılmaz
+c1 = psycopg2.connect(**B); k1 = c1.cursor()
+ilk = [f"sube-x:{g_(i % 40)}:u{i}" for i in range(2500)] + [f"sube-x:{g_(200)}:e{i}" for i in range(300)]
+ck.ayar_yaz(k1, YB._AE_YOKSAY, json.dumps(ilk), "kurulum"); c1.commit()
+YB._ae_karar_ekle(k1, f"ss:sube-zafer:{g_(1)}:su", "merkez"); c1.commit()
+yok = YB._ae_yoksaylar(k1); c1.commit()
+t("K1", "2500 güncel karar + yeni 'ss:' — hiçbiri kesilmez", f"ss:sube-zafer:{g_(1)}:su" in yok and sum(1 for x in yok if ':u' in x) == 2500, f"toplam {len(yok)}")
+t("K2", "200 gün önceki kararlar tarihle temizlendi", not any(":e" in x for x in yok))
+# 2) iki bağlantı AYNI ANDA farklı karar → ikisi de kalır (ayar başına işlem kilidi)
+c2 = psycopg2.connect(**B); k2 = c2.cursor()
+def yaz_bekle():
+    c3 = psycopg2.connect(**B); k3 = c3.cursor(); YB._ae_karar_ekle(k3, f"sube-zafer:{g_(2)}:lak", "B"); time.sleep(0.6); c3.commit(); c3.close()
+th = threading.Thread(target=yaz_bekle); th.start(); time.sleep(0.2)
+YB._ae_karar_ekle(k2, f"ss:sube-tema:{g_(2)}:su", "A"); c2.commit(); th.join()
+yok = YB._ae_yoksaylar(k1); c1.commit()
+t("K3", "eşzamanlı iki karar: ikisi de kalır", {f"sube-zafer:{g_(2)}:lak", f"ss:sube-tema:{g_(2)}:su"} <= yok)
+# 3) okuma hatası → 503, dış işlem sağlam
+k1.execute("CREATE TEMP TABLE dis (x int)"); k1.execute("INSERT INTO dis VALUES (42)")
+k1.execute("ALTER TABLE ey_ayar RENAME TO ey_ayar_x")
+try: YB._ae_yoksaylar(k1); h = "geçti"
+except HTTPException as e: h = e.status_code
+k1.execute("SELECT x FROM dis"); x = k1.fetchone()["x"]; c1.rollback()
+t("K4", "karar okunamazsa 503 (eksik kararla stok yazılmaz) · dış işlem sağlam", h == 503 and x == 42, f"{h} · dış {x}")
+print("SONUÇ:", "HEPSİ GEÇTİ" if all(T) else f"{T.count(False)} BAŞARISIZ")
+
+# ───────── GERİ AL: gerçek depo tabloları + gerçek hareket_iptal + gerçek ac_eksik_dus_geri_al ─────────
+T2 = []
+def t2(no, ad, kosul, bilgi=""): T2.append(bool(kosul)); print(f"{'✅' if kosul else '❌'} {no} | {ad} | {bilgi}")
+import evvel_yeni_depo_api as D
+YB._ae_kim = lambda cur, j: "merkez-test"
+c = psycopg2.connect(**B); k = c.cursor()
+try:
+    k.execute("DROP TABLE IF EXISTS ey_stok_hareket CASCADE; DROP TABLE IF EXISTS ey_stok_sayim CASCADE"); c.commit()
+    D._HAZIR = False if hasattr(D, "_HAZIR") else None
+    D.depo_hazirla(k); c.commit()
+    ok_tablo = True
+except Exception as e:
+    c.rollback(); ok_tablo = False; print("depo tabloları kurulamadı:", str(e)[:200])
+if ok_tablo:
+    gun = date(2026, 12, 17); bag = "ac_eksik:sube-zafer:2026-12-17:su"
+    k.execute("SELECT column_name FROM information_schema.columns WHERE table_name='ey_stok_hareket'"); kol = {r["column_name"] for r in k.fetchall()}
+    from datetime import datetime as _dt
+    def ekle(ref, tur, adet, kaynak, hedef, b=bag):   # stok defterinin GERÇEK yazıcısı
+        D._yaz(k, [(ref, tur, "su", "Su", adet, kaynak, hedef, gun, _dt.now(), "yönetim", "test", b)], yeni=True)
+    ekle(f"{bag}:ac", "ac", 12, "depo:sube-zafer", "bar:sube-zafer"); ekle(f"{bag}:sayim", "sayim", 3, "bar:sube-zafer", "dışarı:sayim")
+    ekle(f"{bag}:tuketim", "tuketim", 9, "bar:sube-zafer", "dışarı:tuketim"); c.commit()
+    YB.db = _db
+    r = YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="Zafer 17.12 sabah sayımı"), "j")
+    k.execute("SELECT tur, adet, iptal, iptal_sebep FROM ey_stok_hareket WHERE bag=%s ORDER BY tur", (bag,)); rs = [dict(x) for x in k.fetchall()]; c.commit()
+    t2("G1", "gerçek hareket_iptal: 3 hareket iptal, iz kaldı (sebep)", r["iptal"] == 3 and all(x["iptal"] for x in rs) and all("Zafer 17.12" in (x["iptal_sebep"] or "") for x in rs), r["mesaj"])
+    acik = D.hareketler(k, turler=("ac", "sayim", "tuketim"), bas=gun, son=gun); c.commit()
+    t2("G2", "iptal edilenler defter okumasında yok (bar hesabı / gider görmez)", not [h for h in acik if h.get("bag") == bag or str(h.get("kaynak_ref", "")).startswith(bag)])
+    try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="tekrar"), "j"); g3 = "geçti"
+    except HTTPException as e: g3 = e.status_code
+    t2("G3", "ikinci geri alma 409", g3 == 409, str(g3))
+print("GERİ AL SONUÇ:", ("HEPSİ GEÇTİ" if all(T2) else f"{T2.count(False)} BAŞARISIZ") if T2 else "ÇALIŞMADI")

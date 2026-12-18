@@ -160,7 +160,7 @@ _Y = [
     ("GET", "/bar/ozet", "bar.sayim"),
     ("GET", "/bar/ac-eksik/liste", "depo.sayim|depo.nerede"), ("POST", "/depo/sayim/{x}/tuketime-cevir", "depo.sayim.islem"),   # adım 176
     ("POST", "/bar/ac-eksik/dus", "depo.sayim.islem"), ("POST", "/bar/ac-eksik/yoksay", "depo.sayim.islem"),   # adım 175
-    ("POST", "/bar/ac-eksik/geri-al", "depo.sayim.islem"),   # adım 180 · 4. tur: 'Sabah sayımı doğruydu' işaretini geri al
+    ("POST", "/bar/ac-eksik/dus-geri-al", "depo.sayim.islem"),   # adım 180: merkezin ürün aç düzeltmesini geri al (sahip 18 Ara)
     # depo
     ("GET", "/depo/ozet", "depo.nerede|depo.sevk|depo.yolda|depo.fark|depo.sayim"), ("GET", "/depo/iz", "depo.nerede|depo.sayim"),
     ("GET", "/depo/yolda", "depo.yolda|depo.fark|isler.tedarik"), ("GET", "/depo/sevkler", "depo.sevk|depo.yolda|depo.fark"),
