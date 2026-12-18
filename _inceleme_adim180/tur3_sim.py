@@ -10,7 +10,7 @@ SAYIMLAR = {}
 depo.son_depo_sayimlari = lambda cur: dict(SAYIMLAR)
 TOPLAM = {"ac": 0, "sayim": 0, "tuketim": 0}
 def basla(kur):
-    sifirla(); AYAR.clear(); SAYIMLAR.clear(); YAZ.clear(); kur()
+    sifirla(); AYAR.clear(); KARAR.clear(); SAYIMLAR.clear(); YAZ.clear(); kur()
     for k_ in TOPLAM: TOPLAM[k_] = 0
 def deftere():   # yazılan hareketleri bar hesabının okuduğu deftere ekle (gerçek akış: düzeltme ertesi hesapta görünür)
     for h in YAZ:

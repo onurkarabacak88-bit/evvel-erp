@@ -152,3 +152,23 @@ acilisAd: koli paket fişek
 ✅ N1 | normal akış (3→13, kayıt yok) eskisiyle aynı: 12 / 10 / 2 | OK 12 · transfer 12 · sayım geri 10 · tüketim 2
 ✅ N2 | beklenen_eksik göndermeyen eski istemci yine çalışır (geri uyum) | OK 12 · transfer 12 · sayım geri 10 · tüketim 2
 SONUÇ: HEPSİ GEÇTİ
+
+=== 4. TUR ===
+✅ Z4 | Sayım hatası sonrası sabah işareti açıkça reddedilir | 409 Bu gün / ürün daha önce 'Sayım hatası' olarak kapatılmış — sabah sayımı işareti fark s
+✅ Z5 | işaret → kart 'geri al' düğmeli → geri al → eski hâl | Sabah sayımı doğru işaretlendi — fark 'Ürün aç girilmemiş' s · ['bar_ac_eksik'] · ['24 adet düş', 'Sabah sayımı işaretini geri al', 'Sayım hatası'] · Sabah sayımı işareti geri alındı — satır · ['bar_ac_eksik', 'bar_sayim_suphe']
+✅ Z5b | düşümden sonra işaret geri alınamaz | düş OK 24 · geri al 409 Bu gün / ürün için düşüm yapılmış — işaret geri alınamaz
+✅ P3-2 | depo sonradan sayıldıysa mesaj doğru | Sabah sayımı doğru işaretlendi. Ürün sonradan depoda sayıldığı / satır kapandığı için ayrıca düşüm yapılmayacak.
+✅ P3-2b | satır oluştuysa mesajda eksik/öneri | Sabah sayımı doğru işaretlendi — fark 'Ürün aç girilmemiş' satırına geçti (eksik 17, öneri 24)
+✅ Z10 | eski ':ss' düşüm isteği 409, hareket yok | 409 · yazılan 0
+✅ Z14 | ekranın gördüğü öneri farklıysa 409 | 409
+✅ Z8/Z9 | eski ':ss' hareketi 'yapıldı' sayılır | kartlar ['bar_sayim_suphe'] · şüphe eylemleri ['Kontrol ettim'] · işaret 409 Bu satır değişti ya da bu 
+SONUÇ: HEPSİ GEÇTİ
+✅ P1-1 | 2000 eski karar + yeni ssd: işaret okunur | toplam 2001
+✅ P1-2 | eşzamanlı iki işaret: ikisi de kalır | 
+✅ P1-2b | iki şube eşzamanlı: ikisi de kalır | 
+✅ AYNI | aynı karar eşzamanlı iki kez: hata yok, tek satır | satır 1
+✅ GERİ | ssd geri alındı → okunmaz (iz kalır) | 
+✅ GERİ2 | ikinci geri alma: 0 satır (409'a gider) | 
+✅ YENİDEN | geri alınan işaret yeniden verilir (tek satır, iptal temizlenir) | 
+✅ SP | karar okuma patlasa da dış işlem sağlam, eski liste döner | dış işlem 42 · liste 2000
+SONUÇ: HEPSİ GEÇTİ

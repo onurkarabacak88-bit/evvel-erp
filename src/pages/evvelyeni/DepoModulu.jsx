@@ -255,7 +255,7 @@ function AcEksikListesi({ onToast, onDegisti }) {
         ipucu: `Depodan ${a} adet bara geçer · ${a - x.eksik > 0 ? `${a - x.eksik} adet tüketim (gider) yazılır` : 'gidere bir şey girmez'}`
           + (x.kayitli ? ` · Bilgi: o gün personel ${x.kayitli} adet Ürün Aç girmiş — ikinci koli mi açıldı, sayım mı yanlış, kontrol et` : '')
           + (x.retler?.length ? ` · ${x.retler.length} REDDEDİLEN deneme var` : ''), tamam: `${a} adet düş` }))) return;
-      const r = await api(`/evvel-yeni/bar/ac-eksik/${dus ? 'dus' : 'yoksay'}`, { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, ...(dus ? { adet: a, beklenen_eksik: x.eksik } : {}) } });   // adım 180 (Codex 3. tur P1-3): satır değiştiyse sunucu 409
+      const r = await api(`/evvel-yeni/bar/ac-eksik/${dus ? 'dus' : 'yoksay'}`, { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, ...(dus ? { adet: a, beklenen_eksik: x.eksik, beklenen_oneri: x.oneri } : {}) } });   // adım 180 (Codex 3./4. tur): satır değiştiyse sunucu 409
       onToast?.(r?.mesaj || 'Tamam'); yukle(); onDegisti?.();
     } catch (e) { onToast?.(e.message); }
   };
@@ -274,7 +274,11 @@ function AcEksikListesi({ onToast, onDegisti }) {
               onChange={(e) => setN((o) => ({ ...o, [`${x.sube_id}${x.gun}${x.urun_id}`]: e.target.value.replace(/\D/g, '').slice(0, 5) }))}
               style={{ ...ALAN, width: 70, textAlign: 'center', fontWeight: 800 }} />
             <Dugme kucuk ana onClick={() => yap(x, true)}>adet düş</Dugme>
-            <Dugme kucuk onClick={() => yap(x, false)}>Sayım hatası</Dugme></>}
+            <Dugme kucuk onClick={() => yap(x, false)}>Sayım hatası</Dugme>
+            {x.ssd && <Dugme kucuk onClick={async () => {   // adım 180 · 4. tur (Codex P2-2): yanlış 'Sabah sayımı doğruydu' işaretini geri al
+              if (!(await sor({ soru: `${x.sube} · ${x.urun} · ${tKisa(x.gun)}: sabah sayımı işareti geri alınsın mı?`, ipucu: 'Satır eski hâline (sabah sayımı şüphesi) döner. Stoğa dokunulmaz.', tamam: 'Geri al' }))) return;
+              try { const r = await api('/evvel-yeni/bar/ac-eksik/geri-al', { method: 'POST', body: { sube_id: x.sube_id, gun: x.gun, urun_id: x.urun_id, tur: 'dogrula' } }); onToast?.(r?.mesaj || 'Tamam'); yukle(); onDegisti?.(); } catch (e) { onToast?.(e.message); }
+            }}>Sabah sayımı işaretini geri al</Dugme>}</>}
         </div>))}
     </div>
   );

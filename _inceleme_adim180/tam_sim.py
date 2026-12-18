@@ -12,6 +12,11 @@ import evvel_yeni_bar_api as YENI, evvel_yeni_cekirdek as ck
 spec = importlib.util.spec_from_file_location("eski_bar", _os.path.join(_ESKI, "evvel_yeni_bar_api.py"))
 ESKI = importlib.util.module_from_spec(spec); spec.loader.exec_module(ESKI)
 URUNLER.append({"id": "b8", "ad": "8oz Bardak", "aktif": True, "panel": True, "koli_ici": 50})
+import json as _json
+def _yok_oku(cur):   # 4. tur: karar tablosu yerine ayar listesi (A/B/D'de karar yok; tablo davranışı tur4_pg.py'de)
+    try: return set(_json.loads(ck.ayar_oku(cur, "bar_ac_eksik_yoksay") or "[]"))
+    except Exception: return set()
+YENI._ae_yoksaylar = _yok_oku
 B8 = "b8"
 
 def gun_calis(mod, gun, kod):

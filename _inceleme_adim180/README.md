@@ -29,3 +29,12 @@ Düşümde `beklenen_eksik`: ekranın gördüğü eksik değiştiyse 409 (eski e
 ```bash
 python3 _inceleme_adim180/tur3_sim.py      # Y1–Y18 + N1/N2: her işlemden sonra hareket deftere eklenir, hesap yenilenir, TOPLAMLAR doğrulanır
 ```
+
+## 4. tur (Codex 4. tur — kararlar ayrı satır)
+Merkez kararları (Sayım hatası · Kontrol ettim · Sabah sayımı doğruydu) artık `ey_bar_ac_karar` tablosunda TEK SATIR (PK, ON CONFLICT):
+2000 kesmesi ve eşzamanlı kayıp yok; eski ayar listesi okunmaya devam eder. "Sabah sayımı işaretini geri al" (düşüm yoksa).
+Sayım hatası ile kapatılmış satırda sabah işareti açıkça 409. Kaldırılan tur='sayim' düşüm isteği 409. `beklenen_oneri`. Eski ':ss' hareketi 'yapıldı'.
+```bash
+python3 _inceleme_adim180/tur4_sim.py        # Z4, Z5, Z5b, P3-2, Z10, Z14, Z8/Z9
+python3 -I _inceleme_adim180/tur4_pg.py      # gerçek PostgreSQL: 2000 eski karar, eşzamanlı yazım (iki bağlantı), geri al / yeniden, savepoint
+```
