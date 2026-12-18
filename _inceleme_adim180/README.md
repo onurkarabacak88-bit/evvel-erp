@@ -20,3 +20,12 @@ python3 _inceleme_adim180/tur2_sim.py      # X1 (gece kayıp + doğrulanmış d�
 python3 -I _inceleme_adim180/tur2_pg.py    # X18–X27 + savepoint (personel tablosu yokken işlem zehirlenmez) — gerçek PostgreSQL
 node _inceleme_adim180/tur2_js.mjs         # X28: koli düğmesi GERÇEK adetAyarla ile (npm ci gerekir)
 ```
+
+## 3. tur (Codex 3. tur — ikinci düşüm yolu kaldırıldı)
+"Personel doğruladı · N düş" (':ss' bag) KALDIRILDI. Yerine "Sabah sayımı doğruydu" = stoka DOKUNMAYAN işaret ('ssd:' anahtarı);
+işaretli gün/üründe sabah sayımı kuralı uygulanmaz → fark NORMAL 'Ürün aç girilmemiş' satırına döner → TEK düşüm yolu
+(depo sayımı koruması, yapıldı kontrolü, koli kuralı). O gün düşüm zaten yapıldıysa işaret verilmez (kilit altında 409).
+Düşümde `beklenen_eksik`: ekranın gördüğü eksik değiştiyse 409 (eski ekran kararı yazılmaz; göndermeyen eski istemci yine çalışır).
+```bash
+python3 _inceleme_adim180/tur3_sim.py      # Y1–Y18 + N1/N2: her işlemden sonra hareket deftere eklenir, hesap yenilenir, TOPLAMLAR doğrulanır
+```

@@ -30,10 +30,10 @@ D | 2026-03-01 | 45 gün taraması (bugün 01.03.2026) |  | 2026-01, 2026-03 | 2
 === B6-B7 ===
 B6 | Su 17.12 (sabah koli sayılmadı / ya da gece kayıp + unutulan Ürün Aç)
    ESKİ: [('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
-   YENİ: [('bar_sayim_suphe', 'ZAFER · Su · 17.12', ['Kontrol ettim', 'Personel doğruladı · 12 düş'])]
+   YENİ: [('bar_sayim_suphe', 'ZAFER · Su · 17.12', ['Kontrol ettim', 'Sabah sayımı doğruydu'])]
 B7 | Sabah 12 eksik sayım + AYRICA 5 fazla (ürün aç unutuldu)
    ESKİ: [('bar_ac_eksik', 'ZAFER · Su · 17.12', ['24 adet düş', 'Sayım hatası'])]
-   YENİ: [('bar_sayim_suphe', 'ZAFER · Su · 17.12', ['Kontrol ettim', 'Personel doğruladı · 12 düş']), ('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
+   YENİ: [('bar_sayim_suphe', 'ZAFER · Su · 17.12', ['Kontrol ettim', 'Sabah sayımı doğruydu']), ('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
    → 'Kontrol ettim' (sayım satırı) basıldı:
    YENİ sonra: [('bar_ac_eksik', 'ZAFER · Su · 17.12', ['12 adet düş', 'Sayım hatası'])]
    → 'Sayım hatası' (ürün aç satırı) basıldı:
@@ -112,17 +112,12 @@ BEKLENEN: True | gerçek: {('sube-zafer', '2026-12-16', 'lak'): 2, ('sube-zafer'
   - fire türü dahil değil, 01.11 aralık dışı, bozuk gövde atlandı, istek_id NULL ret gösterildi
 
 === 2. TUR ===
-✅ X1a | 18→6→18 şüphe kartı: Kontrol ettim + Personel doğruladı | [[('Kontrol ettim', 'sayim'), ('Personel doğruladı · 12 düş', 'sayim')]]
+✅ X1a | 18→6→18 şüphe kartı: Kontrol ettim + Sabah sayımı doğruydu (stoka dokunmaz) | [[('Kontrol ettim', 'sayim'), ('Sabah sayımı doğruydu', 'dogrula')]]
 ✅ X1b | kart metninde gider etkisi (P1-3) | sayımdan önce girildi). Sabah sayımı hatalıysa günün gideri ≈12 adet FAZLA görünür. Gece gerçek kayıp + girilmemiş Ürün Aç da aynı rakamı verir — personele sor.
-✅ X1c | doğrulanmış düşüm (tur=sayim) hareketleri | ac 12 depo:sube-zafer→bar:sube-zafer [ac_eksik:sube-zafer:2026-12-17:su:ss:ac], sayim 12 bar:sube-zafer→dışarı:sayim [ac_eksik:sube-zafer:2026-12-17:su:ss:sayim]
-✅ X1d | düşümden sonra yeniden hesap: kart kalmamalı | []
-✅ X1e | ikinci kez doğrulanmış düşüm reddedilmeli | 409 Bu gün için ürün aç eksiği yok ya da zaten düşülmüş / sayım hatası işaretlenmiş — sayfayı yenile
-✅ X14b | B7: şüphe düşümü + ürün aç düşümü aynı gün — iki ayrı bag | ['ac_eksik:sube-zafer:2026-12-17:su', 'ac_eksik:sube-zafer:2026-12-17:su:ss']
 ✅ P2-4 | karma satır metni 17 / 12 / 5 ayrık | sabah 8 + açılan 0 → akşam 25: 17 fazla — 12'i sabah sayımıyla açıklanıyor (dün akşam 20), kalan 5 için Ürün Aç eksik — büyük ihtimalle 1 koli (12 ade
 ✅ X8 | önceki kapanış yokken açılış öncesi kayıt → kayıtlı 12 görünür | [(8, 12)]
 ✅ X7 | iki Ürün Aç toplanır (kayıtlı 24, eksik 4) | [(4, 24)]
 ✅ P1-1 | yeni uç rol yetkisine bağlı | ('depo.nerede|depo.sayim', True)
-✅ X14c | doğrulanmış şüphe düşümünden sonra kalan 5 → ürün aç eksik (şüphe yok) | [('bar_ac_eksik', 'sabah 8 + açılan 12 → akşam 25: 5 fazla sayıldı — büyük ihtimalle 1 ko')]
 ✅ SP | personel tablosu yokken işlem zehirlenmedi (sonraki sorgu çalıştı) | adlar '?'
 ✅ X18 | 01:59:59 → 16.12 | 
 ✅ X19 | 02:00 → 17.12 | 
@@ -141,3 +136,19 @@ SONUÇ: HEPSİ GEÇTİ
 ✅ YENİ düğme: 13 → "2 koli = 24 yap": 24 (beklenen 24)
 ✅ YENİ düğme: bardak 3 → "1 fişek = 50 yap": 50 (beklenen 50)
 acilisAd: koli paket fişek
+
+=== 3. TUR ===
+✅ Y1 | işaret → düş (B7) | işaret OK · kartlar ['bar_ac_eksik'] · düş OK 24 · transfer 24 · sayım geri 17 · tüketim 7 · sonra kart []
+✅ Y2 | düş → işaret (B7): işaret REDDEDİLİR, ikinci gider yazılamaz | düş OK 12 · transfer 12 · sayım geri 5 · tüketim 7 · kartlar ['bar_sayim_suphe'] · işaret 409 · şüphe kartı eylemleri ['Kontrol ettim']
+✅ Y3 | 10→8→13 işaret → düş | OK 12 · transfer 12 · sayım geri 5 · tüketim 7
+✅ Y4 | 10→8→13 düş → işaret reddedilir | OK 12 · transfer 12 · sayım geri 3 · tüketim 9 · işaret 409
+✅ Y5 | 14→8→22 işaret → düş (tek düzeltme) | OK 24 · transfer 24 · sayım geri 14 · tüketim 10
+✅ Y7 | 21→8→26 işaret → düş (tek düzeltme) | OK 24 · transfer 24 · sayım geri 18 · tüketim 6
+✅ Y9 | 18→6→18 işaret → düş → ikinci düş | OK 12 · ikinci 409 · transfer 12 · sayım geri 12 · tüketim 0
+✅ Y10 | eski ekran kararı (eksik değişti) reddedilir | eski öneri 12 / eksik 5 → 409 · transfer 0 · sayım geri 0 · tüketim 0
+✅ Y11 | ertesi gün depo sayımı: işaret sonrası düşüm YOK | işaret OK · kartlar [] · düş 409 · transfer 0 · sayım geri 0 · tüketim 0
+✅ Y12-14 | başka gün / ürün / şube işareti etkilemez | ['bar_ac_eksik', 'bar_sayim_suphe']
+✅ Y18 | şüphe kartında REDDEDİLEN deneme görünür | verir — personele sor. · ⚠ REDDEDİLEN Ürün Aç: 17.12 14:00 · GÖKÇE · 12 adet · Gün kapandı
+✅ N1 | normal akış (3→13, kayıt yok) eskisiyle aynı: 12 / 10 / 2 | OK 12 · transfer 12 · sayım geri 10 · tüketim 2
+✅ N2 | beklenen_eksik göndermeyen eski istemci yine çalışır (geri uyum) | OK 12 · transfer 12 · sayım geri 10 · tüketim 2
+SONUÇ: HEPSİ GEÇTİ

@@ -4,7 +4,7 @@
 // Kullanımda / Bitti YOK (istisna 4). Taslak tablette (iş gününe bağlı). Sunucu: evvel_yeni_panel_api.urun_ac.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../utils/api';
-import { acilisAd, adetAyarla, AdetGirdi, AcilisDugmesi, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
+import { acilisAd, MAKS_ADET, adetAyarla, AdetGirdi, AcilisDugmesi, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
 
 
 export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir }) {
@@ -87,8 +87,9 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
     setOnay(1);
   };
   const { art: art0, degis: degis0 } = adetAyarla(setAdet);   // ortak adet kuralı (D6-R)
-  const art = (id, d) => { dokunuldu.current = true; art0(id, d); };
-  const degis = (id, v) => { dokunuldu.current = true; degis0(id, v); };
+  // Codex 3. tur P2-1: miktar değişince önceki "olağandışı — Evet, doğru" onayı GEÇERSİZ (değişen miktar yeniden sorulur)
+  const art = (id, d) => { dokunuldu.current = true; setEmin(false); art0(id, d); };
+  const degis = (id, v) => { dokunuldu.current = true; setEmin(false); degis0(id, v); };
   const temizle = () => {
     setAdet({}); setNot(''); setIstek(yeniIstek()); setMesaj('');
     taslakKaldir(anahtar);
@@ -220,7 +221,11 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
               // Codex 2. tur P2-1: "+1 koli" düğmesi ÜSTÜNE ekler (1 + 12 = 13) — yönlendirme yerine sayıyı doğrudan tam koliye ÇEVİREN düğme
               <div key={`k${id}`} style={{ color: C.sari, fontSize: 13, fontWeight: 700, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <span style={{ flex: 1 }}>⚠ {u.ad}: {n} TANE açılacak (1 {ad_} = {k}). {ad_} açtıysan sayıyı düzelt:</span>
-                <button type="button" className="sp-btn sp-orta" style={{ padding: '2px 10px', fontSize: 13 }} onClick={() => degis(id, tam)}>{tam / k} {ad_} = {tam} yap</button>
+                {/* Codex 3. tur P2-1: çevirince onay penceresi KAPANIR — «Onayla» yeniden basılınca olağandışı adet kontrolü güncel sayıyla çalışır.
+                    P3-1: üst sınırı (MAKS_ADET) aşacaksa düğme kapalı. */}
+                <button type="button" className="sp-btn sp-orta" style={{ padding: '2px 10px', fontSize: 13 }} disabled={tam > MAKS_ADET}
+                  title={tam > MAKS_ADET ? `En fazla ${MAKS_ADET} adet girilebilir` : undefined}
+                  onClick={() => { degis(id, tam); setOnay(0); setPin(''); }}>{tam / k} {ad_} = {tam} yap</button>
               </div>); })}
           {not.trim() && <div style={{ color: C.soluk }}>Not: {not.trim()}</div>}
           <KisiPin adaylar={adaylar} kisi={kisi} setKisi={setKisi} pin={pin} setPin={setPin} hata={hata} soru="Kim açıyor?"
