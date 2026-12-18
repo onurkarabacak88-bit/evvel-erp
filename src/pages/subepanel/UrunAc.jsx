@@ -28,6 +28,8 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
   const taslakYol = `/evvel-yeni/panel/${encodeURIComponent(subeId)}/taslak/urun_ac`;
   const sunucuHazir = useRef(false);
   const dokunuldu = useRef(false);   // adım 180 (Codex P2-2): kullanıcı seçime başladıysa geç gelen sunucu taslağı ÜZERİNE YAZMAZ
+  const sonDurum = useRef({ adet, not, istek });
+  sonDurum.current = { adet, not, istek };
   useEffect(() => {   // sahip: fonksiyon kaybı yok — eski panel taslağı sunucuda tutuyordu (başka PC / silinen tarayıcı)
     let canli = true;
     if (ilk && Object.keys(ilk.adet || {}).length) { sunucuHazir.current = true; return undefined; }
@@ -35,7 +37,15 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
       if (!canli) return;
       const v = r?.veri;
       if (v && Object.keys(v.adet || {}).length && !dokunuldu.current) { setAdet(v.adet); setNot(v.not || ''); if (v.istek) setIstek(v.istek); setMesaj('taslak'); }
-    }).catch(() => { /* taslak yok / internet yok — sessiz */ }).finally(() => { sunucuHazir.current = true; });
+    }).catch(() => { /* taslak yok / internet yok — sessiz */ }).finally(() => {
+      sunucuHazir.current = true;
+      // Codex 2. tur P3-3: yükleme sürerken seçim değiştiyse o değişiklik sunucuya hiç gitmemişti → şimdi yaz (boşsa sil)
+      if (canli && dokunuldu.current) {
+        const v = sonDurum.current;
+        (Object.values(v.adet).some((n) => n > 0) ? panelYaz(taslakYol, 'POST', { gun: d.gun, veri: v })
+          : panelYaz(`${taslakYol}?gun=${encodeURIComponent(d.gun)}`, 'DELETE')).catch(() => { /* sessiz */ });
+      }
+    });
     return () => { canli = false; };
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -206,9 +216,11 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
           </div>
           {/* adım 180 (Codex P2-1): koli içi bilinen üründe tam koli OLMAYAN adet — "koli açtım, 1 yazdım" karışması. Sayıya dokunulmaz, yalnız hatırlatma. */}
           {secili.filter(([id, n]) => { const u = urunMap[id]; const k = Number(u?.koli_ici || 0); return k > 1 && (u?.birim || 'adet') === 'adet' && n % k !== 0; })
-            .map(([id, n]) => { const u = urunMap[id]; return (
-              <div key={`k${id}`} style={{ color: C.sari, fontSize: 13, fontWeight: 700 }}>
-                ⚠ {u.ad}: {n} TANE açılacak (1 {acilisAd(u.koli_ici)} = {u.koli_ici}). {acilisAd(u.koli_ici)} açtıysan geri dönüp «+1 {acilisAd(u.koli_ici)}» düğmesine bas.
+            .map(([id, n]) => { const u = urunMap[id]; const k = Number(u.koli_ici); const tam = Math.ceil(n / k) * k; const ad_ = acilisAd(k); return (
+              // Codex 2. tur P2-1: "+1 koli" düğmesi ÜSTÜNE ekler (1 + 12 = 13) — yönlendirme yerine sayıyı doğrudan tam koliye ÇEVİREN düğme
+              <div key={`k${id}`} style={{ color: C.sari, fontSize: 13, fontWeight: 700, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ flex: 1 }}>⚠ {u.ad}: {n} TANE açılacak (1 {ad_} = {k}). {ad_} açtıysan sayıyı düzelt:</span>
+                <button type="button" className="sp-btn sp-orta" style={{ padding: '2px 10px', fontSize: 13 }} onClick={() => degis(id, tam)}>{tam / k} {ad_} = {tam} yap</button>
               </div>); })}
           {not.trim() && <div style={{ color: C.soluk }}>Not: {not.trim()}</div>}
           <KisiPin adaylar={adaylar} kisi={kisi} setKisi={setKisi} pin={pin} setPin={setPin} hata={hata} soru="Kim açıyor?"

@@ -211,6 +211,7 @@ _Y = [
     ("POST", "/panel/kapanis-duzelt", "isler.kasa.islem"),   # sahip 10 Kas: kapanış nakit / POS düzeltmesi (merkez)
     ("POST", "/panel/urun-sayim-istek", "depo.sayim.islem"), ("POST", "/panel/urun-sayim-iptal", "depo.sayim.islem"),   # adım 154
     ("GET", "/panel/urun-sayim-istekleri", "depo.nerede|depo.sayim"),
+    ("GET", "/panel/urun-ac-retleri", "depo.nerede|depo.sayim"),   # adım 180 (Codex 2. tur P1-1): reddedilen Ürün Aç — genel /panel/{x}'ten ÖNCE
     ("POST", "/panel/kapanis-uyari-gordum", "isler.kasa.islem"), ("POST", "/panel/not-gordum", "isler.notlar.islem"),
     ("*", "/panel/{x}", None), ("*", "/panel/{x}/{y}", None), ("*", "/panel/{x}/{y}/{z}", None), ("*", "/panel/{x}/{y}/{z}/{w}", None),
     # satış

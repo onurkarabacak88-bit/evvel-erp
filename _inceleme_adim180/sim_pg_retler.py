@@ -32,7 +32,15 @@ rows = [
 for r in rows:
     cur.execute("INSERT INTO ey_panel_deneme (id,sube_id,tur,is_gunu,istek_id,personel_id,govde,sonuc,sebep,zaman) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)",
                 (r[0], r[1], r[2], r[3], r[4], r[5], json.dumps(r[6] if isinstance(r[6], dict) else {"kalemler": r[6]}), r[7], r[8], r[9]))
-db = types.ModuleType("database"); db.db = None; db.savepoint = None; sys.modules["database"] = db
+import contextlib, re as _re
+@contextlib.contextmanager
+def _savepoint(cur, ad="sp"):   # database.savepoint ile AYNI davranış
+    ad = _re.sub(r"[^a-zA-Z0-9_]", "", ad)[:40] or "sp"; cur.execute(f"SAVEPOINT {ad}")
+    try: yield
+    except Exception:
+        cur.execute(f"ROLLBACK TO SAVEPOINT {ad}"); cur.execute(f"RELEASE SAVEPOINT {ad}"); raise
+    else: cur.execute(f"RELEASE SAVEPOINT {ad}")
+db = types.ModuleType("database"); db.db = None; db.savepoint = _savepoint; sys.modules["database"] = db
 ts = types.ModuleType("tr_saat"); ts.bugun_tr = lambda: date(2026, 12, 18); sys.modules["tr_saat"] = ts
 tn = types.ModuleType("evvel_yeni_tanim_api"); tn.secim_listeleri = lambda c: {"personel": [{"id": "ibo", "ad": "İBRAHİM GÖKKAYA"}, {"id": "gokce", "ad": "GÖKÇE DEĞİRMENCİ"}]}
 sys.modules["evvel_yeni_tanim_api"] = tn
@@ -43,6 +51,9 @@ try:
     sp.loader.exec_module(P)
 except Exception as e:
     print("modül yüklenemedi:", e); raise
+cur.execute("DROP TABLE IF EXISTS ey_personel"); cur.execute("CREATE TABLE ey_personel (id TEXT PRIMARY KEY, ad TEXT NOT NULL)")
+cur.execute("INSERT INTO ey_personel VALUES ('ibo','İBRAHİM GÖKKAYA'), ('gokce','GÖKÇE DEĞİRMENCİ')")
+conn.autocommit = False   # gerçek uçta olduğu gibi işlem içinde
 r = P.urun_ac_retleri(cur, date(2026, 12, 4), date(2026, 12, 18))
 for k, v in sorted(r.items()):
     for d in v: print(f"  {k[0]} · {k[1]} · {k[2]} → {d}")

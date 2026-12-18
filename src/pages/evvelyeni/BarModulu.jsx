@@ -52,7 +52,7 @@ export default function BarModulu() {
         k.gun_ici_ac || '', k.kapanis ?? 'sayılmadı',
         // adım 180: eksi net sabah sayımının düşüklüğüyle açıklanıyorsa 'ürün aç eksik' değil 'sabah sayımı eksik' (sunucu sayim_suphe)
         k.net_eksilme == null ? '—' : k.net_eksilme < 0 ? (k.ac_eksik
-          ? { t: `${fmt(k.net_eksilme)} · ${k.acilis_bilgi ? 'kabul başka güne girilmiş?' : 'ürün aç eksik?'}`, renk: R.kirmizi, kalin: true }
+          ? { t: `${fmt(k.net_eksilme)} · ${k.acilis_bilgi ? 'kabul başka güne girilmiş?' : k.sayim_suphe ? `${k.sayim_suphe} sabah sayımı? + ${k.ac_eksik} ürün aç eksik?` : 'ürün aç eksik?'}`, renk: R.kirmizi, kalin: true }
           : { t: `${fmt(k.net_eksilme)} · sabah sayımı eksik?`, renk: R.amber, kalin: true }) : fmt(k.net_eksilme)]),
     },
   });

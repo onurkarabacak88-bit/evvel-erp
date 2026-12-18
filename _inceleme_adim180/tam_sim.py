@@ -24,7 +24,7 @@ SONUC = []
 def A(no, ad, kod, gun, kurulum, beklenen):
     sifirla(); kurulum()
     e, _ = gun_calis(ESKI, gun, kod); y, gg = gun_calis(YENI, gun, kod)
-    f = lambda k: (f"🚩 ürün aç eksik {k['ac_eksik']}" if k["ac_eksik"] else ("⚠ sabah sayımı? " + str(k.get('sayim_suphe')) if k.get("sayim_suphe") else "✓ temiz"))
+    f = lambda k: ("— hesaplanamaz" if k["net_eksilme"] is None else f"🚩 ürün aç eksik {k['ac_eksik']}" if k["ac_eksik"] else ("⚠ sabah sayımı? " + str(k.get('sayim_suphe')) if k.get("sayim_suphe") else "✓ temiz"))
     sayi = f"dünK {y['dun_kapanis']} · gece {y['gece_ac']} · sabah {y['acilis']} · gün içi {y['gun_ici_ac']} · akşam {y['kapanis']} · net {y['net_eksilme']} · devir {y['devir_fark']}"
     dogru = beklenen(y)
     SONUC.append(("A", no, ad, sayi, f(e), f(y) + (f" · devir {y['devir_fark']:+d} görünür" if y['devir_fark'] else ""), "✅" if dogru else "❌"))
@@ -67,7 +67,7 @@ def ozet_yap(mod):
         return mod._bar_yeni(None, [{"id": "sube-zafer", "ad": "ZAFER"}], g0, g0 - timedelta(days=1), son)
     return bar_ozet
 YENI.bar_ozet = ozet_yap(YENI); ESKI.bar_ozet = ozet_yap(ESKI)
-def B(no, ad, kurulum, bugun=date(2026, 12, 18)):
+def B(no, ad, kurulum, bekle, bugun=date(2026, 12, 18)):
     sifirla(); RET.clear(); kurulum()
     le = ESKI.ac_eksik_listesi(None, bugun=bugun); ly = YENI.ac_eksik_listesi(None, bugun=bugun)
     fe = "; ".join(f"{x['urun']} {x['gun'][5:]} eksik {x['eksik']} → öneri {x['oneri']} (gider {x['satilan']})" for x in le) or "liste boş"
@@ -75,15 +75,18 @@ def B(no, ad, kurulum, bugun=date(2026, 12, 18)):
     soru = " | ".join(YENI._ae_etki(x) for x in ly)
     isler = YENI._ac_eksik_isleri(None, None)
     sor_var = all(e.get("sor") for i in isler for e in i["eylemler"])
-    SONUC.append(("B", no, ad, "", fe, fy + (f" · SORU: {soru}" if soru else "") + ("" if sor_var else " · ❗düş sorusu YOK"), "✅" if sor_var else "❌"))
+    # Codex 2. tur: ✅ yalnız soru varlığına değil DEĞERLERE de bakar — bekle = [(eksik, öneri, gider, kayıtlı, ret sayısı)]
+    gercek = [(x["eksik"], x["oneri"], x["satilan"], x["kayitli"], len(x["retler"])) for x in ly]
+    dogru = sor_var and gercek == bekle
+    SONUC.append(("B", no, ad, f"beklenen {bekle} · gerçek {gercek}", fe, fy + (f" · SORU: {soru}" if soru else "") + ("" if sor_var else " · ❗düş sorusu YOK"), "✅" if dogru else "❌"))
 kur7 = lambda: (S("kapanis","2026-12-15","23:40",{LAK:2},"x"), S("acilis","2026-12-16","09:00",{LAK:2},"x"), urun_ac("2026-12-16","10:00",{LAK:12}), S("kapanis","2026-12-16","23:40",{LAK:15},"x"), S("acilis","2026-12-17","09:00",{LAK:15},"x"), S("kapanis","2026-12-17","23:40",{LAK:15},"x"))
 kur2 = lambda: (S("kapanis","2026-12-15","23:43",{LAK:3},"x"), S("acilis","2026-12-16","08:57",{LAK:3},"x"), S("kapanis","2026-12-16","23:49",{LAK:13},"x"), S("acilis","2026-12-17","09:00",{LAK:13},"x"), S("kapanis","2026-12-17","23:40",{LAK:13},"x"))
 kur6 = lambda: (S("kapanis","2026-12-16","23:49",{SU:26},"x"), S("acilis","2026-12-17","09:07",{SU:14},"x"), S("kapanis","2026-12-17","23:50",{SU:17},"x"))
-B(1, "Canlı laktozsuz 16.12 (kayıt yok)", kur2)
-B(2, "Aynı + REDDEDİLEN deneme (gün değişti)", lambda: (kur2(), RET.__setitem__(("sube-zafer","2026-12-16",LAK), [{"saat":"16.12 14:05","personel":"İBRAHİM GÖKKAYA","adet":12,"sebep":"gün değişti — tablette 2026-12-15 günü girilmişti"}])))
-B(3, "Kayıt doğru, akşam 1 fazla (koli kuralı korunur, bilgi notu)", kur7)
-B(4, "Canlı su 17.12 (sabah koli sayılmadı)", kur6)
-B(5, "Bardak 8oz: 13 fazla, kayıt yok (fişek 50)", lambda: (S("kapanis","2026-12-16","23:49",{B8:30},"x"), S("acilis","2026-12-17","09:07",{B8:30},"x"), S("kapanis","2026-12-17","23:50",{B8:43},"x")))
+B(1, "Canlı laktozsuz 16.12 (kayıt yok)", kur2, [(10, 12, 2, 0, 0)])
+B(2, "Aynı + REDDEDİLEN deneme (gün değişti)", lambda: (kur2(), RET.__setitem__(("sube-zafer","2026-12-16",LAK), [{"saat":"16.12 14:05","personel":"İBRAHİM GÖKKAYA","adet":12,"sebep":"gün değişti — tablette 2026-12-15 günü girilmişti"}])), [(10, 12, 2, 0, 1)])
+B(3, "Kayıt doğru, akşam 1 fazla (koli kuralı korunur, bilgi notu)", kur7, [(1, 12, 11, 12, 0)])
+B(4, "Canlı su 17.12 (sabah koli sayılmadı)", kur6, [])
+B(5, "Bardak 8oz: 13 fazla, kayıt yok (fişek 50)", lambda: (S("kapanis","2026-12-16","23:49",{B8:30},"x"), S("acilis","2026-12-17","09:07",{B8:30},"x"), S("kapanis","2026-12-17","23:50",{B8:43},"x")), [(13, 50, 37, 0, 0)])
 
 # ---------- D) AY TARAMASI ----------
 for bg in (date(2026,12,10), date(2026,12,18), date(2027,1,5), date(2026,3,1)):

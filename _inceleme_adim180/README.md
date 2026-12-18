@@ -13,3 +13,10 @@ PANEL=eski python3 _inceleme_adim180/senaryo_urunac2.py ; python3 _inceleme_adim
 python3 -I _inceleme_adim180/sim_pg_retler.py
 ```
 Bu klasör `main`'e gitmez.
+
+## 2. tur (Codex 2. tur bulguları)
+```bash
+python3 _inceleme_adim180/tur2_sim.py      # X1 (gece kayıp + doğrulanmış düşüm), X7, X8, X14b/c, P2-4 karma metin, P1-1 yetki
+python3 -I _inceleme_adim180/tur2_pg.py    # X18–X27 + savepoint (personel tablosu yokken işlem zehirlenmez) — gerçek PostgreSQL
+node _inceleme_adim180/tur2_js.mjs         # X28: koli düğmesi GERÇEK adetAyarla ile (npm ci gerekir)
+```

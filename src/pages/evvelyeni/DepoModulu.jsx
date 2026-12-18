@@ -266,7 +266,7 @@ function AcEksikListesi({ onToast, onDegisti }) {
       {l.map((x) => (
         <div key={`${x.sube_id}${x.gun}${x.urun_id}`} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${R.cizgi}`, paddingTop: 6, fontSize: 13 }}>
           <span style={{ flex: 1, minWidth: 240 }}><b>{x.sube} · {x.urun} · {tKisa(x.gun)}</b>
-            <span style={{ color: R.not }}> — sabah {x.acilis} + açılan {x.acilan} → akşam {x.kapanis}: {x.eksik} fazla · {x.koli_ici > 1 ? `${x.oneri / x.koli_ici} ${x.birim_adi} (${x.oneri} adet), ${x.satilan} satılmış` : `${x.oneri} adet`}</span>
+            <span style={{ color: R.not }}> — sabah {x.acilis} + açılan {x.acilan} → akşam {x.kapanis}: {x.sayim_suphe ? `${x.ham_fark} fazla (${x.sayim_suphe}'i sabah sayımıyla açıklanıyor, dün akşam ${x.dun_kapanis}) → kalan ${x.eksik}` : `${x.eksik} fazla`} · {x.koli_ici > 1 ? `${x.oneri / x.koli_ici} ${x.birim_adi} (${x.oneri} adet), ${x.satilan} satılmış` : `${x.oneri} adet`}</span>
             {/* adım 180: personel "girdim" diyorsa cevap — sistemin REDDETTİĞİ Ürün Aç denemeleri (saat · kim · sebep) */}
             {(x.retler || []).map((r, i) => <div key={i} style={{ color: R.kirmizi, fontSize: 12, fontWeight: 700 }}>⚠ Reddedilen Ürün Aç: {r.saat} · {r.personel} · {r.adet ?? '?'} adet · {r.sebep}</div>)}</span>
           {yapabilir('depo.sayim.islem') && <>
@@ -284,7 +284,11 @@ function AcEksikListesi({ onToast, onDegisti }) {
 // vardı ama merkezde yalnız kapanış retleri görünüyordu. Uyarı satırı düşülüp kapansa da kanıt burada kalır. Salt okur.
 function UrunAcRetleri() {
   const [l, setL] = useState(null);
-  useEffect(() => { api('/evvel-yeni/panel/urun-ac-retleri?gun=14').then((r) => setL(r.satirlar || [])).catch(() => setL([])); }, []);
+  const [hata, setHata] = useState('');   // Codex 2. tur P2-5: "okunamadı" ile "ret yok" aynı görünmesin
+  const yukle = useCallback(() => { setHata(''); api('/evvel-yeni/panel/urun-ac-retleri?gun=14').then((r) => setL(r.satirlar || [])).catch((e) => { setL(null); setHata(e?.message || 'okunamadı'); }); }, []);
+  useEffect(() => { yukle(); }, [yukle]);
+  if (hata) return (<div style={{ ...kart, padding: 10, fontSize: 12.5, color: R.amber, display: 'flex', gap: 8, alignItems: 'center' }}>
+    ⚠ Reddedilen Ürün Aç denemeleri okunamadı ({hata}) — "ret yok" anlamına gelmez. <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>);
   if (!l || !l.length) return null;
   return (
     <div style={{ ...kart, padding: 12, display: 'grid', gap: 4 }}>

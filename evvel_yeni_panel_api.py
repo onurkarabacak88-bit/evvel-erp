@@ -2916,35 +2916,63 @@ def kapanis_duzelt(body: KapanisDuzeltBody, x_evvel_oturum: Optional[str] = Head
 def urun_ac_retleri(cur, bas: date, son: date) -> dict:
     """PUBLIC (adım 180 · sahip 18 Ara Zafer "biz girdik diyor" · Codex 5. bölüm): REDDEDİLEN / hata veren Ürün Aç denemeleri
     {(şube, iş günü, ürün): [{saat, sebep, adet, personel}]}. Ret izi ey_panel_deneme'de duruyordu ama merkezde yalnız kapanış
-    retleri görünüyordu — "personel girdi, sistem almadı" sorusu cevapsız kalıyordu. İş günü = denemenin GERÇEK zamanının iş günü
-    (02:00 kuralı) — 'gün değişti' retinde kayıt tabletin ESKİ gününe yazılır ama koli o an (yeni günde) açılmıştır; bar uyarısı da
-    o günün satırında çıkar. Salt okur; tablo yoksa boş."""
+    retleri görünüyordu — "personel girdi, sistem almadı" sorusu cevapsız kalıyordu.
+    · İş günü = denemenin GERÇEK zamanının iş günü (02:00 kuralı); süzgeç de GERÇEK ZAMANLA (Codex 2. tur P2-3: 'gün değişti'
+      retinde is_gunu tabletin eski günüdür — iki gün açık kalan tablet süzgeçten kaçıyordu). (tur, sonuc, zaman) indeksi kullanılır.
+    · Ret ÇÖZÜLDÜ sayılır YALNIZ: aynı şube + aynı istek, retten SONRA başarılı ve O ÜRÜN en az o adetle kaydedilmiş
+      (Codex 2. tur P1-2: su reddi → aynı istekle süt başarısı su reddini gizliyordu; 12 ret → 1 başarı izi siliyordu).
+    Salt okur; tablo yoksa boş."""
     out: dict = {}
     if not __import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_panel_deneme"):
         return out
-    from evvel_yeni_cekirdek import json_ac, tr_duvar, tr_tarih_saat
-    from evvel_yeni_tanim_api import secim_listeleri
-    # aynı istek sonra BAŞARIYLA geçtiyse (PIN yanlış → düzeltildi) ret gösterilmez — personel girdi, kayıt var (gürültü olmasın)
-    cur.execute("""SELECT d.sube_id, d.is_gunu, d.sonuc, d.sebep, d.zaman, d.personel_id, d.govde FROM ey_panel_deneme d
-                    WHERE d.tur='urun_ac' AND d.sonuc IN ('ret','hata') AND d.is_gunu BETWEEN %s AND %s
-                      AND NOT (d.istek_id IS NOT NULL AND EXISTS (SELECT 1 FROM ey_panel_deneme o WHERE o.tur='urun_ac'
-                               AND o.istek_id = d.istek_id AND o.sube_id = d.sube_id AND o.sonuc IN ('ok','ok_uyarili')))
-                    ORDER BY d.zaman""", (bas - timedelta(days=1), son))
-    satirlar = [dict(x) for x in cur.fetchall() or []]   # secim_listeleri imleci tüketmeden ÖNCE
-    if not satirlar:
+    from evvel_yeni_cekirdek import is_gunu_zamani, json_ac, tr_duvar, tr_tarih_saat
+    z0, z1 = is_gunu_zamani(bas, 2, 0), is_gunu_zamani(son + timedelta(days=1), 2, 0)   # [bas 02:00, son+1 02:00) TR
+    cur.execute("""SELECT sube_id, sonuc, sebep, zaman, personel_id, istek_id, govde FROM ey_panel_deneme
+                    WHERE tur='urun_ac' AND sonuc IN ('ret','hata') AND zaman >= %s AND zaman < %s ORDER BY zaman""", (z0, z1))
+    retler = [dict(x) for x in cur.fetchall() or []]
+    if not retler:
         return out
-    adlar = {str(p["id"]): p["ad"] for p in (secim_listeleri(cur).get("personel") or [])}
-    for r in satirlar:
-        g = json_ac(r.get("govde"), {})
-        for k in g.get("kalemler") or []:
+    istekler = sorted({str(r["istek_id"]) for r in retler if r.get("istek_id")})
+    basari: dict = {}   # (şube, istek) → [(zaman, {ürün: adet})]
+    if istekler:
+        cur.execute("""SELECT sube_id, istek_id, zaman, govde FROM ey_panel_deneme
+                        WHERE tur='urun_ac' AND sonuc IN ('ok','ok_uyarili') AND istek_id = ANY(%s) AND zaman >= %s""", (istekler, z0))
+        for b in [dict(x) for x in cur.fetchall() or []]:
+            kal = {}
+            for k in json_ac(b.get("govde"), {}).get("kalemler") or []:
+                if isinstance(k, dict) and k.get("urun_id"):
+                    try:
+                        kal[str(k["urun_id"])] = kal.get(str(k["urun_id"]), 0) + int(k.get("adet") or 0)
+                    except (TypeError, ValueError):
+                        pass
+            basari.setdefault((str(b["sube_id"]), str(b["istek_id"])), []).append((b["zaman"], kal))
+    pids = sorted({str(r["personel_id"]) for r in retler if r.get("personel_id")})
+    adlar = {}
+    if pids:   # Codex 2. tur P3-1: yalnız ilgili personel adları (secim_listeleri tedarikçi / kart da okuyordu)
+        try:
+            with savepoint(cur, "sp_urun_ac_ret_ad"):   # yutulan SQL hatası çağıranın işlemini zehirlemesin (database.savepoint)
+                cur.execute("SELECT id, ad FROM ey_personel WHERE id = ANY(%s)", (pids,))
+                adlar = {str(x["id"]): x["ad"] for x in (dict(y) for y in cur.fetchall() or [])}
+        except Exception:  # noqa: BLE001 — ad okunamazsa '?' (ret listesi yine çıkar)
+            log.warning("ürün aç retleri: personel adları okunamadı", exc_info=True)
+    for r in retler:
+        z = tr_duvar(r["zaman"])   # TR duvar saati; 02:00'den önce = önceki iş günü (çekirdek iş günü kuralı)
+        ig = (z.date() - timedelta(days=1)) if z.hour < 2 else z.date()
+        sonra = [kal for (bz, kal) in basari.get((str(r["sube_id"]), str(r.get("istek_id"))), []) if bz > r["zaman"]] if r.get("istek_id") else []
+        for k in json_ac(r.get("govde"), {}).get("kalemler") or []:
             if not isinstance(k, dict) or not k.get("urun_id"):
                 continue
-            z = tr_duvar(r["zaman"])   # TR duvar saati; 02:00'den önce = önceki iş günü (çekirdek iş günü kuralı)
-            ig = (z.date() - timedelta(days=1)) if z.hour < 2 else z.date()
-            if not (bas <= ig <= son):
-                continue
-            an = (str(r["sube_id"]), ig.isoformat(), str(k["urun_id"]))
-            out.setdefault(an, []).append({"saat": tr_tarih_saat(r["zaman"]), "sebep": r.get("sebep") or r["sonuc"],
+            uid = str(k["urun_id"])
+            try:
+                istenen = int(k.get("adet") or 0)
+            except (TypeError, ValueError):
+                istenen = 0
+            kayitli = max((kal.get(uid, 0) for kal in sonra), default=0)
+            if sonra and kayitli >= istenen > 0:
+                continue   # aynı istek, sonra bu ürün en az bu adetle kaydedildi → çözüldü
+            an = (str(r["sube_id"]), ig.isoformat(), uid)
+            out.setdefault(an, []).append({"saat": tr_tarih_saat(r["zaman"]),
+                                           "sebep": (r.get("sebep") or r["sonuc"]) + (f" · sonra yalnız {kayitli} adet kaydedildi" if kayitli else ""),
                                            "adet": k.get("adet"), "personel": adlar.get(str(r.get("personel_id")), "?")})
     return out
 
@@ -2956,7 +2984,7 @@ def urun_ac_retleri_uc(gun: int = 14, x_evvel_oturum: Optional[str] = Header(def
     with db() as (_c, cur):
         __import__("evvel_yeni_cekirdek").merkez_aktor(cur, x_evvel_oturum)
         son = _bugun()
-        r = urun_ac_retleri(cur, son - timedelta(days=gun), son)
+        r = urun_ac_retleri(cur, son - timedelta(days=gun - 1), son)   # Codex 2. tur P3-2: bugün dahil N iş günü
         bil = __import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({u for _s, _g, u in r})) if r else {}
     return {"satirlar": [{"sube_id": s, "gun": g, "urun_id": u, "urun": (bil.get(u) or {}).get("ad") or u, "denemeler": d}
                          for (s, g, u), d in sorted(r.items(), key=lambda x: (x[0][1], x[0][0]), reverse=True)]}
