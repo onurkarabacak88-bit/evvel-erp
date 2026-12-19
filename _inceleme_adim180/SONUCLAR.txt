@@ -159,3 +159,8 @@ SONUÇ: HEPSİ GEÇTİ
 ✅ G2 | iptal edilenler defter okumasında yok (bar hesabı / gider görmez) | 
 ✅ G3 | ikinci geri alma 409 | 409
 GERİ AL SONUÇ: HEPSİ GEÇTİ
+
+== 6. TUR (19 Ara) — Tema düzeltmeleri ==
++ Tutar eşiği: tek Ürün Aç / Fire kalemi ≥ 3.000 ₺ ise "emin misin?" (Eldiven 100 kutu = 15.797 ₺ artık sorulur; fiyat yoksa eski eşikler aynen).
++ Tema 13.12 Eldiven: Ürün Aç 100 → 1 ve 14.12 sayım farkı +99 → 0 (defter 10 değişmez; gider 15.797 → 157,97 ₺). Gider › urun-ac-duzelt ile (önce kuru koşu).
+tur6_pg (gerçek PG): ✅ 8 · ❌ 0  |  tüm takım tekrar: tam_sim 27 · tur2_sim 6 · tur5_sim 11 · tur5_pg 7 · tur2_pg 13 · retler ✅ · tur2_js 4 — ❌ 0

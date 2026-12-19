@@ -406,6 +406,7 @@ def panel_durum(sube_id: str):
                 olagan = ac_olagan(cur, str(sube_id), gun)
         except Exception:  # noqa: BLE001 — okunamazsa yalnız paket / birim eşiği kalır
             log.warning("panel durum: olağan açış okunamadı", exc_info=True)
+        fiyatlar = _fiyatlar_guvenli(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]])   # adım 180: tutar eşiği
         toptancilar = [{"id": str(t["id"]), "ad": t["ad"], "kategori": t.get("kategori")} for t in sl.get("toptancilar") or []]
         kat = [{**k, "urunler": [x for x in k["urunler"] if x.get("aktif", True)]} for k in kat_hepsi if k.get("aktif", True)]
         bugunku = [{"id": o["id"], "tur": o["tur"], "zaman": str(o.get("islem_zamani") or o["olay_zamani"])[11:16], "kim": o.get("personel_ad"),
@@ -512,7 +513,7 @@ def panel_durum(sube_id: str):
                             "urunler": [{**_u(x), "takip": x.get("takip") or "sayim", "aktif": bool(x.get("aktif", True)),
                                          "olagan": olagan.get(str(x["id"])),   # ekrandaki "genelde N açılıyor" (Fable L6)
                                          "paket_esik": paket_tane_esik(x["birim"], x.get("sayim_ici")),   # Sipariş / Depodan Gelen (adım 149)
-                                         "supheli_esik": supheli_esik(x["birim"], x.get("sayim_ici"), olagan.get(str(x["id"])))}
+                                         "supheli_esik": supheli_esik(x["birim"], x.get("sayim_ici"), olagan.get(str(x["id"])), fiyatlar.get(str(x["id"])))}
                                         for x in k["urunler"]]}
                            for k in kat_hepsi if k.get("aktif", True)],
             "bugun": bugunku, "yoklama": yok,
@@ -1095,9 +1096,17 @@ def konum_paket_esik(cur, konum: str, birim: Optional[str], sayim_ici) -> Option
     return e
 
 
-def supheli_esik(birim: Optional[str], sayim_ici, olagan) -> Optional[int]:
-    """Bu adet ve üstü 'emin misin?' ister (Ürün Aç / Fire). Eşikler: paket içi tane (≥10) · ortancanın 10 katı (≥10) · birimi adet olmayanda 20."""
+# 💰 adım 180 (sahip 18 Ara Tema: "100 tane" Eldiven → sistem 100 KUTU = 15.797 ₺ gider yazdı; ürün nadir açıldığı için ortanca eşiği
+# yoktu, paket içi tanımsızdı): tek Ürün Aç / Fire kalemi bu tutarı geçerse "emin misin?" — birim karışmasının parasal sigortası.
+SUPHELI_TUTAR_KURUS = 300_000   # 3.000 ₺
+
+
+def supheli_esik(birim: Optional[str], sayim_ici, olagan, kurus: Optional[int] = None) -> Optional[int]:
+    """Bu adet ve üstü 'emin misin?' ister (Ürün Aç / Fire). Eşikler: paket içi tane (≥10) · ortancanın 10 katı (≥10) · birimi adet olmayanda 20 ·
+    adım 180: birim fiyatı biliniyorsa tutarı SUPHELI_TUTAR_KURUS'u geçen adet (en az 2)."""
     adaylar = []
+    if kurus and int(kurus) > 0:
+        adaylar.append(max(2, -(-SUPHELI_TUTAR_KURUS // int(kurus))))
     pe = paket_tane_esik(birim, sayim_ici)
     if pe:
         adaylar.append(pe)
@@ -1106,6 +1115,16 @@ def supheli_esik(birim: Optional[str], sayim_ici, olagan) -> Optional[int]:
     if (birim or "adet") != "adet":
         adaylar.append(20)
     return min(adaylar) if adaylar else None
+
+
+def _fiyatlar_guvenli(cur, idler) -> dict:
+    """adım 180: tutar eşiği için toplu fiyat — savepoint içinde; okunamazsa {} (yalnız bu ek eşik düşer, öteki eşikler aynen)."""
+    try:
+        with savepoint(cur, "sp_panel_supheli_fiyat"):
+            return __import__("evvel_yeni_toptanci_api").guncel_fiyatlar(cur, [str(i) for i in idler])
+    except Exception:  # noqa: BLE001
+        log.warning("panel: fiyatlar okunamadı (tutar eşiği)", exc_info=True)
+        return {}
 
 
 def supheli_kalemler(cur, sube_id: str, gun: date, k: list, yalniz_paket: bool = False) -> list:
@@ -1122,13 +1141,14 @@ def supheli_kalemler(cur, sube_id: str, gun: date, k: list, yalniz_paket: bool =
                 olg = ac_olagan(ocur, sube_id, gun)
         except Exception:  # noqa: BLE001
             log.warning("panel: olağan açış okunamadı", exc_info=True)
+    fiy = {} if yalniz_paket else _fiyatlar_guvenli(cur, idler)   # adım 180: tutar eşiği (sipariş hariç)
     out = []
     for x in k:
         u = bil.get(x.get("urun_id")) or {}
         if not x.get("ad"):
             x["ad"] = u.get("ad")   # Fable L6 149: sipariş kaleminde ad yok — hata metni ürünü söylesin
         e = (paket_tane_esik(u.get("birim"), u.get("sayim_ici")) if yalniz_paket
-             else supheli_esik(u.get("birim"), u.get("sayim_ici"), olg.get(str(x.get("urun_id")))))
+             else supheli_esik(u.get("birim"), u.get("sayim_ici"), olg.get(str(x.get("urun_id"))), fiy.get(str(x.get("urun_id")))))
         if e and int(x["adet"]) >= e:
             out.append(x)
     return out

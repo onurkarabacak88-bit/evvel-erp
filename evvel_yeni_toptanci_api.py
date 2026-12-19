@@ -405,6 +405,26 @@ def urun_fiyat_gecmisi(urun_id: str, x_evvel_oturum: Optional[str] = Header(defa
         return fiyat_izi(cur, urun_id)
 
 
+def guncel_fiyatlar(cur, idler: List[str]) -> dict:
+    """PUBLIC (adım 180 · sahip 18 Ara Tema Eldiven "100 tane" → 100 kutu = 15.797 ₺): {urun_id: kuruş} — bugün geçerli fiyatın TOPLU
+    yaklaşığı (tek sorgu; tarihli geçmişte en yeni dolu satır → yoksa ey_urun_fiyat). Yalnız UYARI EŞİĞİ içindir — gider hesabı
+    fiyat_bilgi'yi (TEK FİYAT KURALI) kullanmaya devam eder."""
+    toptanci_hazirla(cur)
+    ids = [str(i) for i in idler if i]
+    if not ids:
+        return {}
+    cur.execute(f"""SELECT DISTINCT ON (urun_id) urun_id, birim FROM ey_urun_fiyat_gecmis g
+                     WHERE urun_id = ANY(%s) AND tarih <= CURRENT_DATE{_IPTAL_DEGIL}
+                     ORDER BY urun_id, tarih DESC, zaman DESC""", (ids,))
+    out = {str(dict(r)["urun_id"]): dict(r)["birim"] for r in cur.fetchall() or []}
+    eksik = [i for i in ids if i not in out]
+    if eksik:
+        cur.execute("SELECT urun_id, birim FROM ey_urun_fiyat WHERE urun_id = ANY(%s)", (eksik,))
+        for r in cur.fetchall() or []:
+            out[str(dict(r)["urun_id"])] = dict(r)["birim"]
+    return {k: int(v) for k, v in out.items() if v}
+
+
 def guncel_fiyat(cur, urun_id: str, gun: Optional[date] = None) -> Optional[int]:
     """PUBLIC — TEK FİYAT KURALI (kuruş, KDV dahil): o güne kadar öğrenilen en yeni toptancı fiyatı (kesin tutardan)
     → elle girilen ürün fiyatı → yok (None: okuyan modül 'fiyatı eksik' der, uydurmaz).

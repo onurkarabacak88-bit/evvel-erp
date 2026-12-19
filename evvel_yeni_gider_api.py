@@ -591,10 +591,13 @@ URUN_AC_DUZELTME_YENI = (   # (şube, gün, ürün adı, bugünkü YANLIŞ adet,
     ("sube-tema", "2026-10-31", "Plastik Kapak", 100, 1, "DUZELTME 31.10 sahip onayı"),
     ("sube-zafer", "2026-10-31", "14oz Kapak", 100, 2, "DUZELTME 03.11 sahip onayı"),        # sahip 3 Kas "düzelt" (5.700 → 114 ₺)
     ("sube-koycegiz", "2026-11-02", "Plastik Kapak", 100, 1, "DUZELTME 03.11 sahip onayı"),  # sahip 3 Kas "düzelt" (7.560 → 75,6 ₺)
+    # sahip 19 Ara "gerekli bütün düzenlemeleri yap" — Tema 13.12 "100 tane" Eldiven = 1 KUTU (defter 11 → ertesi gün sayım 10; 15.797 → 157,97 ₺)
+    ("sube-tema", "2026-12-13", "Eldiven", 100, 1, "DUZELTME 19.12 sahip onayı"),
 )
 # Yanlış Ürün Aç eksiye düşürdükten SONRA yapılan sayım farkı (Fable L6 adım 148): düzeltilmezse bakiye çift şişer — canlı izle doğrulandı
 URUN_AC_SAYIM_DUZELTME = (   # (konum, gün, ürün adı, bugünkü YANLIŞ fark, doğru fark, iz)
     ("depo:sube-zafer", "2026-11-01", "14oz Kapak", 100, 2, "DUZELTME 03.11 sahip onayı"),   # "defter −100, sayılan 0" → defter −2
+    ("depo:sube-tema", "2026-12-14", "Eldiven", 99, 0, "DUZELTME 19.12 sahip onayı"),   # "defter −89, sayılan 10" (+99) → defter 10, sayılan 10 (fark 0)
 )
 
 
