@@ -8,7 +8,7 @@ import { cihazBagla, cihazId, imzaliJson, yeniIstekId } from '../../utils/cihazI
 import { paraGecerli, sayiTR, tlYaz } from '../../utils/trSayi';
 import { kalemYazi } from '../../utils/devirOzet';
 import MiktarGir from '../../components/MiktarGir';
-import { parcalar as miktarParca } from '../../utils/miktar';
+import { parcalar as miktarParca, gecersizMi as miktarBozuk } from '../../utils/miktar';
 // adım 181: kutu değeri {birim_kodu: '3'} — sunucudaki birimli giriş (giris) varsa o, yoksa sayım birimindeki sayı
 const kutuDegeri = (x, urunler) => Object.fromEntries((urunler || []).filter((u) => x.giris?.[u.id] || x.sayilan?.[u.id] != null).map((u) => [u.id,
   Array.isArray(x.giris?.[u.id]) ? Object.fromEntries(x.giris[u.id].map((p) => [p.birim, String(p.adet)])) : { [u.birim || 'adet']: String(x.sayilan[u.id]) }]));
@@ -548,6 +548,7 @@ function UrunSayimIslem({ oid }) {
   const gonderSatir = async (uid, v) => {
     try {
       const u = (b?.urunler || []).find((z) => z.id === uid);
+      if (miktarBozuk(u, v)) { setKayit((o) => ({ ...o, [uid]: 'hata' })); setIsHata(`${u?.ad}: yalnız tam sayı yaz`); return false; }
       const p = miktarParca(u, v);   // adım 181: birimli; sunucu çevirir (tam değilse burada hata döner)
       const x = await imzaliJson('telefon', 'POST', `${yol}/satir`, p ? { urun_id: uid, miktar: p } : { urun_id: uid, sayilan: null });
       setB((o) => (o ? { ...o, dolu: x.dolu } : o));
@@ -565,7 +566,7 @@ function UrunSayimIslem({ oid }) {
     return zincir.current[uid];
   };
   const yaz = (uid, d) => {
-    const t = Object.fromEntries(Object.entries(d || {}).map(([k, x]) => [k, String(x).replace(/\D/g, '').slice(0, 5)]));
+    const t = d || {};   // Codex P2-3: ham yazım (kesme / ayıklama yok) — geçersizse sunucuya gönderilmez, kutu kırmızı
     setSay((o) => ({ ...o, [uid]: t }));
     sonDeger.current[uid] = t;
     setKayit((o) => ({ ...o, [uid]: 'bekliyor' }));   // Codex L6: yazar yazmaz "kaydedilmedi" sayılır — Bitir eski değerle gitmesin

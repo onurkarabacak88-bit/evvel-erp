@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
-import { BirimCipi, BirimSecici, sayimKarsiligi, secilenBirim, miktarYazi, olagandisiSor, adetAyarla, AdetGirdi, C, Hero, kalemGovde, KategoriKartlari, KisiPin, Modal, panelHata, taslakKaldir, taslakOku, taslakYaz, TONLAR, urunHaritasi, yeniIstek } from './ortak';
+import { BirimCipi, BirimSecici, birimKayip, sayimKarsiligi, secilenBirim, miktarYazi, olagandisiSor, adetAyarla, AdetGirdi, C, Hero, kalemGovde, KategoriKartlari, KisiPin, Modal, panelHata, taslakKaldir, taslakOku, taslakYaz, TONLAR, urunHaritasi, yeniIstek } from './ortak';
 
 const BARDAK = '__bardak__';   // sunucu oneri anahtarı: bardak işaretli ürünler
 const aktifSay = (k) => `${k.urunler.filter((u) => u.aktif).length} ürün`;   // pencere / arama pasifi gizler → sayı da aktif (D6-R)
@@ -71,7 +71,7 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
   const kalem = secili.length;
   const say = (id, n) => sayimKarsiligi(urunMap[id], n, bsec[id]);   // adım 181: YALNIZ gösterim / eşik
   const tamDegil = secili.filter(([id, n]) => say(id, n) === null);
-  const yazi = (id, n) => { const u = urunMap[id]; const k = secilenBirim(u, bsec[id]); const sv = say(id, n);
+  const yazi = (id, n) => { const u = urunMap[id]; const k = secilenBirim(u, bsec[id]); const sv = say(id, n); if (!k) return `${n} — BİRİMİ YENİDEN SEÇ`;
     return k === (u.birim || 'adet') ? miktarYazi(n, u) : sv === null ? `${n} ${k} — TAM ${(u.birim || 'adet').toLocaleUpperCase('tr')} DEĞİL` : `${n} ${k} = ${miktarYazi(sv, u)}`; };
   const { art, degis } = adetAyarla(setAdet);   // ortak adet kuralı (D6-R)
   const birimSec = (id, k) => { setEmin(false); setBsec((o) => ({ ...o, [id]: k })); };
@@ -100,6 +100,8 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
   };
   const onayAc = async () => {
     setHata('');
+    const kayip = secili.filter(([id]) => birimKayip(urunMap[id], bsec[id]));   // Codex P1-2: seçili birim katalogdan kalktı
+    if (kayip.length) { setHata(`${kayip.map(([id]) => urunMap[id].ad).join(', ')}: birimi değişti — birimi yeniden seç`); return; }
     if (tamDegil.length) { setHata(`${tamDegil.map(([id]) => urunMap[id].ad).join(', ')}: tam ${urunMap[tamDegil[0][0]].birim} etmiyor — tane fire bu üründe girilmez, ${urunMap[tamDegil[0][0]].birim} sayısını yaz`); return; }
     const supheli = secili.filter(([id, n]) => urunMap[id]?.supheli_esik && say(id, n) >= urunMap[id].supheli_esik).map(([id, n]) => [urunMap[id], say(id, n)]);
     if (supheli.length && !(await olagandisiSor(supheli, 'yazdın', false))) { setEmin(false); return; }

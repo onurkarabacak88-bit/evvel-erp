@@ -637,7 +637,7 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
         # adım 181 — BİRİMLİ SAYIM: her sayım yolu (merkez · şube · telefon) buradan geçer → çevrim TEK yer (urun_api.miktar_cevir).
         # Sayılan sayım biriminde saklanır; personelin yazdığı hâli 'giris' iz olarak satırda kalır.
         from evvel_yeni_urun_api import urun_bilgi as _ub, satir_miktari as _sm
-        _bil = _ub(cur, [x.get("urun_id") for x in satirlar if x.get("miktar") is not None])
+        _bil = _ub(cur, [x.get("urun_id") for x in satirlar if x.get("miktar") is not None], kilit=True)   # Codex P1-3
         yeni_s = []
         for x in satirlar:
             if x.get("miktar") is None:
@@ -1623,8 +1623,9 @@ def sevk_yaz(cur, *, kaynak_sube: str, hedef_sube: str, kalemler: List[dict], ki
     if any(isinstance(k, dict) and k.get("miktar") is not None for k in kalemler or []):
         # adım 181: birimli sevk ("3 koli + 4 adet") → sayım birimi TEK çevrimde (urun_api.miktar_cevir); ekran hesaplamaz
         from evvel_yeni_urun_api import urun_bilgi as _ub, satir_miktari as _sm
-        _bil = _ub(cur, [k.get("urun_id") for k in kalemler if k.get("miktar") is not None])
-        kalemler = [({k_: v for k_, v in k.items() if k_ != "miktar"} | {"adet": _sm(_bil[str(k["urun_id"])], {**k, "adet": None}, "adet")})
+        _bil = _ub(cur, [k.get("urun_id") for k in kalemler if k.get("miktar") is not None], kilit=True)   # Codex P1-3
+        # Codex P2-1: orijinal satır gider — eski 'adet' ile birimli miktar çelişirse 400 (eskiden adet silinip yok sayılıyordu)
+        kalemler = [({k_: v for k_, v in k.items() if k_ != "miktar"} | {"adet": _sm(_bil[str(k["urun_id"])], k, "adet")})
                     if k.get("miktar") is not None and str(k.get("urun_id")) in _bil else k for k in kalemler]
         if any(isinstance(k, dict) and k.get("miktar") is not None for k in kalemler):
             raise HTTPException(400, "Sevk edilen ürün katalogda yok — sayfayı yenile")

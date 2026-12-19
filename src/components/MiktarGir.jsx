@@ -1,5 +1,5 @@
 import React from 'react';
-import { girisler, toplamGoster } from '../utils/miktar';
+import { girisler, toplamGoster, gecersizMi } from '../utils/miktar';
 
 // 📦 BİRİMLİ MİKTAR GİRİŞİ — TEK bileşen (adım 181 · sahip 19 Ara "birim karışıklığına kök çözüm").
 // Her kutunun yanında BİRİMİN ADI yazar (fişek / tane / koli …). Ekran çevirmez: değerler {kod: '3'} olarak tutulur,
@@ -10,6 +10,7 @@ export default function MiktarGir({ u, deger, degis, stil, sinif, ozet = true, y
   const gs = girisler(u);
   const d = deger || {};
   const t = ozet && gs.length > 1 ? toplamGoster(u, d) : null;
+  const bozuk = (k) => { const s = String(d[k] ?? '').trim(); return s !== '' && !/^\d+$/.test(s); };
   const b = u?.birim || 'adet';
   const fmt = (x) => String(Math.round(x * 100) / 100).replace('.', ',');
   return (
@@ -18,15 +19,18 @@ export default function MiktarGir({ u, deger, degis, stil, sinif, ozet = true, y
         {gs.map((g, i) => (
           <label key={g.kod} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             {i > 0 && <span style={{ opacity: 0.6 }}>+</span>}
-            <input id={kimlik && i === 0 ? kimlik : undefined} className={sinif} style={stil} inputMode="numeric" autoComplete="off"
+            <input id={kimlik && i === 0 ? kimlik : undefined} className={sinif} inputMode="numeric" autoComplete="off"
               placeholder={yer} value={d[g.kod] ?? ''} aria-label={`${u?.ad || ''} ${g.ad}`}
-              onChange={(e) => degis({ ...d, [g.kod]: e.target.value.replace(/[^\d]/g, '') })} />
+              // Codex P2-3: ham yazım KORUNUR (1,5 → 15 / -2 → 2 olmaz); geçersizse kutu kırmızı, gönderim durur
+              onChange={(e) => degis({ ...d, [g.kod]: e.target.value.slice(0, 9) })}
+              style={{ ...(stil || {}), ...(bozuk(g.kod) ? { borderColor: '#b42318', outline: '2px solid #b42318' } : {}) }} />
             <b style={{ fontSize: 13, textTransform: 'uppercase', letterSpacing: 0.3, ...(etiketStil || {}) }}>
               {g.ad}{g.carpan > 1 ? ` (${g.carpan})` : ''}
             </b>
           </label>
         ))}
       </span>
+      {gecersizMi(u, d) && <span style={{ fontSize: 12, color: '#b42318', fontWeight: 700 }}>yalnız tam sayı yaz</span>}
       {t && (t.tam
         ? <span style={{ fontSize: 12, opacity: 0.75 }}>= {fmt(t.deger)} {b}</span>
         : <span style={{ fontSize: 12, color: '#b42318', fontWeight: 700 }}>{fmt(t.deger)} {b} — tam {b} değil, {b} sayısını yaz</span>)}

@@ -255,7 +255,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
                 {ki > 1 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: C.soluk, justifyContent: 'flex-end' }}>
                     🧮 <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" value={koli[u.id]?.koli || ''} placeholder="0" onChange={(e) => koliYaz(u, 'koli', e.target.value)} />
-                    koli × {ki} +
+                    {u.koli_ad || 'koli'} × {ki} +
                     <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" value={koli[u.id]?.tek || ''} placeholder="0" onChange={(e) => koliYaz(u, 'tek', e.target.value)} />
                     tek = <b style={{ color: C.yazi }}>{n}</b>
                   </div>

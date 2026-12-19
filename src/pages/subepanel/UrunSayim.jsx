@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { BirimCipi, C, olagandisiSor, panelHata, panelYaz, qrBoyut, TabletQR, taslakOku, taslakYaz } from './ortak';
 import MiktarGir from '../../components/MiktarGir';
-import { parcalar, toplamGoster } from '../../utils/miktar';
+import { parcalar, toplamGoster, gecersizMi } from '../../utils/miktar';
 // adım 181: değer = {birim_kodu: '3'} (birimli); eski taslak / sunucu sayısı (düz sayı) sayım biriminde açılır
 const birimliYap = (x, v) => (v != null && typeof v === 'object' && !Array.isArray(v) ? v
   : v === '' || v == null ? {} : { [x?.birim || 'adet']: String(v) });
@@ -61,6 +61,8 @@ function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
     if (mesgul) return;
     if (dolu < urunler.length) { setHata(`${urunler.length - dolu} ürün boş — elde yoksa 0 yaz`); return; }
     // adım 167: paket birimli üründe TANE yazılmış olabilir (Depodan Gelen ile aynı soru, eşik sunucudan)
+    const bozuk = urunler.filter((x) => gecersizMi(x, say[x.id]));
+    if (bozuk.length) { setHata(`${bozuk.map((x) => x.ad).join(', ')}: yalnız tam sayı yaz`); return; }
     const tamDegil = urunler.filter((x) => !toplamGoster(x, say[x.id])?.tam);
     if (tamDegil.length) { setHata(`${tamDegil.map((x) => x.ad).join(', ')}: tam ${tamDegil[0].birim} etmiyor — ${tamDegil[0].birim} sayısını yaz`); return; }
     // yalnız SAYIM BİRİMİ kutusuna yazılan sayı tane olabilir (tane kutusu varsa o zaten çevrilir)

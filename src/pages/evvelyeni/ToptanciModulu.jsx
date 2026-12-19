@@ -489,7 +489,9 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
   const birimG = (uid) => gs(uid).find((g) => g.kod === fb[uid]) || gs(uid)[0];
   const fiyat = (uid) => { const n = sayiTR(f[uid], null); const k = sayiTR(kdv, 0) || 0; return n > 0 ? Math.round(n * (1 + k / 100) * 100) / 100 : null; };
   // GÖSTERİM: sayım birimi fiyatı (kaydedilen sunucunun hesabı)
-  const sbFiyat = (uid) => { const x = fiyat(uid); const g = birimG(uid); return x ? Math.round((x * g.bolen / g.carpan) * 100) / 100 : null; };
+  // Codex P3-2: kuruş TAM SAYI + yarım yukarı (sunucu ROUND_HALF_UP ile aynı) — 20,50 ₺ / 20 = 1,03 ₺
+  const sbFiyat = (uid) => { const x = fiyat(uid); const g = birimG(uid); if (!x) return null; const k = Math.round(x * 100);
+    return Math.floor((2 * k * g.bolen + g.carpan) / (2 * g.carpan)) / 100; };
   const top = kal.reduce((a, k) => a + (sbFiyat(k.urun_id) || 0) * (k.adet || 0), 0);
   const govde = () => ({ fiyatlar: kal.filter((k) => fiyat(k.urun_id)).map((k) => ({ urun_id: k.urun_id, birim: fiyat(k.urun_id), fiyat_birimi: birimG(k.urun_id).kod })),
     tarih, belge: belge || null, mutabakat_yok: mutYok, sebep: mutYok ? sebep : null });

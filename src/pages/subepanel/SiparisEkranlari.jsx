@@ -129,7 +129,7 @@ export function SiparisVer({ d, subeId, adaylar, kapali, bitti }) {
                     yaz={(v) => degis(u.id, v)} />   {/* ortak − adet + (F#51) */}
                 </div>
                 {ki > 1 && <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                  {[1, 2, 3].map((x) => <button key={x} type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }} onClick={() => degis(u.id, n + x * ki)}>+{x} koli ({x * ki})</button>)}
+                  {[1, 2, 3].map((x) => <button key={x} type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }} onClick={() => degis(u.id, n + x * ki)}>+{x} {u.koli_ad || 'koli'} ({x * ki})</button>)}
                 </div>}
               </div>
             );

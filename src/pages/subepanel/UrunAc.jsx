@@ -4,7 +4,7 @@
 // Kullanımda / Bitti YOK (istisna 4). Taslak tablette (iş gününe bağlı). Sunucu: evvel_yeni_panel_api.urun_ac.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../utils/api';
-import { acilisAd, MAKS_ADET, adetAyarla, AdetGirdi, BirimSecici, kalemSatir, sayimKarsiligi, secilenBirim, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
+import { acilisAd, MAKS_ADET, adetAyarla, AdetGirdi, BirimSecici, birimKayip, kalemSatir, sayimKarsiligi, secilenBirim, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
 
 
 export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir }) {
@@ -71,7 +71,7 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
   const toplam = secili.reduce((a, [id, n]) => a + (say(id, n) || 0), 0);
   const hepAdet = secili.every(([id]) => (urunMap[id]?.birim || 'adet') === 'adet');   // karma birimde "toplam N adet" yazılmaz (Fable)
   const yazi = (id, n) => {
-    const u = urunMap[id]; const k = secilenBirim(u, bsec[id]); const sv = say(id, n);
+    const u = urunMap[id]; const k = secilenBirim(u, bsec[id]); const sv = say(id, n); if (!k) return `${n} — BİRİMİ YENİDEN SEÇ`;
     if (k === (u.birim || 'adet')) return miktarYazi(n, u);
     return sv === null ? `${n} ${k} — TAM ${(u.birim || 'adet').toLocaleUpperCase('tr')} DEĞİL` : `${n} ${k} = ${miktarYazi(sv, u)}`;
   };
@@ -87,6 +87,8 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
   const onayAc = async () => {
     setHata('');
     // 📦 olağandışı adet — eşik SUNUCUDAN (supheli_esik, tek kural); TEK soru penceresi, ana düğme "Düzelt" (Fable L4b)
+    const kayip = secili.filter(([id]) => birimKayip(urunMap[id], bsec[id]));   // Codex P1-2: seçili birim katalogdan kalktı
+    if (kayip.length) { setHata(`${kayip.map(([id]) => urunMap[id].ad).join(', ')}: birimi değişti — birimi yeniden seç`); return; }
     if (tamDegil.length) { setHata(`${tamDegil.map(([id]) => urunMap[id].ad).join(', ')}: tam ${urunMap[tamDegil[0][0]].birim} etmiyor — ${urunMap[tamDegil[0][0]].birim} sayısını yaz`); return; }
     const supheli = secili.filter(([id, n]) => urunMap[id]?.supheli_esik && say(id, n) >= urunMap[id].supheli_esik).map(([id, n]) => [urunMap[id], say(id, n)]);
     if (supheli.length && !(await olagandisiSor(supheli))) { setEmin(false); return; }

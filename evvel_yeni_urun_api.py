@@ -182,14 +182,16 @@ def katalog(cur, hepsi: bool = False) -> List[dict]:
     return [{"id": k["id"], "ad": k["ad"], "emoji": k.get("emoji"), "aktif": k["aktif"], "urunler": by_k.get(k["id"], [])} for k in kats]
 
 
-def urun_bilgi(cur, idler) -> Dict[str, dict]:
+def urun_bilgi(cur, idler, kilit: bool = False) -> Dict[str, dict]:
     """{urun_id: {ad, birim, koli_ici, kdv_oran, aktif}} — okuyucular için toplu bilgi."""
     _hazirla()
     idler = [str(i) for i in (idler or []) if i]
     if not idler:
         return {}
+    # kilit=True (adım 181 · Codex P1-3): miktar çevrimi için okunan katalog satırı işlem sonuna dek DEĞİŞMESİN — ürün düzeltme
+    # (FOR UPDATE) bekler; çevrilen katsayı ile yazılan stok aynı katalogdan. Sabit sıra (id) → kilitlenme yok.
     cur.execute("""SELECT id, ad, birim, birim_teyit, koli_ici, koli_ad, kdv_oran, aktif, fatura_birim, sayim_ici, fatura_ici, takip, panel_sayim
-                   FROM ey_urun WHERE id = ANY(%s)""", (idler,))
+                   FROM ey_urun WHERE id = ANY(%s)""" + (" ORDER BY id FOR SHARE" if kilit else ""), (idler,))
     out = {}
     for r in cur.fetchall() or []:
         d = dict(r)
@@ -238,31 +240,34 @@ def miktar_cevir(u: dict, parcalar, *, izin_negatif: bool = False) -> int:
         g = tanim.get(kod)
         if not g:
             raise HTTPException(400, f"{u.get('ad', 'Ürün')}: '{kod or '?'}' bu ürünün birimi değil — " + " / ".join(tanim))
-        try:
-            n = int(p.get("adet"))
-        except (TypeError, ValueError):
-            raise HTTPException(400, f"{u.get('ad', 'Ürün')}: {kod} sayısı tam sayı olmalı")
-        if n < 0 and not izin_negatif:
-            raise HTTPException(400, f"{u.get('ad', 'Ürün')}: eksi miktar olmaz")
+        # Codex P1-1: 1,9 → 1 · True → 1 · "abc" sızmasın — TEK adet kuralı (çekirdek adet_oku: kesir / bool / boş red). Ham tane sayısı
+        # sayım biriminden büyük olabilir (100.000 tane = 1.000 kutu) → parça sınırı geniş, TOPLAM aşağıda MAKS_ADET ile sınırlanır.
+        from evvel_yeni_cekirdek import adet_oku as _ao
+        n = _ao(p.get("adet"), f"{u.get('ad', 'Ürün')} · {kod}", en_az=-10_000_000 if izin_negatif else 0, en_cok=10_000_000)
         # pay/payda toplamı (kesirli ara sonuç yok): pay/payda + n·c/b
         pay, payda = pay * g["bolen"] + n * g["carpan"] * payda, payda * g["bolen"]
     if pay % payda:
         b = u.get("birim") or "adet"
         k = f"{Decimal(pay) / Decimal(payda):.2f}".rstrip("0").rstrip(".").replace(".", ",")
         raise HTTPException(400, f"{u.get('ad', 'Ürün')}: bu miktar {k} {b} ediyor — tam {b} değil. {b.capitalize()} sayısını yaz.")
-    return pay // payda
+    toplam = pay // payda
+    from evvel_yeni_cekirdek import MAKS_ADET as _MAKS
+    if abs(toplam) > _MAKS:   # Codex P2-2: sınır ÇEVRİLMİŞ miktara — QR / telefon satırında hemen (son onayda değil)
+        raise HTTPException(400, f"{u.get('ad', 'Ürün')}: {toplam:,} {u.get('birim') or 'adet'} çok fazla (en çok {_MAKS:,})".replace(",", "."))
+    return toplam
 
 
 def satir_miktari(u: dict, satir: dict, alan: str) -> Optional[int]:
     """PUBLIC — bir giriş satırından sayım birimi miktarı. Yeni biçim: satir['miktar'] = [{birim, adet}] (TEK çevrimden geçer).
     Eski biçim (yalnız satir[alan] sayısı) = sayım biriminde kabul edilir (geçiş: eski istemci); ikisi birden gelir ve tutmazsa 400."""
+    from evvel_yeni_cekirdek import adet_oku as _ao
     if satir.get("miktar") is not None:
         n = miktar_cevir(u, satir.get("miktar"))
-        if satir.get(alan) not in (None, "") and int(satir.get(alan)) != n:
+        if satir.get(alan) not in (None, "") and _ao(satir.get(alan), u.get("ad") or "Adet") != n:
             raise HTTPException(400, f"{u.get('ad', 'Ürün')}: ekran {satir.get(alan)} dedi, birimli miktar {n} — sayfayı yenile")
         return n
     v = satir.get(alan)
-    return None if v in (None, "") else int(v)
+    return None if v in (None, "") else _ao(v, u.get("ad") or "Adet")
 
 
 def tezgahta_sayilir(u: dict) -> bool:
@@ -298,14 +303,18 @@ def birim_maliyet(urun: dict, fatura_birim_fiyat) -> Optional[Decimal]:
     f = Decimal(str(fatura_birim_fiyat))
     if (urun.get("fatura_birim") or urun.get("birim")) == urun.get("birim"):
         return f   # adım 181: fatura sayım biriminde — sayim_ici yalnız giriş çevrimi (tane)
-    return f * int(urun.get("sayim_ici") or 1) / int(urun.get("fatura_ici") or 1)
+    if urun.get("fatura_ici"):   # 1 fatura birimi (koli …) = N sayım birimi
+        return f / int(urun["fatura_ici"])
+    return f * int(urun.get("sayim_ici") or 1)   # fatura TANE fiyatı × 1 sayım birimindeki tane
 
 
 def faturadan_sayima(urun: dict, fatura_adet) -> Decimal:
     """PUBLIC: faturadaki miktar → sayım birimi (60.000 adet peçete = 1.200 paket; 3 koli Z peçete = 36 paket)."""
     if (urun.get("fatura_birim") or urun.get("birim")) == urun.get("birim"):
         return Decimal(str(fatura_adet or 0))
-    return Decimal(str(fatura_adet or 0)) * int(urun.get("fatura_ici") or 1) / int(urun.get("sayim_ici") or 1)
+    if urun.get("fatura_ici"):
+        return Decimal(str(fatura_adet or 0)) * int(urun["fatura_ici"])
+    return Decimal(str(fatura_adet or 0)) / int(urun.get("sayim_ici") or 1)
 
 
 def _ayni_ad(cur, kategori_id: str, ad: str, haric: Optional[str]) -> None:
@@ -331,13 +340,21 @@ def _cevrim(birim: str, koli_ici, fatura_birim, sayim_ici, fatura_ici):
     if fatura_birim == "koli":
         if not koli_ici:
             raise HTTPException(400, f"Faturada koli geliyor — '1 koli kaç {birim}' yaz")
-        return "koli", None, int(koli_ici)
+        # Codex P2-4: koli faturası fiziksel tane içini SİLMEZ (100'lü paket, 12 paketlik koli, koli faturası birlikte)
+        if sayim_ici is not None and not 2 <= int(sayim_ici) <= 100000:
+            raise HTTPException(400, "1 birimde kaç tane: 2 ya da daha fazla")
+        return "koli", (int(sayim_ici) if sayim_ici and birim != "adet" else None), int(koli_ici)
     for v in (sayim_ici, fatura_ici):
         if v is not None and not 2 <= int(v) <= 100000:
             raise HTTPException(400, "Çevrim sayısı 2 ya da daha fazla olmalı")
-    if bool(sayim_ici) == bool(fatura_ici):
-        raise HTTPException(400, f"Faturada '{fatura_birim}' geliyor: ya '1 {birim} kaç {fatura_birim}' ya da '1 {fatura_birim} kaç {birim}' — birini yaz")
-    return fatura_birim, (int(sayim_ici) if sayim_ici else None), (int(fatura_ici) if fatura_ici else None)
+    if fatura_birim == "adet":   # fatura TANE fiyatı → 1 sayım biriminde kaç tane ŞART (çevrim = sayim_ici)
+        if not sayim_ici:
+            raise HTTPException(400, f"Faturada tane geliyor — '1 {birim} kaç tane' yaz")
+        return "adet", int(sayim_ici), None
+    if not fatura_ici and not sayim_ici:
+        raise HTTPException(400, f"Faturada '{fatura_birim}' geliyor: '1 {fatura_birim} kaç {birim}' yaz")
+    # fatura başka bir ambalaj: çevrim fatura_ici (1 fatura birimi = N sayım birimi); sayim_ici yalnız fiziksel tane bilgisi kalabilir
+    return fatura_birim, (int(sayim_ici) if sayim_ici and birim != "adet" else None), (int(fatura_ici) if fatura_ici else None)
 
 
 def _kdv_koli(kdv_oran, koli_ici) -> None:
@@ -348,9 +365,22 @@ def _kdv_koli(kdv_oran, koli_ici) -> None:
         raise HTTPException(400, "1 koli kaç? (2 ya da daha fazla; koliyle gelmiyorsa boş bırak)")
 
 
+def _koli_ad_dogrula(birim: str, koli_ici, koli_ad) -> Optional[str]:
+    """adım 181 — ambalaj adı TEK kural (oluşturma + düzeltme): koli içi yoksa ad yok; ad KOLI_ADLARI'ndan ve sayım biriminden farklı."""
+    if not koli_ici:
+        return None
+    ka = koli_ad or "koli"
+    if ka not in KOLI_ADLARI:
+        raise HTTPException(400, "Ambalaj adı: " + " / ".join(KOLI_ADLARI))
+    if ka == birim:
+        raise HTTPException(400, f"Ambalaj adı sayım birimiyle aynı olamaz ({birim}) — örn. 1 koli = 12 {birim}")
+    return ka
+
+
 def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[int] = None, kdv_oran=None,
                  aktif: bool = True, birim_teyit: bool = False, birim: str = "adet", fatura_birim: Optional[str] = None,
-                 sayim_ici: Optional[int] = None, fatura_ici: Optional[int] = None, takip: str = "sayim") -> dict:
+                 sayim_ici: Optional[int] = None, fatura_ici: Optional[int] = None, takip: str = "sayim",
+                 koli_ad: Optional[str] = None) -> dict:
     """PUBLIC servis: yeni ürün + iz. Çağıranın işleminde çalışır (ya tam ya hiç)."""
     _hazirla()
     ad = " ".join(str(ad or "").split())[:120]
@@ -360,6 +390,7 @@ def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[in
     if takip not in TAKIPLER:
         raise HTTPException(400, "Takip: " + " / ".join(TAKIPLER))
     _kdv_koli(kdv_oran, koli_ici)
+    koli_ad = _koli_ad_dogrula(birim, koli_ici, koli_ad)
     cur.execute("SELECT 1 FROM ey_urun_kategori WHERE id=%s AND aktif FOR SHARE", (kategori_id,))
     if not kategori_id or not cur.fetchone():
         raise HTTPException(400, "Kategori seç")
@@ -368,10 +399,10 @@ def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[in
     cur.execute("SELECT COALESCE(MAX(sira), 0) + 10 AS s FROM ey_urun WHERE kategori_id=%s", (kategori_id,))
     sira = int(dict(cur.fetchone())["s"])
     uid = str(uuid.uuid4())
-    cur.execute("""INSERT INTO ey_urun (id, ad, kategori_id, birim, birim_teyit, koli_ici, kdv_oran, aktif, sira, fatura_birim, sayim_ici, fatura_ici, takip)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+    cur.execute("""INSERT INTO ey_urun (id, ad, kategori_id, birim, birim_teyit, koli_ici, kdv_oran, aktif, sira, fatura_birim, sayim_ici, fatura_ici, takip, koli_ad)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (uid, ad, kategori_id, birim, bool(birim_teyit), koli_ici, kdv_oran, bool(aktif), sira,
-                 fatura_birim, sayim_ici, fatura_ici, takip))
+                 fatura_birim, sayim_ici, fatura_ici, takip, koli_ad))
     cur.execute("INSERT INTO ey_urun_iz (id, urun_id, alan, eski, yeni, kim) VALUES (%s,%s,'olusturma',NULL,%s,%s)",
                 (str(uuid.uuid4()), uid, json.dumps({"ad": ad, "birim": birim, "koli_ici": koli_ici, "fatura_birim": fatura_birim, "sayim_ici": sayim_ici, "fatura_ici": fatura_ici, "takip": takip, "kdv_oran": None if kdv_oran is None else str(kdv_oran),
                                                      "aktif": bool(aktif)}, ensure_ascii=False), kim))
@@ -476,12 +507,9 @@ def urun_ekle(b: UrunBody, x_evvel_oturum: Optional[str] = Header(default=None))
     _dogrula(b)
     with db() as (conn, cur):
         kim = _aktor(cur, x_evvel_oturum)
-        if b.koli_ici and (b.koli_ad or "koli") not in KOLI_ADLARI:
-            raise HTTPException(400, "Ambalaj adı: " + " / ".join(KOLI_ADLARI))
         r = urun_olustur(cur, b.kategori_id, b.ad, kim, koli_ici=b.koli_ici, kdv_oran=b.kdv_oran, aktif=b.aktif, birim=b.birim,
                          fatura_birim=b.fatura_birim, sayim_ici=b.sayim_ici, fatura_ici=b.fatura_ici, takip=b.takip,
-                         birim_teyit=b.teyit is True)   # adım 181: yeni ürün yalnız "fiziksel birimi gördüm" ile teyitli
-        cur.execute("UPDATE ey_urun SET koli_ad=%s WHERE id=%s", ((b.koli_ad or "koli") if b.koli_ici else None, r["id"]))
+                         birim_teyit=b.teyit is True, koli_ad=b.koli_ad)   # adım 181: yeni ürün yalnız "fiziksel birimi gördüm" ile teyitli
         if b.panel_sayim and b.takip == "sayim":
             cur.execute("UPDATE ey_urun SET panel_sayim=TRUE WHERE id=%s", (r["id"],))
     return {"ok": True, "id": r["id"], "mesaj": f"{r['ad']} eklendi"}
@@ -502,11 +530,7 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         cur.execute("SELECT 1 FROM ey_urun_kategori WHERE id=%s AND aktif FOR SHARE", (b.kategori_id,))
         if not cur.fetchone():
             raise HTTPException(400, "Kategori seç")
-        koli_ad = (b.koli_ad or e.get("koli_ad") or "koli") if b.koli_ici else None
-        if koli_ad and koli_ad not in KOLI_ADLARI:
-            raise HTTPException(400, "Ambalaj adı: " + " / ".join(KOLI_ADLARI))
-        if koli_ad and koli_ad == b.birim:
-            raise HTTPException(400, f"Ambalaj adı sayım birimiyle aynı olamaz ({b.birim}) — örn. 1 koli = 12 {b.birim}")
+        koli_ad = _koli_ad_dogrula(b.birim, b.koli_ici, b.koli_ad or e.get("koli_ad"))
         yeni = {"ad": " ".join(b.ad.split())[:120], "kategori_id": b.kategori_id, "birim": b.birim, "koli_ici": b.koli_ici,
                 "kdv_oran": b.kdv_oran, "aktif": b.aktif, "fatura_birim": b.fatura_birim, "sayim_ici": b.sayim_ici, "fatura_ici": b.fatura_ici, "takip": b.takip,
                 "panel_sayim": b.takip == "sayim" and (bool(e.get("panel_sayim")) if b.panel_sayim is None else bool(b.panel_sayim)),
@@ -547,7 +571,10 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
             if {"fatura_ici"} & set(degisen):
                 raise HTTPException(409, "Etiket düzeltmede fatura çevrimi aynı istekte değişmez — önce birimi, sonra çevrimi düzelt")
             birim_alanlari.discard("birim")
-            birim_alanlari.discard("fatura_birim")
+            # Codex P2-5: fatura YALNIZ "sayım birimiyle aynı" hâlini koruyorsa (eski fatura = eski birim → yeni fatura = yeni birim) serbest;
+            # fatura çevrimini değiştiren istek ayrı işlem (kilit aynen)
+            if e.get("fatura_birim") in (None, e.get("birim")) and yeni.get("fatura_birim") in (None, b.birim):
+                birim_alanlari.discard("fatura_birim")
         if birim_alanlari & set(degisen):
             try:
                 from evvel_yeni_moduller import acik as _acik

@@ -1173,7 +1173,7 @@ def _birimli(cur, satirlar: list, alan: str) -> None:
     ids = [str(x.get("urun_id")) for x in satirlar if x.get("miktar") is not None and x.get("urun_id")]
     if not ids:
         return
-    bil = urun_bilgi(cur, ids)
+    bil = urun_bilgi(cur, ids, kilit=True)   # Codex P1-3: çevrilen katsayı ile yazılan stok aynı katalogdan
     for x in satirlar:
         if x.get("miktar") is None:
             continue
@@ -1567,7 +1567,10 @@ def teslim_al(sube_id: str, b: TeslimAlBody):
                     personel_id=p["id"], personel_ad=p["ad"], tutar=(Decimal(tutar) / 100 if tutar else None),
                     veri={"toptanci_id": t["id"], "toptanci_ad": t["ad"], "kalemler": kalem_veri, "fatura_geldi": bool(b.fatura_geldi),
                           "tutar": tutar, "fatura_no": (b.fatura_no or "").strip()[:40] or None, "aciklama": (b.aciklama or "").strip()[:300] or None,
-                          "koli": b.koli or None, "ozet": ozet, "istek_id": b.istek_id})
+                          # Codex P3-1: iz SUNUCUNUN doğruladığı birimli girişten (stokla aynı); istemcinin ayrı koli izi yalnız birimsiz eski kalemde
+                          "koli": ({**{k_: v for k_, v in (b.koli or {}).items() if k_ not in {x["urun_id"] for x in k if x.get("giris")}},
+                                    **{x["urun_id"]: {"giris": x["giris"]} for x in k if x.get("giris")}} or None),
+                          "ozet": ozet, "istek_id": b.istek_id})
         tid = None
         if oid is not None:
             tid = teslim_yaz(cur, kaynak_ref=kok, toptanci_id=t["id"], toptanci_ad=t["ad"], sube_id=str(sube_id), gun=c["gun"],
@@ -2228,7 +2231,7 @@ def urun_sayim_gonder(sube_id: str, b: UrunSayimGonderBody):
             raise HTTPException(409, "Bütün ürünlerin sayımı personelin telefonunda yapılır")
         say, giris = {}, {}
         from evvel_yeni_urun_api import urun_bilgi as _ub, miktar_cevir as _mc
-        _bil = _ub(cur, [u["id"] for u in g.get("urunler") or []])
+        _bil = _ub(cur, [u["id"] for u in g.get("urunler") or []], kilit=True)
         for u in g.get("urunler") or []:
             v = (b.sayilan or {}).get(u["id"])
             if v in (None, "", []):
@@ -2265,6 +2268,7 @@ class UrunSayimBody(BaseModel):
     konum: str
     urunler: List[dict] = []
     sayilan: Optional[dict] = None
+    giris: Optional[dict] = None   # adım 181 · Codex P1-4: personelin birimli girişi — son yazımda GÜNCEL katalogla yeniden çevrilir
     kapsam: Optional[str] = None
     oid: Optional[str] = None
     isteyen: Optional[str] = None
@@ -2286,7 +2290,11 @@ def urun_sayim_yaz(sube_id: str, b: UrunSayimBody) -> dict:
         if not b.konum.endswith(":" + str(sube_id)):
             raise HTTPException(409, "Bu sayım başka şubenin")
         # adım 181: değer sayı (eski) ya da [{birim, adet}] (birimli) — çevrim Depo sayim_yaz'da TEK yerde
-        satir = [{"urun_id": u["id"], **({"miktar": v} if isinstance(v, list) else {"sayilan": v})}
+        # Codex P1-4: birimli giriş varsa SON yazımda (sayim_yaz, kilitli katalog) yeniden çevrilir — ekranın gösterdiği ile merkeze giden aynı;
+        # arada katalog değiştiyse saklı eski toplam kullanılmaz. Giriş yoksa sayı (eski istemci / birimsiz) aynen.
+        gir = b.giris or {}
+        satir = [{"urun_id": u["id"], **({"miktar": gir[u["id"]]} if isinstance(gir.get(u["id"]), list)
+                                         else {"miktar": v} if isinstance(v, list) else {"sayilan": v})}
                  for u in b.urunler for v in [b.sayilan.get(u["id"])] if v is not None]
         if len(satir) != len(b.urunler):
             raise HTTPException(400, "Bütün ürünler sayılmalı — eksikleri yaz")
@@ -2739,11 +2747,11 @@ async def us_telefon_satir(oid: str, request: Request):
         say = dict(g.get("sayilan") or {})
         giris = dict(g.get("giris") or {})
         if v.get("miktar") not in (None, []):   # adım 181: birimli kutu ("2 fişek + 30 tane") → TEK çevrim, hemen (tam değilse kutuda söylenir)
-            from evvel_yeni_urun_api import urun_bilgi as _ub, miktar_cevir as _mc
-            ub = _ub(cur, [uid]).get(uid)
+            from evvel_yeni_urun_api import urun_bilgi as _ub, satir_miktari as _sm
+            ub = _ub(cur, [uid], kilit=True).get(uid)
             if not ub:
                 raise HTTPException(400, "Ürün katalogda yok — sayfayı yenile")
-            say[uid] = _mc(ub, v.get("miktar"))
+            say[uid] = _sm(ub, {"miktar": v.get("miktar"), "sayilan": v.get("sayilan")}, "sayilan")   # Codex P2-1: ikisi çelişirse 400
             giris[uid] = v.get("miktar")
         elif v.get("sayilan") in (None, ""):
             say.pop(uid, None)

@@ -393,6 +393,8 @@ function Nerede({ onToast }) {
         kpi: [{ etiket: 'Kalan', deger: miktarYazi(r.kalan, s), renk: r.kalan < 0 ? R.kirmizi : undefined },
           ...(s.eski?.[k.id] != null ? [{ etiket: 'Eski sistem diyor', deger: miktarYazi(s.eski[k.id], s) }] : [])],
         not: r.kalan < 0 ? 'Eksi: bu konuma giriş (teslim al / kabul) girilmemiş ya da açılış sayımı yapılmamış olabilir.' : null,
+        // sahip 19 Ara: "sayımlarda hepsi değil yalnız ilgili ürünü de sayım olarak isteyebilmeliyiz" — eksi olmasa da TEK ürün
+        eylem: isteyebilir ? <div><Dugme kucuk ana onClick={() => { setCk(null); sayimIste(k, [s]); }}>📦 Yalnız bu ürünün sayımını şubeden iste</Dugme></div> : null,
         varsayilan: 'iz',
         tablo: {
           ad: 'İz', kolonlar: [{ ad: 'Gün' }, { ad: 'Ne', sar: true }, { ad: 'Nereden / nereye', sar: true }, { ad: 'Kim' }, { ad: 'Adet', sag: true }, { ad: 'Kalan', sag: true }],
@@ -644,6 +646,8 @@ function SevkEt({ onToast }) {
   const gonder = async () => {
     if (!hedef) { onToast?.('Hangi şubeye? Hedef seç'); return; }
     if (!secili.length) { onToast?.('En az bir ürün seç'); return; }
+    const bozukS = urunler.filter((u) => gecersizMi(u, adet[u.urun_id]));
+    if (bozukS.length) { onToast?.(`Yalnız tam sayı yaz: ${bozukS.slice(0, 3).map((u) => u.ad).join(', ')}`); return; }
     const tamDegil = secili.filter((u) => !toplamGoster(u, adet[u.urun_id])?.tam);
     if (tamDegil.length) { onToast?.(`Tam birim etmiyor: ${tamDegil.slice(0, 3).map((u) => u.ad).join(', ')}`); return; }
     const h = hedefler.find((k) => k.sube_id === hedef);
@@ -749,7 +753,10 @@ function DepoSayim({ onToast }) {
     if (bozuk.length) { onToast?.(`Yalnız tam sayı yaz: ${bozuk.slice(0, 3).join(', ')}`); return; }
     const tamDegil = Object.entries(deger).filter(([id, d]) => { const t = toplamGoster(byId[id], d); return t && !t.tam; }).map(([id]) => byId[id]?.ad);
     if (tamDegil.length) { onToast?.(`Tam ${tamDegil.length > 1 ? 'birim' : 'paket/fişek'} etmiyor: ${tamDegil.slice(0, 3).join(', ')}`); return; }
-    const satirlar = Object.entries(deger).map(([urun_id, d]) => ({ urun_id, miktar: parcalar(byId[urun_id], d) })).filter((x) => x.miktar);
+    // Codex P3-3: eski katalog (geçiş) sunucuda çevrilmez — orada toplam sayı gider
+    const satirlar = Object.entries(deger).map(([urun_id, d]) => (v.evren === 'eski'
+      ? { urun_id, sayilan: toplamGoster(byId[urun_id], d)?.deger ?? null, miktar: parcalar(byId[urun_id], d) }
+      : { urun_id, miktar: parcalar(byId[urun_id], d) })).filter((x) => x.miktar).map((x) => (v.evren === 'eski' ? { urun_id: x.urun_id, sayilan: x.sayilan } : x));
     if (!satirlar.length) { onToast?.('En az bir ürün say'); return; }
     const ozetler = satirlar.slice(0, 6).map((x) => `${byId[x.urun_id]?.ad}: ${x.miktar.map((p) => `${p.adet} ${p.birim}`).join(' + ')}`);
     if (!(await sor({ soru: `${k?.ad} · ${satirlar.length} ürün ${acilis ? 'AÇILIŞ SAYIMI' : 'sayımı'} olarak kaydedilsin mi?`,
