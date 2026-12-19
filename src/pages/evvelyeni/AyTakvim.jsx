@@ -6,6 +6,7 @@ import { R, kart, num, Dugme, fmt } from './KasaModulu';
 
 export { AY_KISA as AY, AY_UZUN } from '../../utils/trTarih';   // ay adları TEK kaynak (T4-03)
 import { AY_KISA as AY, AY_UZUN } from '../../utils/trTarih';
+import { useEscKapat } from '../../utils/escYigini';
 const GRI = 'var(--pi-ink3, #7F6C57)';
 export const DURUM = {
   odendi: { renk: R.yesil, ad: 'ödendi', ikon: '✓' },
@@ -91,11 +92,7 @@ export function AyIzgara({ satirlar, onHucre, ilkBaslik = '' }) {
 // arka plana tıklayınca kimi kapanıyor kimi kapanmıyordu). Kural: işlem sürerken (mesgul) KAPANMAZ · Esc ile kapanır.
 export function Pencere({ baslik, children, onKapat, mesgul = false, genislik = 460, maxYukseklik = '94vh', kapatDugmesi = true, aralik = 10 }) {
   const kapat = () => { if (!mesgul) onKapat?.(); };
-  React.useEffect(() => {
-    const t = (e) => { if (e.key === 'Escape') kapat(); };
-    window.addEventListener('keydown', t);
-    return () => window.removeEventListener('keydown', t);
-  });
+  useEscKapat(true, kapat);   // adım 182: iç içe pencere / çekmecede Esc yalnız EN SON açılanı kapatır (TEK yığın — utils/escYigini)
   return (
     <div onClick={kapat} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
       <div role="dialog" aria-modal="true" style={{ ...kart, padding: 18, width: `min(${genislik}px, 100%)`, maxHeight: maxYukseklik, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: aralik }}

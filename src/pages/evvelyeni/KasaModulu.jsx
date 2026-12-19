@@ -21,6 +21,7 @@
 //   · EKRAN KENDİ ARİTMETİĞİNİ KURMAZ: bütün rakamlar sunucudan gelir.
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useEscKapat } from '../../utils/escYigini';
 import { yapabilir } from './yetki';   // 🔐 işlem düğmesi izni (sunucu da engeller)
 import { api } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
@@ -712,12 +713,7 @@ const IZ_AD = { teslim_alim: 'Teslim geldi', teslim_cikis: 'Teslim edildi', kapa
 function Cekmece({ v, onKapat }) {
   const [sekme, setSekme] = useState('ozet');
   useEffect(() => { setSekme(v?.varsayilan || 'ozet'); }, [v?.tip, v?.baslik, v?.varsayilan]);
-  useEffect(() => {
-    if (!v) return undefined;
-    const f = (e) => { if (e.key === 'Escape') onKapat(); };
-    window.addEventListener('keydown', f);
-    return () => window.removeEventListener('keydown', f);
-  }, [v, onKapat]);
+  useEscKapat(!!v, onKapat);   // adım 182: ortak Esc yığını — üstünde pencere açıksa önce o kapanır
   if (!v) return null;
   const izVar = !!((v.iz && v.iz.length) || (v.tablo && v.tablo.satirlar.length));
   return (
