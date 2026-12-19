@@ -125,8 +125,11 @@ if ok_tablo:
     t2("G5", "yalnız bar günlük sayımı sonrası: 3 hareket geri alındı · depo +12 · bar değişmedi", r5["iptal"] == 3 and d1 - d0 == 12 and b1 == b0 == 0,
        f"{r5['mesaj']} · depo etkisi {d0}→{d1} · bar {b0}→{b1}")
     # G6: net_konum yalnız hepsi_ya_hic ile
-    try: D.hareket_iptal(k, bag="yok", sebep="x", net_konum=True); g6 = "geçti"
+    bag6 = "ac_eksik:sube-zafer:2026-12-20:su6"
+    D._yaz(k, [(f"{bag6}:ac", "ac", "su6", "Su", 12, "depo:sube-zafer", "bar:sube-zafer", date(2026, 12, 20), _dt.now(), "y", "t", bag6)], yeni=True); c.commit()
+    try: D.hareket_iptal(k, bag=bag6, sebep="x", net_konum=True); g6 = "geçti"
     except ValueError: g6 = "ValueError"
     c.rollback()
-    t2("G6", "net_konum hepsi_ya_hic olmadan kullanılamaz (bag yoksa erken dönüş; varsa ValueError)", g6 in ("geçti", "ValueError"), g6)
+    k.execute("SELECT count(*) AS n FROM ey_stok_hareket WHERE bag=%s AND iptal", (bag6,)); n6 = k.fetchone()["n"]; c.commit()
+    t2("G6", "net_konum hepsi_ya_hic olmadan → ValueError, hiçbir satır iptal edilmez (gerçek aktif bag)", g6 == "ValueError" and n6 == 0, f"{g6} · iptal {n6}")
 print("GERİ AL SONUÇ:", ("HEPSİ GEÇTİ" if all(T2) else f"{T2.count(False)} BAŞARISIZ") if T2 else "ÇALIŞMADI")
