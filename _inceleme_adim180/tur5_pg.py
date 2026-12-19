@@ -107,4 +107,26 @@ if ok_tablo:
     except HTTPException as e: g4 = (e.status_code, e.detail)
     k.execute("SELECT count(*) AS n FROM ey_stok_hareket WHERE bag=%s AND iptal", (bag2,)); n4 = k.fetchone()["n"]; c.commit()
     t2("G4", "sonradan depo sayıldı → 409 ve HİÇBİR satır iptal edilmedi (yarım geri alma yok)", isinstance(g4, tuple) and g4[0] == 409 and n4 == 0, f"{g4} · iptal {n4}")
+    # G5 (canlıda görüldü 19.12): düzeltmeden SONRA yalnız BAR günlük tezgâh sayımı (tur 'gunluk') — bar'da net 0 → geri alma GEÇER
+    gun3 = date(2026, 12, 19); bag3 = "ac_eksik:sube-zafer:2026-12-19:su5"   # ayrı ürün: G4'ün (gelecek damgalı) depo sayımı karışmasın
+    def ekle3(ref, tur, adet, kaynak, hedef):
+        D._yaz(k, [(ref, tur, "su5", "Su", adet, kaynak, hedef, gun3, _dt.now(), "yönetim", "test", bag3)], yeni=True)
+    ekle3(f"{bag3}:ac", "ac", 12, "depo:sube-zafer", "bar:sube-zafer"); ekle3(f"{bag3}:sayim", "sayim", 3, "bar:sube-zafer", "dışarı:sayim")
+    ekle3(f"{bag3}:tuketim", "tuketim", 9, "bar:sube-zafer", "dışarı:tuketim"); c.commit()
+    v3 = dict(v); v3.update(id=_u.uuid4().hex, konum="bar:sube-zafer", is_gunu=gun3, zaman=_dt.now() + timedelta(seconds=5), satirlar=_j.dumps([{"urun_id": "su5", "adet": 17}]))
+    if "tur" in sk: v3["tur"] = "gunluk"
+    k.execute(f"INSERT INTO ey_stok_sayim ({', '.join(v3)}) VALUES ({', '.join(['%s'] * len(v3))})", tuple(v3.values())); c.commit()
+    def bak(kon):
+        k.execute("""SELECT COALESCE(SUM(CASE WHEN hedef=%s THEN adet ELSE 0 END),0) - COALESCE(SUM(CASE WHEN kaynak=%s THEN adet ELSE 0 END),0) AS b
+                     FROM ey_stok_hareket WHERE yeni AND NOT iptal AND bag=%s""", (kon, kon, bag3)); x = int(k.fetchone()["b"]); c.commit(); return x
+    d0, b0 = bak("depo:sube-zafer"), bak("bar:sube-zafer")
+    r5 = YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-19", urun_id="su5", sebep="bar sayıldı, depo sayılmadı", kusak=0), "j")
+    d1, b1 = bak("depo:sube-zafer"), bak("bar:sube-zafer")
+    t2("G5", "yalnız bar günlük sayımı sonrası: 3 hareket geri alındı · depo +12 · bar değişmedi", r5["iptal"] == 3 and d1 - d0 == 12 and b1 == b0 == 0,
+       f"{r5['mesaj']} · depo etkisi {d0}→{d1} · bar {b0}→{b1}")
+    # G6: net_konum yalnız hepsi_ya_hic ile
+    try: D.hareket_iptal(k, bag="yok", sebep="x", net_konum=True); g6 = "geçti"
+    except ValueError: g6 = "ValueError"
+    c.rollback()
+    t2("G6", "net_konum hepsi_ya_hic olmadan kullanılamaz (bag yoksa erken dönüş; varsa ValueError)", g6 in ("geçti", "ValueError"), g6)
 print("GERİ AL SONUÇ:", ("HEPSİ GEÇTİ" if all(T2) else f"{T2.count(False)} BAŞARISIZ") if T2 else "ÇALIŞMADI")

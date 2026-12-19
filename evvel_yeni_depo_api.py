@@ -438,23 +438,37 @@ def bag_durumu(cur, bag: str) -> dict:
     return {"aktif": int(r.get("aktif") or 0), "iptal_ac": int(r.get("iptal_ac") or 0)}
 
 
-def hareket_iptal(cur, *, bag: str, sebep: str, hepsi_ya_hic: bool = False) -> dict:
+def hareket_iptal(cur, *, bag: str, sebep: str, hepsi_ya_hic: bool = False, net_konum: bool = False) -> dict:
     """PUBLIC: bir işlemin (bag) hareketlerini iptal eder (iz kalır). Fable S3 + Codex: ÜRÜN BAZINDA — o ürün o konumda hareketten
     SONRA sayıldıysa (sıra = kilit altındaki clock_timestamp) o satır kalır (stok sayımla kesinleşti); diğerleri iptal edilir.
     Dönüş {'iptal': n, 'sayimli': bool, 'kalan': [ad…]}.
     hepsi_ya_hic=True (adım 180 · Codex 6. tur): satırlardan BİRİ bile sayımla kesinleşmişse HİÇBİRİ iptal edilmez (iptal 0, sayimli True) —
-    birbirine bağlı üçlü (depo→bar · sayım · tüketim) yarım geri alınırsa bakiye bozulur."""
+    birbirine bağlı üçlü (depo→bar · sayım · tüketim) yarım geri alınırsa bakiye bozulur.
+    net_konum=True (adım 180 · canlıda görüldü: panelin günlük tezgâh sayımı her gün bar konumunu sayar; yalnız hepsi_ya_hic ile): bag'in
+    bir konumdaki NET etkisi sıfırsa (ör. bar: +12 −3 −9) o konumun sonraki sayımı bu iptalle değişmez → o konumda sayım engel değildir;
+    net etkisi olan konumda (ör. depo −12) sonradan onaylı sayım varsa hiçbiri iptal edilmez. Varsayılan (False) eski kural aynen."""
     depo_hazirla(cur)
     cur.execute("SELECT kaynak, hedef FROM ey_stok_hareket WHERE bag=%s AND NOT iptal AND yeni", (bag,))
     k0 = [dict(x) for x in cur.fetchall() or []]
     if not k0:
         return {"iptal": 0, "sayimli": False, "kalan": []}
     _konum_kilidi(cur, *{k for r in k0 for k in (r["kaynak"], r["hedef"]) if k.startswith("depo:") or k.startswith("bar:")})
-    cur.execute("SELECT id, urun_id, urun_ad, kaynak, hedef, zaman FROM ey_stok_hareket WHERE bag=%s AND NOT iptal AND yeni FOR UPDATE", (bag,))
+    cur.execute("SELECT id, urun_id, urun_ad, kaynak, hedef, zaman, adet FROM ey_stok_hareket WHERE bag=%s AND NOT iptal AND yeni FOR UPDATE", (bag,))
     rows = [dict(x) for x in cur.fetchall() or []]   # Codex: kilit ALTINDA yeniden oku
+    if net_konum and not hepsi_ya_hic:
+        raise ValueError("net_konum yalnız hepsi_ya_hic ile")   # yarım iptalde net hesabı geçersiz olur
+    net = {}
+    for r in rows:   # konum × ürün net etkisi (bu bag'in iptal edilecek satırları)
+        u = str(r["urun_id"])
+        net[(r["hedef"], u)] = net.get((r["hedef"], u), 0) + int(r["adet"])
+        net[(r["kaynak"], u)] = net.get((r["kaynak"], u), 0) - int(r["adet"])
     n, kalan, sil = 0, [], []
     for r in rows:
-        kon = [k for k in (r["kaynak"], r["hedef"]) if k.startswith("depo:") or k.startswith("bar:")]
+        kon = [k for k in (r["kaynak"], r["hedef"]) if (k.startswith("depo:") or k.startswith("bar:"))
+               and (not net_konum or net.get((k, str(r["urun_id"])), 0) != 0)]
+        if not kon:
+            sil.append(r["id"])
+            continue
         cur.execute("""SELECT 1 FROM ey_stok_sayim WHERE yeni AND durum='onaylandi' AND konum = ANY(%s) AND zaman > %s
                          AND satirlar @> %s::jsonb LIMIT 1""", (kon, r["zaman"], json.dumps([{"urun_id": str(r["urun_id"])}])))
         if cur.fetchone():   # bu ürün o konumda sonradan SAYILDI → stok kesinleşti, satır kalır

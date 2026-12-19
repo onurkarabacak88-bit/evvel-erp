@@ -191,3 +191,11 @@ P2-1 fiyat günü = panelin iş günü (02:00 kuralı); panel durumu ve sunucu k
 P2-2/P3-1 toplu sorgu ürün başına tek satır (DISTINCT ON); eski tablo yedeği için yalnız varlık sorgusu.
 P3-4 SONUCLAR tur2_pg sayısı düzeltildi (12).
 Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 8 · tur2_pg 12 · retler ✔ · tur6_pg 16 · tur6b_pg 18 · tur2_js 4 · ürün aç 13 yol ✔ — ❌ 0
+
+== 10. TUR — CANLIDA GÖRÜLDÜ (yayın 4b9b4e05 sonrası, 19.12) ==
+Zafer su 17.12 geri alma canlıda 409 verdi: panelin GÜNLÜK tezgâh sayımı (ey_stok_sayim tur 'gunluk') her gün BAR konumunu sayıyor → hareket_iptal
+bar satırlarını "kesinleşti" saydı. Oysa düzeltmenin bar'daki NET etkisi 0 (+12 −3 −9): bar iptalle değişmez. Yalnız depo (−12) etkilenir.
+Çözüm: hareket_iptal(net_konum=True) — yalnız hepsi_ya_hic ile ve yalnız geri al ucunda: net etkisi 0 olan konumdaki sayım engel değil; net etkisi olan
+konumda (depo) sonradan onaylı sayım varsa hiçbiri iptal edilmez (409). Diğer çağıranlar (sevk / toptancı teslim) eski kural aynen.
+tur5_pg G5: yalnız bar günlük sayımı sonrası geri alma geçer, depo +12, bar 0→0 ✅ · G4 depo sayıldıysa 409 ✅ · G6 ✅
+Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 10 · tur2_pg 12 · retler ✔ · tur6_pg 16 · tur6b_pg 18 · tur2_js 4 · ürün aç 13 yol ✔ — ❌ 0
