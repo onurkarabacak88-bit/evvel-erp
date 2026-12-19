@@ -178,7 +178,7 @@ def katalog(cur, hepsi: bool = False) -> List[dict]:
             "kdv_oran": float(u["kdv_oran"]) if u.get("kdv_oran") is not None else None, "aktif": u["aktif"],
             "fatura_birim": u.get("fatura_birim") or u["birim"], "sayim_ici": u.get("sayim_ici"), "fatura_ici": u.get("fatura_ici"),
             "takip": u.get("takip") or "sayim", "panel_sayim": bool(u.get("panel_sayim")), "koli_ad": u.get("koli_ad"),
-            "girisler": girdi_birimleri(u)})
+            "girisler": girdi_birimleri(u), "fiyat_birimleri": fiyat_birimleri(u)})
     return [{"id": k["id"], "ad": k["ad"], "emoji": k.get("emoji"), "aktif": k["aktif"], "urunler": by_k.get(k["id"], [])} for k in kats]
 
 
@@ -222,6 +222,19 @@ def girdi_birimleri(u: dict) -> List[dict]:
         ka = (u or {}).get("koli_ad") or "koli"
         if ka not in (b, TANE):
             out.append({"kod": ka, "ad": ka, "carpan": ki, "bolen": 1})
+    return out
+
+
+def fiyat_birimleri(u: dict) -> List[dict]:
+    """PUBLIC — fiyatın yazılabileceği birimler: giriş birimleri + faturadaki birim (katalogdaki TEK katsayıyla). Fiyat öğrenme ve ekran
+    seçicisi BUNU kullanır (Codex 2. tur P1-2: miktar ve fiyat aynı ambalaj için farklı katsayı kullanmasın)."""
+    out = list(girdi_birimleri(u))
+    fb = (u or {}).get("fatura_birim")
+    if fb and fb not in {g["kod"] for g in out} and fb != (u or {}).get("birim"):
+        if fb == "adet" and (u or {}).get("sayim_ici"):
+            out.append({"kod": "adet", "ad": "tane", "carpan": 1, "bolen": int(u["sayim_ici"])})
+        elif (u or {}).get("fatura_ici"):
+            out.append({"kod": fb, "ad": fb, "carpan": int(u["fatura_ici"]), "bolen": 1})
     return out
 
 
@@ -325,36 +338,36 @@ def _ayni_ad(cur, kategori_id: str, ad: str, haric: Optional[str]) -> None:
             raise HTTPException(409, f"Bu kategoride aynı adlı ürün var: {dict(r)['ad']}")
 
 
-def _cevrim(birim: str, koli_ici, fatura_birim, sayim_ici, fatura_ici):
-    """Sayım / fatura birimi kuralı (tek yer). Döner: (fatura_birim, sayim_ici, fatura_ici) — aynı birimse üçü boş.
-    Faturada KOLİ geliyorsa çevrim koli bilgisinden türer (Fable: aynı bilgi iki yerde tutulup çelişmesin)."""
+def _cevrim(birim: str, koli_ici, fatura_birim, sayim_ici, fatura_ici, koli_ad: Optional[str] = None):
+    """Sayım / fatura birimi kuralı (tek yer). Döner: (fatura_birim, sayim_ici, fatura_ici).
+    adım 181 (Codex 2. tur P1-2/P2-3) — HER fatura birimi için TEK katsayı:
+      · fatura = sayım birimi → çevrim yok · fatura = 'adet' (tane faturası) → çevrim = sayim_ici (1 sayım biriminde kaç tane) ŞART
+      · fatura = ürünün ambalajı (koli_ad; boşsa 'koli') → çevrim = koli_ici (ayrı fatura_ici girilip farklıysa 400 — iki katsayı olmaz)
+      · başka ambalaj → fatura_ici ŞART (fiziksel tane içi onun yerine geçmez)
+    sayim_ici her durumda yalnız '1 sayım biriminde kaç tane' (giriş çevrimi) olarak da tutulur."""
     if birim not in BIRIMLER:
         raise HTTPException(400, "Sayım birimi: " + " / ".join(BIRIMLER))
+    for v, ad in ((sayim_ici, "1 birimde kaç tane"), (fatura_ici, "Fatura çevrimi")):
+        if v is not None and not 2 <= int(v) <= 100000:
+            raise HTTPException(400, f"{ad}: 2 ya da daha fazla")
+    tane = int(sayim_ici) if sayim_ici and birim != "adet" else None
     if fatura_birim in (None, "", birim):
-        # adım 181: 'sayim_ici' = 1 sayım biriminde kaç TANE (giriş çevrimi) — faturası aynı birimde olsa da tutulur (Eldiven kutu ×100)
-        if sayim_ici is not None and not 2 <= int(sayim_ici) <= 100000:
-            raise HTTPException(400, "1 birimde kaç tane: 2 ya da daha fazla")
-        return None, (int(sayim_ici) if sayim_ici and birim != "adet" else None), None
+        return None, tane, None
     if fatura_birim not in FATURA_BIRIMLER:
         raise HTTPException(400, "Faturadaki birim: " + " / ".join(FATURA_BIRIMLER))
-    if fatura_birim == "koli":
-        if not koli_ici:
-            raise HTTPException(400, f"Faturada koli geliyor — '1 koli kaç {birim}' yaz")
-        # Codex P2-4: koli faturası fiziksel tane içini SİLMEZ (100'lü paket, 12 paketlik koli, koli faturası birlikte)
-        if sayim_ici is not None and not 2 <= int(sayim_ici) <= 100000:
-            raise HTTPException(400, "1 birimde kaç tane: 2 ya da daha fazla")
-        return "koli", (int(sayim_ici) if sayim_ici and birim != "adet" else None), int(koli_ici)
-    for v in (sayim_ici, fatura_ici):
-        if v is not None and not 2 <= int(v) <= 100000:
-            raise HTTPException(400, "Çevrim sayısı 2 ya da daha fazla olmalı")
-    if fatura_birim == "adet":   # fatura TANE fiyatı → 1 sayım biriminde kaç tane ŞART (çevrim = sayim_ici)
-        if not sayim_ici:
+    if fatura_birim == "adet":   # fatura TANE fiyatı → 1 sayım biriminde kaç tane ŞART
+        if not tane:
             raise HTTPException(400, f"Faturada tane geliyor — '1 {birim} kaç tane' yaz")
-        return "adet", int(sayim_ici), None
-    if not fatura_ici and not sayim_ici:
+        return "adet", tane, None
+    if koli_ici and fatura_birim == (koli_ad or "koli"):   # ürünün kendi ambalajı — katsayı koli_ici'den (TEK)
+        if fatura_ici and int(fatura_ici) != int(koli_ici):
+            raise HTTPException(400, f"Faturadaki {fatura_birim} {fatura_ici} {birim} diyorsun, ambalaj {koli_ici} {birim} — ikisi aynı olmalı")
+        return fatura_birim, tane, int(koli_ici)
+    if fatura_birim == "koli" and not fatura_ici:
+        raise HTTPException(400, f"Faturada koli geliyor — '1 koli kaç {birim}' yaz")
+    if not fatura_ici:
         raise HTTPException(400, f"Faturada '{fatura_birim}' geliyor: '1 {fatura_birim} kaç {birim}' yaz")
-    # fatura başka bir ambalaj: çevrim fatura_ici (1 fatura birimi = N sayım birimi); sayim_ici yalnız fiziksel tane bilgisi kalabilir
-    return fatura_birim, (int(sayim_ici) if sayim_ici and birim != "adet" else None), (int(fatura_ici) if fatura_ici else None)
+    return fatura_birim, tane, int(fatura_ici)
 
 
 def _kdv_koli(kdv_oran, koli_ici) -> None:
@@ -386,7 +399,7 @@ def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[in
     ad = " ".join(str(ad or "").split())[:120]
     if len(ad) < 2:
         raise HTTPException(400, "Ürün adı en az 2 harf")
-    fatura_birim, sayim_ici, fatura_ici = _cevrim(birim, koli_ici, fatura_birim, sayim_ici, fatura_ici)
+    fatura_birim, sayim_ici, fatura_ici = _cevrim(birim, koli_ici, fatura_birim, sayim_ici, fatura_ici, koli_ad)
     if takip not in TAKIPLER:
         raise HTTPException(400, "Takip: " + " / ".join(TAKIPLER))
     _kdv_koli(kdv_oran, koli_ici)
@@ -496,7 +509,7 @@ def _dogrula(b: UrunBody) -> None:
     if b.koli_ici is not None and not 2 <= int(b.koli_ici) <= 10000:
         raise HTTPException(400, "1 koli kaç adet? (2 ya da daha fazla; koliyle gelmiyorsa boş bırak)")
     _kdv_koli(b.kdv_oran, b.koli_ici)
-    b.fatura_birim, b.sayim_ici, b.fatura_ici = _cevrim(b.birim, b.koli_ici, b.fatura_birim, b.sayim_ici, b.fatura_ici)
+    b.fatura_birim, b.sayim_ici, b.fatura_ici = _cevrim(b.birim, b.koli_ici, b.fatura_birim, b.sayim_ici, b.fatura_ici, b.koli_ad)
     if b.takip not in TAKIPLER:
         raise HTTPException(400, "Takip: " + " / ".join(TAKIPLER))
 

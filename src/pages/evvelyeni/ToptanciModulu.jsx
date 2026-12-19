@@ -485,7 +485,7 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
   useEffect(() => {
     api('/evvel-yeni/urun/katalog').then((r) => setUrunler(Object.fromEntries((r.kategoriler || []).flatMap((x) => x.urunler.map((u) => [u.id, u]))))).catch(() => {});
   }, []);
-  const gs = (uid) => girisler(urunler[uid]);
+  const gs = (uid) => (urunler[uid]?.fiyat_birimleri?.length ? urunler[uid].fiyat_birimleri : girisler(urunler[uid]));   // Codex 2. tur P1-2: sunucunun fiyat birimleri (TEK katsayı)
   const birimG = (uid) => gs(uid).find((g) => g.kod === fb[uid]) || gs(uid)[0];
   const fiyat = (uid) => { const n = sayiTR(f[uid], null); const k = sayiTR(kdv, 0) || 0; return n > 0 ? Math.round(n * (1 + k / 100) * 100) / 100 : null; };
   // GÖSTERİM: sayım birimi fiyatı (kaydedilen sunucunun hesabı)

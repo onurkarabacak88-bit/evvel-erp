@@ -758,7 +758,7 @@ function DepoSayim({ onToast }) {
       ? { urun_id, sayilan: toplamGoster(byId[urun_id], d)?.deger ?? null, miktar: parcalar(byId[urun_id], d) }
       : { urun_id, miktar: parcalar(byId[urun_id], d) })).filter((x) => x.miktar).map((x) => (v.evren === 'eski' ? { urun_id: x.urun_id, sayilan: x.sayilan } : x));
     if (!satirlar.length) { onToast?.('En az bir ürün say'); return; }
-    const ozetler = satirlar.slice(0, 6).map((x) => `${byId[x.urun_id]?.ad}: ${x.miktar.map((p) => `${p.adet} ${p.birim}`).join(' + ')}`);
+    const ozetler = satirlar.slice(0, 6).map((x) => `${byId[x.urun_id]?.ad}: ${x.miktar ? x.miktar.map((p) => `${p.adet} ${p.birim}`).join(' + ') : `${x.sayilan} ${byId[x.urun_id]?.birim || ''}`}`);   // Codex 2. tur P2-4: eski katalogda miktar yok
     if (!(await sor({ soru: `${k?.ad} · ${satirlar.length} ürün ${acilis ? 'AÇILIŞ SAYIMI' : 'sayımı'} olarak kaydedilsin mi?`,
       ipucu: ozetler.join(' · ') + (satirlar.length > 6 ? ` · +${satirlar.length - 6} ürün` : ''), tamam: 'Kaydet' }))) return;
     setMesgul(true);

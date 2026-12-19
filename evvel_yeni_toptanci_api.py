@@ -920,12 +920,12 @@ def kalem_fiyat_yaz(cur, tid: str, body: KalemFiyatBody, kim: str, dene: bool = 
     idler = [str(f.urun_id) for f in body.fiyatlar]
     if len(set(idler)) != len(idler):
         raise HTTPException(400, "Aynı ürün iki kez yazılmış")
-    bil = urun_bilgi(cur, idler)
+    bil = urun_bilgi(cur, idler, kilit=not dene)   # Codex 2. tur P2-1: kayıtta katalog katsayısı işlem bitene dek değişmez
     yok = [i for i in idler if i not in bil]
     if yok:
         raise HTTPException(400, f"Ürün yeni katalogda yok ({len(yok)}) — listeyi yenile")
     fiyat, girilen = {}, {}
-    from evvel_yeni_urun_api import girdi_birimleri
+    from evvel_yeni_urun_api import fiyat_birimleri as girdi_birimleri   # giriş birimleri + fatura birimi (TEK katsayı)
     for f in body.fiyatlar:
         b = _kurus(f.birim)
         u_ = bil[str(f.urun_id)]

@@ -2065,9 +2065,9 @@ def _urun_sayim_durum(cur, sube_id: str) -> Optional[dict]:
                 "dk": il["dk"], "durum": r["durum"], "mesaj": r.get("mesaj")}
     _gb = __import__("evvel_yeni_urun_api").urun_bilgi(cur, [str(u.get("id")) for u in g.get("urunler") or [] if u.get("id")])
     return {"onay_id": r["id"], "konum": konum, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "kapsam": g.get("kapsam"),
-            "not": g.get("not"), "urunler": [{**{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici")},
-                                              "girisler": (_gb.get(str(u.get("id"))) or {}).get("girisler"),   # adım 181: güncel katalogdan
-                                              "paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))} for u in g.get("urunler") or []],
+            # Codex 2. tur P2-2: görevde yalnız ürün kimliği / adı sabit — birim, tane içi, giriş birimleri ve eşik AYNI güncel katalog kaydından
+            "not": g.get("not"), "urunler": [{"id": u.get("id"), "ad": u.get("ad"), **_guncel_birim(cur, konum, _gb.get(str(u.get("id"))), u)}
+                                             for u in g.get("urunler") or []],
             "gonderildi": g.get("sayilan") is not None, "sayilan": g.get("sayilan") if r["durum"] == "hata" else None,
             "durum": r["durum"], "mesaj": r.get("mesaj")}
 
@@ -2662,15 +2662,23 @@ def _us_telefon(cur, oid: str, p: dict, kilit: bool = False) -> tuple:
     return r, g
 
 
+def _guncel_birim(cur, konum: str, gb: Optional[dict], u: dict) -> dict:
+    """adım 181 · Codex 2. tur P2-2 — açık sayım görevindeki ürünün birim bilgisi GÜNCEL katalogdan (yoksa görevdeki kopya)."""
+    k = gb or u
+    out = {"birim": k.get("birim"), "sayim_ici": k.get("sayim_ici"), "koli_ad": k.get("koli_ad"), "koli_ici": k.get("koli_ici"),
+           "girisler": (gb or {}).get("girisler"), "birim_teyit": (gb or {}).get("birim_teyit")}
+    out["paket_esik"] = konum_paket_esik(cur, konum, out["birim"], out["sayim_ici"]) if cur is not None else u.get("paket_esik")
+    return out
+
+
 def _us_gorunum(r: dict, g: dict, p: dict, sube_ad: Optional[str], cur=None) -> dict:
     il = _us_ilerleme(g)
     ben = il["ustlenen_id"] == p["id"]
     konum = g.get("konum") or ""
     _gb = __import__("evvel_yeni_urun_api").urun_bilgi(cur, [str(u.get("id")) for u in g.get("urunler") or []]) if cur is not None else {}
     return {"oid": r["id"], "sube_ad": sube_ad, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "not": g.get("not"),
-            "urunler": [{**{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici", "kategori", "paket_esik")},
-                         **({"paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))} if cur is not None else {}),
-                         "girisler": (_gb.get(str(u.get("id"))) or {}).get("girisler")}   # adım 181: birimli giriş (güncel katalog)
+            # Codex 2. tur P2-2: birim / tane içi / giriş birimleri / eşik TEK güncel katalog kaydından (görevdeki eski kopya değil)
+            "urunler": [{"id": u.get("id"), "ad": u.get("ad"), "kategori": u.get("kategori"), **_guncel_birim(cur, konum, _gb.get(str(u.get("id"))), u)}
                         for u in g.get("urunler") or []],   # adım 175d: istek anındaki eşik değil GÜNCEL kural (açık sayım da düzelsin)
             "sayilan": (g.get("sayilan") or {}) if ben else {},   # yalnız üstlenene (devralan kaldığı yerden sürdürür) — başkasına rakam yok
             "giris": (g.get("giris") or {}) if ben else {},   # adım 181: kutularda personelin yazdığı birimli hâl

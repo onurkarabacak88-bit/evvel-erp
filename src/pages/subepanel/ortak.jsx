@@ -237,7 +237,7 @@ export function acilisAd(k) { const x = Number(k || 0); return x >= 50 ? 'fişek
 export function AcilisDugmesi({ u, ekle }) {
   const k = Number(u?.koli_ici || 0);
   if (k <= 1 || (u?.birim || 'adet') !== 'adet') return null;
-  return <button type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13, whiteSpace: 'nowrap' }} onClick={() => ekle(k)}>+1 {acilisAd(k)} ({k})</button>;
+  return <button type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13, whiteSpace: 'nowrap' }} onClick={() => ekle(k)}>+1 {u?.koli_ad || acilisAd(k)} ({k})</button>;
 }
 export function birimAciklama(u, n) {
   const b = u?.birim || 'adet';
@@ -245,7 +245,7 @@ export function birimAciklama(u, n) {
   if (!x) return '';
   if (b !== 'adet' && u?.sayim_ici) return `${x} ${b} = ${x * u.sayim_ici} tane`;
   const k = Number(u?.koli_ici || 0);
-  if (k > 1) { const ad = acilisAd(k); const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
+  if (k > 1) { const ad = u?.koli_ad || acilisAd(k);   // Codex 2. tur P2-5: katalogdaki ambalaj adı önce const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
     return `${x} adet = ${tam ? `${tam} ${ad}` : ''}${tam && art ? ' + ' : ''}${art ? `${art} tane` : ''}`; }
   return '';
 }

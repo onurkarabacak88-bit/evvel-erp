@@ -27,10 +27,15 @@ export const parcalar = (u, deger) => {
   return p.length ? p : null;
 };
 
-// Geçersiz yazım (harf, eksi, kesir) var mı — gönderimden önce yakalanır.
-export const gecersizMi = (u, deger) => girisler(u).some((g) => {
+// Katalogdan kalkmış bir birimde DOLU değer (eski taslak: "1 paket + 100 tane", sonra tane kaldırıldı) — sessizce atılmaz (Codex 2. tur P1-1)
+export const kayipBirimler = (u, deger) => {
+  const var_ = new Set(girisler(u).map((g) => g.kod));
+  return Object.entries(deger || {}).filter(([k, v]) => !var_.has(k) && String(v ?? '').trim() !== '' && String(v).trim() !== '0').map(([k]) => k);
+};
+// Geçersiz yazım (harf, eksi, kesir, çok uzun) ya da kayıp birim var mı — gönderimden önce yakalanır.
+export const gecersizMi = (u, deger) => kayipBirimler(u, deger).length > 0 || girisler(u).some((g) => {
   const s = String(deger?.[g.kod] ?? '').trim();
-  return s !== '' && tamSayi(s) === null;
+  return s !== '' && (tamSayi(s) === null || s.length > 9);
 });
 
 // GÖSTERİM toplamı (sayım biriminde). Tam karşılığı yoksa {tam: false}. Kaydedilen sayı DEĞİL — sunucu yeniden hesaplar.

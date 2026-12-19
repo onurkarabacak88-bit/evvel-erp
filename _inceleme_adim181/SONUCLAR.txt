@@ -1,2 +1,18 @@
 ADIM 181 — 2026-12-19
 t1_pg ✅15 · t2_pg ✅11 · t3_js ✅7 · adım 180 takımı: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 10 · tur2_pg 12 · tur6_pg 16 · tur6b_pg 18 · retler ✔ · ürün aç 13 yol ✔ · tur2_js 4 — ❌ 0
+
+== 2. TUR — Codex 1. tur (9fb523fc) → 0f3b6b99 ==
+P1-1 kesir/bool/eksi/metin: parça adet_oku → 400 · P2-2 ÇEVRİLMİŞ toplam ≤ 99.999 · P1-2 ekranda kayıp birim gönderimi durdurur
+P1-3 çevrim okuması urun_bilgi(kilit=True) FOR SHARE · P1-4 telefon/QR son yazım 'giris'ten güncel katalogla · P2-1 çelişen ikili 400
+P2-3 ham yazım korunur · P2-4 koli faturası tane içini korur · P2-5 etiket düzeltme fatura kilidi · P2-6 teyit korunur · P2-7/P2-8 ambalaj adı
+P3-1 tedarikçi izi sunucudan · P3-2 fiyat önizlemesi kuruş · P3-3 eski katalog toplam · Sahip: tek ürün sayım isteği (iz penceresi)
+
+== 3. TUR — Codex 2. tur (43f2b980) ==
+P1-1 karma taslakta katalogdan kalkmış birimdeki DOLU değer: kayipBirimler → gecersizMi, MiktarGir uyarı + "sil"; gönderim durur (t3_js)
+P1-2 / P2-3 _cevrim TEK katsayı: fatura = ürünün ambalajı → koli_ici'den (farklı sayı 400); başka ambalaj fatura_ici ŞART; tane faturası sayim_ici ŞART
+     fiyat_birimleri(u) = giriş birimleri + fatura birimi (aynı katsayı) → fiyat öğrenme + ekran seçici bunu kullanır (t5 Y2/Y5/Y6)
+P2-1 kalem_fiyat_yaz kayıtta urun_bilgi(kilit=True) — iki bağlantıyla: katalog değişikliği bekler (t5 P2-1)
+P2-2 açık sayım görevi: birim / tane içi / ambalaj / giriş birimleri / eşik TEK güncel kayıttan (_guncel_birim) (t5 P2-2)
+P2-4 eski katalog onay özeti (miktar yok) düzeldi · P2-5 ortak açıklamalar önce koli_ad · P3-1 kırpma yok, uzun giriş kırmızı
+P3-2 (sipariş / sevk birimli iz) — bilerek dokunulmadı: stok ve iz sayım birimindedir, birimli iz sayım / Ürün Aç / kabul / teslimde var
+t1 15 · t2 11 · t4 19 · t5 7 · t3_js 10 · adım 180 takımı aynen — ❌ 0

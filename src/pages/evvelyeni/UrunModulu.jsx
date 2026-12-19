@@ -37,7 +37,8 @@ export default function UrunModulu({ onToast }) {
         // adım 181: 'sayim_ici' = 1 sayım biriminde kaç TANE (giriş çevrimi: personel tane de yazabilir) — fatura farklı birimdeyse çevrim
         // Codex P2-4: fiziksel tane içi (sayim_ici) fatura çevriminden BAĞIMSIZ; fatura tane ise çevrim odur, başka ambalajsa fatura_ici
         sayim_ici: form.birim !== 'adet' && form.tane_ici ? Number(form.tane_ici) : null,
-        fatura_ici: farkli && !['koli', 'adet'].includes(form.fatura_birim) && form.cevrim ? Number(form.cevrim) : null,
+        // Codex 2. tur P1-2: fatura ürünün ambalajıysa katsayı ambalajdan (sunucu türetir) — ikinci sayı gönderilmez
+        fatura_ici: farkli && form.fatura_birim !== 'adet' && !(form.koliyle && form.fatura_birim === (form.koli_ad || 'koli')) && form.cevrim ? Number(form.cevrim) : null,
         takip: form.takip || 'sayim', panel_sayim: !!form.panel_sayim,
         // Codex P2-6: kutu işaretli değilse teyit GÖNDERİLMEZ — sunucu birim alanı değişmedikçe mevcut teyidi korur
         koli_ad: form.koliyle ? (form.koli_ad || 'koli') : null, ...(form.teyit_ver ? { teyit: true } : {}),
@@ -121,9 +122,9 @@ export default function UrunModulu({ onToast }) {
             {form.koliyle && <label style={{ display: 'grid', gap: 4, fontSize: 13 }}>1 {form.koli_ad || 'koli'} kaç {form.birim}?<input style={alan} inputMode="numeric" value={form.koli_ici} onChange={(e) => setForm((f) => ({ ...f, koli_ici: e.target.value.replace(/\D/g, '') }))} /></label>}
             <label style={{ display: 'grid', gap: 4, fontSize: 13 }}>Faturada nasıl geliyor?<select style={alan} value={form.fatura_birim} onChange={(e) => setForm((f) => ({ ...f, fatura_birim: e.target.value }))}>
               {(v.fatura_birimleri || ['adet']).map((b) => <option key={b} value={b}>{b}{b === form.birim ? ' (sayımla aynı)' : ''}</option>)}</select></label>
-            {form.fatura_birim === 'koli' && form.fatura_birim !== form.birim && <div style={{ fontSize: 12.5, color: R.metin2 }}>Faturada koli: çevrim yukarıdaki "1 koli kaç {form.birim}" bilgisinden alınır{form.koliyle ? '' : ' — "Koliyle gelir"i işaretle'}.</div>}
+            {form.koliyle && form.fatura_birim === (form.koli_ad || 'koli') && form.fatura_birim !== form.birim && <div style={{ fontSize: 12.5, color: R.metin2 }}>Faturada {form.fatura_birim}: çevrim yukarıdaki "1 {form.koli_ad || 'koli'} kaç {form.birim}" bilgisinden alınır.</div>}
             {form.fatura_birim === 'adet' && form.birim !== 'adet' && <div style={{ fontSize: 12.5, color: R.metin2 }}>Faturada tane fiyatı: çevrim yukarıdaki "1 {form.birim} içinde kaç tane" bilgisinden alınır.</div>}
-            {form.fatura_birim !== form.birim && !['koli', 'adet'].includes(form.fatura_birim) && (
+            {form.fatura_birim !== form.birim && form.fatura_birim !== 'adet' && !(form.koliyle && form.fatura_birim === (form.koli_ad || 'koli')) && (
               <label style={{ display: 'grid', gap: 4, fontSize: 13 }}>1 {form.fatura_birim} içinde kaç {form.birim} var?
                 <input style={alan} inputMode="numeric" placeholder="sayı" value={form.cevrim} onChange={(e) => setForm((f) => ({ ...f, cevrim: e.target.value.replace(/\D/g, '') }))} /></label>
             )}
@@ -137,7 +138,7 @@ export default function UrunModulu({ onToast }) {
             {form.id && <label style={{ fontSize: 13 }}><input type="checkbox" checked={!form.aktif} onChange={(e) => setForm((f) => ({ ...f, aktif: !e.target.checked }))} /> Artık kullanılmıyor (pasif — geçmişi korunur)</label>}
             <label style={{ fontSize: 13, fontWeight: 700 }}><input type="checkbox" checked={!!form.teyit_ver} onChange={(e) => setForm((f) => ({ ...f, teyit_ver: e.target.checked }))} /> Ürünü / faturayı gördüm — birim ve içerik DOĞRU (teyit)</label>
             {!form.teyit_ver && <div style={{ fontSize: 12.5, color: R.amber }}>{form.teyit ? 'Birim / içerik değişirse teyit düşer.' : 'Teyit edilmezse ekranlarda "birimi teyit edilmedi" uyarısı çıkar.'}</div>}
-            <div style={{ display: 'flex', gap: 8 }}><Dugme ana disabled={mesgul || !form.ad.trim() || (form.koliyle && Number(form.koli_ici) < 2) || (form.id && form.ilk_birim && form.birim !== form.ilk_birim && form.etiket && (form.sebep || '').trim().length < 5) || (form.fatura_birim !== form.birim && (form.fatura_birim === 'koli' ? !(form.koliyle && Number(form.koli_ici) >= 2)
+            <div style={{ display: 'flex', gap: 8 }}><Dugme ana disabled={mesgul || !form.ad.trim() || (form.koliyle && Number(form.koli_ici) < 2) || (form.id && form.ilk_birim && form.birim !== form.ilk_birim && form.etiket && (form.sebep || '').trim().length < 5) || (form.fatura_birim !== form.birim && (form.koliyle && form.fatura_birim === (form.koli_ad || 'koli') ? Number(form.koli_ici) < 2
               : form.fatura_birim === 'adet' ? Number(form.tane_ici) < 2 : Number(form.cevrim) < 2))} onClick={kaydet}>Kaydet</Dugme>
               <Dugme disabled={mesgul} onClick={() => setForm(null)}>Vazgeç</Dugme></div>
         </Pencere>
