@@ -87,4 +87,45 @@ t("E3", "gider tabanı: Ürün Aç 1 kutu (15.797 ₺ → 157,97 ₺)", ac == 1,
 d3 = D.ac_adet_duzelt(k, "sube-tema", "2026-12-13", "Eldiven", 100, 1, iz, yaz=False); d4 = D.sayim_adet_duzelt(k, "depo:sube-tema", "2026-12-14", "Eldiven", 99, 0, iz, yaz=False)
 t("E4", "ikinci koşu: 'zaten' (çift düzeltme yok)", d3["durum"] == "zaten" and d4["durum"] == "zaten", f"{d3} · {d4}")
 c.rollback()
+# 7. tur P1-2: ters yönlü sayım (konum → dışarı:sayim) ve aynı adlı BAŞKA kimlik eşleşmez
+yaz("sayim:ters", "sayim", 99, "depo:sube-tema", "dışarı:sayim", date(2026, 12, 15))
+d5 = D.sayim_adet_duzelt(k, "depo:sube-tema", "2026-12-15", "Eldiven", 99, 0, iz, yaz=False)
+t("E5", "ters yönlü sayım çıkışı eşleşmez ('yok')", d5["durum"] == "yok", str(d5))
+D._yaz(k, [("ac:baska", "ac", "baska-eldiven", "Eldiven", 100, "depo:sube-tema", "dışarı:tuketim", date(2026, 12, 16), datetime(2026, 12, 16), "t", "", "ac:baska")], yeni=True)
+d6 = D.ac_adet_duzelt(k, "sube-tema", "2026-12-16", "Eldiven", 100, 1, iz, yaz=False, urun_id="fab-eldiven")
+d7 = D.ac_adet_duzelt(k, "sube-tema", "2026-12-16", "Eldiven", 100, 1, iz, yaz=False)
+t("E6", "kimlik verilince aynı adlı başka ürün eşleşmez · kimliksiz eski satırlar aynen", d6["durum"] == "yok" and d7["durum"] == "bulundu", f"{d6} · {d7}")
+c.rollback()
+# 7. tur P2-2/P2-3: elle fiyat kaldırıldı → toptancı · gelecekteki fiyat bugünü belirlemez (eski tablo da devreye girmez)
+gecmis("kapak", "toptanci", 5000, bugun - timedelta(days=20), datetime.now() - timedelta(days=20))
+gecmis("kapak", "elle", 6000, bugun - timedelta(days=10), datetime.now() - timedelta(days=10))
+gecmis("kapak", "elle", None, bugun - timedelta(days=2), datetime.now() - timedelta(days=2))   # elle kaldırıldı
+gecmis("yenisi", "elle", 70000, bugun + timedelta(days=3), datetime.now())
+v2 = dict(e_vals); v2["urun_id"] = "yenisi"; v2["birim"] = 70000
+k.execute(f"INSERT INTO ey_urun_fiyat ({', '.join(v2)}) VALUES ({', '.join(['%s'] * len(v2))})", tuple(v2.values())); c.commit()
+f2 = TP.guncel_fiyatlar(k, ["kapak", "yenisi"]); c.commit()
+tek = {u: (TP.fiyat_bilgi(k, u) or {}).get("kurus") for u in ("kapak", "yenisi", "eldiven", "espresso", "su")}; c.commit()
+t("F5", "elle kaldırılınca toptancı fiyatı · gelecekte geçerli fiyat bugün yok (eski tablo devreye girmez)", f2 == {"kapak": 5000}, str(f2))
+t("F6", "toplu fiyat = tek fiyat kuralı (fiyat_bilgi) her üründe", all(TP.guncel_fiyatlar(k, [u]).get(u) == tek[u] for u in tek), str(tek))
+c.rollback()
+# Uçtan uca: gerçek gider/urun-ac-duzelt (yalnız Tema Eldiven satırları; kimlikli) — kuru, yaz, ikinci koşu
+import evvel_yeni_gider_api as G, evvel_yeni_cekirdek as CK
+from fastapi import HTTPException as _H
+G.db = _db; G._aktor = lambda cur, j: "sahip-test"; CK.arsiv_yaz = lambda *a, **kw: None
+k.execute("DELETE FROM ey_stok_hareket"); c.commit()
+yaz("giris:1", "giris", 11, "dışarı:toptanci", "depo:sube-tema", date(2026, 11, 27))
+yaz("panel:ac:sube-tema:x:0", "ac", 100, "depo:sube-tema", "dışarı:tuketim", date(2026, 12, 13))
+yaz("sayim:tema:14", "sayim", 99, "dışarı:sayim", "depo:sube-tema", date(2026, 12, 14), "Sayım — defter -89, sayılan 10")
+c.commit()
+G.URUN_AC_DUZELTME_YENI = tuple(x for x in G.URUN_AC_DUZELTME_YENI if x[2] == "Eldiven")
+G.URUN_AC_SAYIM_DUZELTME = tuple(x for x in G.URUN_AC_SAYIM_DUZELTME if x[2] == "Eldiven")
+G.URUN_AC_DUZELTME_YENI = tuple(x[:6] + ("fab-eldiven",) for x in G.URUN_AC_DUZELTME_YENI)   # test kimliği
+G.URUN_AC_SAYIM_DUZELTME = tuple(x[:6] + ("fab-eldiven",) for x in G.URUN_AC_SAYIM_DUZELTME)
+r1 = G.urun_ac_duzelt(kuru=True, x_evvel_oturum="j")
+t("U1", "kuru koşu: 2 satır planlandı, hiçbir şey yazılmadı", len(r1["duzeltilecek"]) == 2 and bakiye() == 10, str(r1["duzeltilecek"]))
+r2 = G.urun_ac_duzelt(kuru=False, x_evvel_oturum="j")
+k.execute("SELECT tur, adet FROM ey_stok_hareket WHERE urun_ad='Eldiven' AND tur IN ('ac','sayim') ORDER BY tur"); rr = [(x["tur"], x["adet"]) for x in k.fetchall()]; c.commit()
+t("U2", "yazma: ac 1 · sayım 0 · defter 10", rr == [("ac", 1), ("sayim", 0)] and bakiye() == 10, str(rr))
+r3 = G.urun_ac_duzelt(kuru=False, x_evvel_oturum="j")
+t("U3", "ikinci koşu: ikisi de 'zaten', yazım yok", len(r3["zaten_duzeltilmis"]) == 2 and not r3.get("duzeltilen") and not r3.get("duzeltilecek"), str(r3))
 print("SONUÇ:", "HEPSİ GEÇTİ" if all(T) else f"{T.count(False)} BAŞARISIZ")

@@ -637,7 +637,8 @@ def _ae_yoksaylar(cur) -> set:
     from evvel_yeni_cekirdek import ayar_oku
     try:
         with savepoint(cur, "sp_bar_ae_yoksay_oku"):
-            v = json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]")
+            ham = ayar_oku(cur, _AE_YOKSAY)
+            v = [] if ham is None else json.loads(ham)   # Codex 7. tur P2-4: boş metin artık boş liste sayılmaz (ayrıştırılamaz → 503)
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):   # Codex 6. tur P2-2: geçerli JSON ama yanlış tip
             raise ValueError(f"karar listesi biçimi bozuk ({type(v).__name__})")
         return set(v)
@@ -650,7 +651,11 @@ def _ae_karar_ekle(cur, anahtar: str, kim: str) -> None:
     """Tek karar ekle — kilit altında yeniden oku (eşzamanlı kayıp yok), tarihle temizle (alfabetik kesme yok)."""
     from evvel_yeni_cekirdek import ayar_oku, ayar_yaz, is_gunu
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ayar:{_AE_YOKSAY}",))
-    v = json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]")
+    try:
+        ham = ayar_oku(cur, _AE_YOKSAY)
+        v = [] if ham is None else json.loads(ham)
+    except ValueError:
+        v = None   # Codex 7. tur P2-5: bozuk JSON da 503 (ayrıştırma istisnası sızmasın)
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
         raise HTTPException(503, "Ürün aç kararları bozuk — merkeze haber ver")   # bozuk listeyi ezip kararları silme
     yok = set(v)
@@ -859,6 +864,7 @@ class AcEksikBody(BaseModel):
     sebep: Optional[str] = None   # adım 180 (yalnız düşüm geri al): neden geri alındı
     beklenen_eksik: Optional[int] = None   # adım 180 (yalnız düş): ekranın gördüğü eksik — değiştiyse 409 (eski ekran kararı yazılmaz)
     beklenen_oneri: Optional[int] = None   # adım 180 · 4. tur: ekranın gördüğü öneri — değiştiyse 409
+    kusak: Optional[int] = None   # adım 180 · 7. tur (yalnız geri al): hangi düzeltme geri alınıyor (0 = ilk düşüm, 1 = geri alınıp yeniden…)
 
 
 def _ae_kim(cur, x_evvel_oturum) -> str:
@@ -954,6 +960,13 @@ def ac_eksik_dus_geri_al(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(
         kim = _ae_kim(cur, x_evvel_oturum)
         from evvel_yeni_depo_api import hareket_iptal
         an = _ae_anahtar(b.sube_id, gun_s, b.urun_id)
+        from evvel_yeni_depo_api import konum_kilitle, bag_durumu
+        konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")   # Codex 7. tur P1-1: kuşak kontrolü ile iptal AYNI kilit altında
+        bd = bag_durumu(cur, f"ac_eksik:{an}")
+        if b.kusak is None:
+            raise HTTPException(400, f"Hangi düzeltme geri alınıyor? (kusak — şu an etkin: {bd['iptal_ac']})")
+        if bd["aktif"] and int(b.kusak) != bd["iptal_ac"]:   # eski istek, sonradan yazılmış YENİ kuşağı iptal etmesin
+            raise HTTPException(409, f"Bu düzeltme değişti (etkin kuşak {bd['iptal_ac']}) — sayfayı yenile")
         r = hareket_iptal(cur, bag=f"ac_eksik:{an}", sebep=f"ürün aç düzeltmesi geri alındı · {kim} · {sebep}"[:200], hepsi_ya_hic=True)
         if r.get("sayimli"):
             raise HTTPException(409, "Ürün düzeltmeden sonra sayıldı — stok o sayımla kesinleşti; geri alınamaz (gerekirse yeniden sayım yapın)")

@@ -56,16 +56,16 @@ bag = "ac_eksik:sube-zafer:2026-12-17:su"
 for tur_, adet, hedef in (("ac", 12, "bar:sube-zafer"), ("sayim", 3, "dışarı:sayim"), ("tuketim", 9, "dışarı:tuketim")):
     HAREKET.append({"tur": tur_, "hedef": hedef, "is_gunu": date(2026, 12, 17), "urun_id": SU, "adet": adet, "kaynak_ref": f"{bag}:{tur_}", "bag": bag})
 once = sorted(kartlar())
-r = YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id=SU, sebep="sabah sayımında koli sayılmamıştı (Zafer 17.12)"), "j")
+r = YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id=SU, sebep="sabah sayımında koli sayılmamıştı (Zafer 17.12)", kusak=0), "j")
 sonra = kartlar()
 k5("Z1", "Zafer su 17.12: düzeltme geri alındı (3 hareket)", f"önce kartlar {once} · {r['mesaj']} · iptal edilen {[(h['tur'], h['adet']) for h in IPTAL]}",
    r["iptal"] == 3 and sorted((h["tur"], h["adet"]) for h in IPTAL) == [("ac", 12), ("sayim", 3), ("tuketim", 9)])
 k5("Z2", "geri alındıktan sonra gün: 'sabah sayımı eksik?' kartı (düşüm önerisi YOK)", f"{sorted(sonra)} · {sonra.get('bar_sayim_suphe', {}).get('ad')}",
    sorted(sonra) == ["bar_sayim_suphe"])
-try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id=SU, sebep="tekrar"), "j"); z3 = "geçti"
+try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id=SU, sebep="tekrar", kusak=0), "j"); z3 = "geçti"
 except HTTPException as e: z3 = str(e.status_code)
 k5("Z3", "ikinci geri alma → 409", z3, z3 == "409")
-try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id=SU, sebep=""), "j"); z4 = "geçti"
+try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id=SU, sebep="", kusak=0), "j"); z4 = "geçti"
 except HTTPException as e: z4 = str(e.status_code)
 k5("Z4", "sebepsiz geri alma → 400", z4, z4 == "400")
 print("SONUÇ:", "HEPSİ GEÇTİ" if all(T5) else f"{T5.count(False)} BAŞARISIZ")

@@ -502,26 +502,28 @@ def _adet_duzelt(cur, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
                     (int(yeni), (hedef[0]["aciklama"] + " | " if hedef[0]["aciklama"] else "") + f"{iz} {eski}→{yeni}", hedef[0]["id"]))
     return {"durum": "bulundu", "sayi": 1}
 
-def ac_adet_duzelt(cur, sube_id: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
+def ac_adet_duzelt(cur, sube_id: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool, urun_id: Optional[str] = None) -> dict:
     """PUBLIC — Gider 'urun-ac-duzelt' (sahip onayıyla, satır satır listeli): yeni panelin ÜRÜN AÇ hareketinde (tur 'ac', depo:şube →
     dışarı:tuketim) yanlış girilen adedi düzeltir. Eşleşme şube + gün + ürün adı + bugünkü yanlış adet; iz açıklamaya eklenir. Dönüş
     {"durum": "bulundu" | "zaten" | "yok" | "cok", "sayi": n}. yaz=False yalnız sayar. Sonraki sayım farkını DÜZELTMEZ (çağıran önce bakar)."""
     depo_hazirla(cur)
     cur.execute("""SELECT id, adet, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
                     WHERE yeni AND NOT iptal AND tur='ac' AND kaynak=%s AND hedef='dışarı:tuketim' AND is_gunu=%s
-                      AND lower(urun_ad)=lower(%s)""", (f"depo:{sube_id}", gun, urun_ad))
+                      AND lower(urun_ad)=lower(%s) AND (%s::text IS NULL OR urun_id=%s) FOR UPDATE""",
+                (f"depo:{sube_id}", gun, urun_ad, urun_id, urun_id))   # Codex 7. tur P1-2: kimlik verilmişse AYNI ürün
     return _adet_duzelt(cur, eski, yeni, iz, yaz)
 
 
 
-def sayim_adet_duzelt(cur, konum: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
+def sayim_adet_duzelt(cur, konum: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool, urun_id: Optional[str] = None) -> dict:
     """PUBLIC — ac_adet_duzelt'in eşi (Fable L6 adım 148): yanlış Ürün Aç'tan SONRA yapılan sayım, eksiye düşmüş defteri farkla sıfırladıysa
     (ör. defter −100, sayılan 0 → +100) Ürün Aç düzeltilince bu fark da düzelmeli; yoksa bakiye çift şişer. Eşleşme konum + gün + ad +
     YANLIŞ fark adedi (sayim / acilis_sayim); iz açıklamaya. Dönüş ac_adet_duzelt ile aynı biçim."""
     depo_hazirla(cur)
     cur.execute("""SELECT id, adet, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
-                    WHERE yeni AND NOT iptal AND tur IN ('sayim', 'acilis_sayim') AND (kaynak=%s OR hedef=%s) AND is_gunu=%s
-                      AND lower(urun_ad)=lower(%s)""", (konum, konum, gun, urun_ad))
+                    WHERE yeni AND NOT iptal AND tur IN ('sayim', 'acilis_sayim') AND kaynak='dışarı:sayim' AND hedef=%s AND is_gunu=%s
+                      AND lower(urun_ad)=lower(%s) AND (%s::text IS NULL OR urun_id=%s) FOR UPDATE""",
+                (konum, gun, urun_ad, urun_id, urun_id))   # Codex 7. tur P1-2: yalnız eksi defteri sıfırlayan GİRİŞ yönü (dışarı:sayim → konum)
     return _adet_duzelt(cur, eski, yeni, iz, yaz)
 
 

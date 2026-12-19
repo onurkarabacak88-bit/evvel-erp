@@ -80,12 +80,12 @@ if ok_tablo:
     ekle(f"{bag}:ac", "ac", 12, "depo:sube-zafer", "bar:sube-zafer"); ekle(f"{bag}:sayim", "sayim", 3, "bar:sube-zafer", "dışarı:sayim")
     ekle(f"{bag}:tuketim", "tuketim", 9, "bar:sube-zafer", "dışarı:tuketim"); c.commit()
     YB.db = _db
-    r = YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="Zafer 17.12 sabah sayımı"), "j")
+    r = YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="Zafer 17.12 sabah sayımı", kusak=0), "j")
     k.execute("SELECT tur, adet, iptal, iptal_sebep FROM ey_stok_hareket WHERE bag=%s ORDER BY tur", (bag,)); rs = [dict(x) for x in k.fetchall()]; c.commit()
     t2("G1", "gerçek hareket_iptal: 3 hareket iptal, iz kaldı (sebep)", r["iptal"] == 3 and all(x["iptal"] for x in rs) and all("Zafer 17.12" in (x["iptal_sebep"] or "") for x in rs), r["mesaj"])
     acik = D.hareketler(k, turler=("ac", "sayim", "tuketim"), bas=gun, son=gun); c.commit()
     t2("G2", "iptal edilenler defter okumasında yok (bar hesabı / gider görmez)", not [h for h in acik if h.get("bag") == bag or str(h.get("kaynak_ref", "")).startswith(bag)])
-    try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="tekrar"), "j"); g3 = "geçti"
+    try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="tekrar", kusak=0), "j"); g3 = "geçti"
     except HTTPException as e: g3 = e.status_code
     t2("G3", "ikinci geri alma 409", g3 == 409, str(g3))
     # G4 (Codex 6. tur): düzeltmeden SONRA depo sayıldı → yarım geri alma YOK (bar 17 → 29 olmasın): 409, hiçbir satır iptal edilmez
@@ -103,7 +103,7 @@ if ok_tablo:
         if col not in v and r["is_nullable"] == "NO" and r["column_default"] is None:
             v[col] = False if r["data_type"] == "boolean" else ("sayim" if "char" in r["data_type"] or r["data_type"] == "text" else 0)
     k.execute(f"INSERT INTO ey_stok_sayim ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))})", tuple(v.values())); c.commit()
-    try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-18", urun_id="su", sebep="sayılmış gün"), "j"); g4 = "geçti"
+    try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-18", urun_id="su", sebep="sayılmış gün", kusak=0), "j"); g4 = "geçti"
     except HTTPException as e: g4 = (e.status_code, e.detail)
     k.execute("SELECT count(*) AS n FROM ey_stok_hareket WHERE bag=%s AND iptal", (bag2,)); n4 = k.fetchone()["n"]; c.commit()
     t2("G4", "sonradan depo sayıldı → 409 ve HİÇBİR satır iptal edilmedi (yarım geri alma yok)", isinstance(g4, tuple) and g4[0] == 409 and n4 == 0, f"{g4} · iptal {n4}")

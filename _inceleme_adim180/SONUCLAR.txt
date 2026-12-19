@@ -175,3 +175,12 @@ P3-2 kaldırılmış işarete yönlendiren mesaj: metin düzeltildi.
 P2-1 yetki 'gozlem' kipi: tüm uçlar için ortak canlı ayar (yetki_kapi) — bu adımın konusu değil; yeni uç izin sözlüğüne bağlı (zorla kipinde 403 doğrulandı).
 P3-1 karar listesi aynı taramada iki kez okunuyor: tek ayar okuması, savepoint içinde — dokunulmadı (risk yok, kazanç küçük).
 Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 8 · tur2_pg 13 · retler ✔ · tur6_pg 8 · tur6b_pg 13 · tur2_js 4 — ❌ 0
+
+== 7. TUR — Codex 7. tur bulguları (3a2068a4) ==
+P1-1 eski geri alma isteği yeni kuşağı iptal ediyordu → geri al 'kusak' ister (yoksa 400), etkin kuşak değilse 409; kontrol + iptal aynı konum kilidi altında. tur6b R13–R15 ✅
+P1-2 Eldiven düzeltmesi yön/kimlik doğrulamıyordu → sayım farkı yalnız GİRİŞ yönü (dışarı:sayim → konum); Eldiven satırları ürün kimliğiyle (fab7454d…); FOR UPDATE. tur6_pg E5–E6 ✅
+P2-1 planlama↔yazma arası değişiklik → depo konumları önce kilitlenir; yazmada 'bulundu' değilse 409 (işlem geri alınır, yarım yok). tur6_pg U1–U3 (gerçek uç) ✅
+P2-2/P2-3 toplu fiyat = fiyat_bilgi kuralı (elle kaldırıldı → toptancı; geçmişi olan ürüne eski tablo karışmaz; TR iş günü). tur6_pg F5–F6 ✅
+P2-4/P2-5 boş metin → 503; bozuk JSON üstüne yazım → 503 (liste ezilmez). tur6b R11–R12 ✅
+P3-1 (fiyat değişince eski onay) kenar durum — sunucu her gönderimde güncel fiyatla yeniden sorar; dokunulmadı. P3-3 dokunulmadı.
+Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 8 · tur2_pg 13 · retler ✔ · tur6_pg 15 · tur6b_pg 18 · tur2_js 4 · ürün aç 13 yol ✔ — ❌ 0

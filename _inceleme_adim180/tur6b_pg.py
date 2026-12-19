@@ -53,14 +53,14 @@ def hata(f):
 def aktif():
     k.execute("SELECT kaynak_ref FROM ey_stok_hareket WHERE bag='ac_eksik:sube-zafer:2026-12-17:su' AND NOT iptal ORDER BY kaynak_ref"); r = [x["kaynak_ref"] for x in k.fetchall()]; c.commit(); return r
 r1 = dus(); t("R1", "ilk düşüm: 12 (3 sayım + 9 tüketim)", r1["adet"] == 12 and len(aktif()) == 3, str(aktif()))
-g = YB.ac_eksik_dus_geri_al(Bd(sebep="test geri al"), "j"); t("R2", "geri al: 3 iptal", g["iptal"] == 3 and aktif() == [])
+g = YB.ac_eksik_dus_geri_al(Bd(sebep="test geri al", kusak=0), "j"); t("R2", "geri al: 3 iptal", g["iptal"] == 3 and aktif() == [])
 r3 = hata(dus); t("R3", "Codex V17: geri alınan gün YENİDEN düşülebilir (kuşak g1)", r3 == "geçti" and all(":g1:" in x for x in aktif()) and len(aktif()) == 3, str(aktif()))
 t("R4", "yeni kuşak 'yapildi' kökü aynı satır (_ae_bag_kok)", {YB._ae_bag_kok(x) for x in aktif()} == {"ac_eksik:sube-zafer:2026-12-17:su"})
 t("R5", "aynı kuşağa ikinci düşüm 409 (çift yazım yok)", hata(dus) == 409)
-t("R6", "ikinci geri alma (g1) çalışır, sonra üçüncü kuşak g2", YB.ac_eksik_dus_geri_al(Bd(sebep="ikinci"), "j")["iptal"] == 3 and hata(dus) == "geçti" and all(":g2:" in x for x in aktif()))
+t("R6", "ikinci geri alma (g1) çalışır, sonra üçüncü kuşak g2", YB.ac_eksik_dus_geri_al(Bd(sebep="ikinci", kusak=1), "j")["iptal"] == 3 and hata(dus) == "geçti" and all(":g2:" in x for x in aktif()))
 # P1-3: düşüm VARKEN Sayım hatası → 409 (iki karar birden yok)
 t("R7", "Codex V29: düşüm yapılmışken 'Sayım hatası' 409", hata(lambda: YB.ac_eksik_yoksay(Bd(), "j")) == 409)
-YB.ac_eksik_dus_geri_al(Bd(sebep="üçüncü"), "j")
+YB.ac_eksik_dus_geri_al(Bd(sebep="üçüncü", kusak=2), "j")
 t("R8", "geri alındıktan sonra Sayım hatası işaretlenebilir, ardından düşüm 409", hata(lambda: YB.ac_eksik_yoksay(Bd(), "j")) == "geçti" and hata(dus) == 409)
 # P1-3 eşzamanlı: iki bağlantı aynı anda (yoksay temizlenip) — biri düş, biri Sayım hatası → yalnız biri geçer
 ck.ayar_yaz(k, YB._AE_YOKSAY, "[]", "sıfırla"); c.commit()
@@ -79,4 +79,22 @@ for v in ('"metin"', '{"a":1}', '[1,2]', 'null'):
     except HTTPException as e: h = e.status_code
     c.rollback()
     t("R10", f"karar listesi {v} → 503", h == 503 or (v == "null" and h == "geçti"), str(h))
+# 7. tur P2-4/P2-5: boş metin → 503 (okuma) · bozuk JSON yazımda 503
+ck.ayar_yaz(k, YB._AE_YOKSAY, "", "boz"); c.commit()
+try: YB._ae_yoksaylar(k); h = "geçti"
+except HTTPException as e: h = e.status_code
+c.rollback(); t("R11", "karar listesi boş metin → 503", h == 503, str(h))
+ck.ayar_yaz(k, YB._AE_YOKSAY, "[", "boz"); c.commit()
+try: YB._ae_karar_ekle(k, "sube-x:2026-12-17:su", "t"); h = "geçti"
+except HTTPException as e: h = e.status_code
+c.rollback(); t("R12", "bozuk JSON üstüne karar yazımı → 503 (liste ezilmez)", h == 503 and ck.ayar_oku(k, YB._AE_YOKSAY) == "[", str(h))
+c.rollback()
+# 7. tur P1-1: eski geri alma isteği YENİ kuşağı iptal etmez
+ck.ayar_yaz(k, YB._AE_YOKSAY, "[]", "sıfırla"); c.commit()
+k.execute("DELETE FROM ey_stok_hareket"); c.commit()
+dus(); YB.ac_eksik_dus_geri_al(Bd(sebep="ilk geri al", kusak=0), "j"); dus()   # şimdi etkin kuşak g1
+h = hata(lambda: YB.ac_eksik_dus_geri_al(Bd(sebep="eski ekran", kusak=0), "j"))
+t("R13", "eski istek (kuşak 0) yeni kuşağı (g1) iptal etmez → 409, g1 duruyor", h == 409 and len(aktif()) == 3 and all(":g1:" in x for x in aktif()), f"{h} · {aktif()}")
+t("R14", "kuşaksız geri alma → 400", hata(lambda: YB.ac_eksik_dus_geri_al(Bd(sebep="kuşaksız"), "j")) == 400)
+t("R15", "doğru kuşak (1) → g1 iptal", YB.ac_eksik_dus_geri_al(Bd(sebep="doğru", kusak=1), "j")["iptal"] == 3 and aktif() == [])
 print("SONUÇ:", "HEPSİ GEÇTİ" if all(T) else f"{T.count(False)} BAŞARISIZ")

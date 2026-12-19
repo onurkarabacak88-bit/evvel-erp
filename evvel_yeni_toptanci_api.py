@@ -406,23 +406,38 @@ def urun_fiyat_gecmisi(urun_id: str, x_evvel_oturum: Optional[str] = Header(defa
 
 
 def guncel_fiyatlar(cur, idler: List[str]) -> dict:
-    """PUBLIC (adım 180 · sahip 18 Ara Tema Eldiven "100 tane" → 100 kutu = 15.797 ₺): {urun_id: kuruş} — bugün geçerli fiyatın TOPLU
-    yaklaşığı (tek sorgu; tarihli geçmişte en yeni dolu satır → yoksa ey_urun_fiyat). Yalnız UYARI EŞİĞİ içindir — gider hesabı
-    fiyat_bilgi'yi (TEK FİYAT KURALI) kullanmaya devam eder."""
+    """PUBLIC (adım 180 · sahip 18 Ara Tema Eldiven "100 tane" → 100 kutu = 15.797 ₺): {urun_id: kuruş} — bugün geçerli fiyat, fiyat_bilgi
+    ile AYNI kural, toplu: o güne kadar en yeni satır (iptaller hariç) → o satır 'elle kaldırıldı' ise toptancının en yeni fiyatı → ürünün
+    tarihli geçmişi HİÇ yoksa ey_urun_fiyat (Codex 7. tur P2-2/P2-3). Yalnız UYARI EŞİĞİ içindir; gider fiyat_bilgi'yi kullanır."""
     toptanci_hazirla(cur)
-    ids = [str(i) for i in idler if i]
+    ids = sorted({str(i) for i in idler if i})
     if not ids:
         return {}
-    cur.execute(f"""SELECT DISTINCT ON (urun_id) urun_id, birim FROM ey_urun_fiyat_gecmis g
-                     WHERE urun_id = ANY(%s) AND tarih <= CURRENT_DATE{_IPTAL_DEGIL}
-                     ORDER BY urun_id, tarih DESC, zaman DESC""", (ids,))
-    out = {str(dict(r)["urun_id"]): dict(r)["birim"] for r in cur.fetchall() or []}
-    eksik = [i for i in ids if i not in out]
-    if eksik:
-        cur.execute("SELECT urun_id, birim FROM ey_urun_fiyat WHERE urun_id = ANY(%s)", (eksik,))
+    g0 = _bugun()   # fiyat_bilgi ile aynı gün (TR iş günü — sunucu saat dilimi değil)
+    cur.execute(f"""SELECT urun_id, tur, birim, tarih <= %s AS gecerli FROM ey_urun_fiyat_gecmis g
+                     WHERE urun_id = ANY(%s){_IPTAL_DEGIL} ORDER BY urun_id, tarih DESC, zaman DESC""", (g0, ids))
+    gecmisli, out, bos = set(), {}, []
+    for r in cur.fetchall() or []:
+        r = dict(r); u = str(r["urun_id"]); gecmisli.add(u)
+        if not r["gecerli"] or u in out or u in bos:
+            continue   # gelecekte geçerli satır bugünü belirlemez · ürünün ilk (en yeni) geçerli satırı karar verir
+        if r["birim"] is not None:
+            out[u] = int(r["birim"])
+        else:
+            bos.append(u)   # en yeni = elle kaldırıldı → toptancının o güne kadarki en yeni fiyatı
+    if bos:
+        cur.execute(f"""SELECT DISTINCT ON (urun_id) urun_id, birim FROM ey_urun_fiyat_gecmis g
+                         WHERE urun_id = ANY(%s) AND tur='toptanci' AND birim IS NOT NULL AND tarih <= %s{_IPTAL_DEGIL}
+                         ORDER BY urun_id, tarih DESC, zaman DESC""", (bos, g0))
         for r in cur.fetchall() or []:
-            out[str(dict(r)["urun_id"])] = dict(r)["birim"]
-    return {k: int(v) for k, v in out.items() if v}
+            out[str(dict(r)["urun_id"])] = int(dict(r)["birim"])
+    eski = [u for u in ids if u not in gecmisli]
+    if eski:
+        cur.execute("SELECT urun_id, birim FROM ey_urun_fiyat WHERE urun_id = ANY(%s)", (eski,))
+        for r in cur.fetchall() or []:
+            if dict(r)["birim"]:
+                out[str(dict(r)["urun_id"])] = int(dict(r)["birim"])
+    return {k: v for k, v in out.items() if v}
 
 
 def guncel_fiyat(cur, urun_id: str, gun: Optional[date] = None) -> Optional[int]:
