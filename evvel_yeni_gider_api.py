@@ -591,10 +591,13 @@ URUN_AC_DUZELTME_YENI = (   # (şube, gün, ürün adı, bugünkü YANLIŞ adet,
     ("sube-tema", "2026-10-31", "Plastik Kapak", 100, 1, "DUZELTME 31.10 sahip onayı"),
     ("sube-zafer", "2026-10-31", "14oz Kapak", 100, 2, "DUZELTME 03.11 sahip onayı"),        # sahip 3 Kas "düzelt" (5.700 → 114 ₺)
     ("sube-koycegiz", "2026-11-02", "Plastik Kapak", 100, 1, "DUZELTME 03.11 sahip onayı"),  # sahip 3 Kas "düzelt" (7.560 → 75,6 ₺)
+    # sahip 19 Ara "gerekli bütün düzenlemeleri yap" — Tema 13.12 "100 tane" Eldiven = 1 KUTU (defter 11 → ertesi gün sayım 10; 15.797 → 157,97 ₺)
+    ("sube-tema", "2026-12-13", "Eldiven", 100, 1, "DUZELTME 19.12 sahip onayı", "fab7454d-0029-4bda-9750-66636bbb71da"),
 )
 # Yanlış Ürün Aç eksiye düşürdükten SONRA yapılan sayım farkı (Fable L6 adım 148): düzeltilmezse bakiye çift şişer — canlı izle doğrulandı
 URUN_AC_SAYIM_DUZELTME = (   # (konum, gün, ürün adı, bugünkü YANLIŞ fark, doğru fark, iz)
     ("depo:sube-zafer", "2026-11-01", "14oz Kapak", 100, 2, "DUZELTME 03.11 sahip onayı"),   # "defter −100, sayılan 0" → defter −2
+    ("depo:sube-tema", "2026-12-14", "Eldiven", 99, 0, "DUZELTME 19.12 sahip onayı", "fab7454d-0029-4bda-9750-66636bbb71da"),   # "defter −89, sayılan 10" (+99) → defter 10, sayılan 10 (fark 0)
 )
 
 
@@ -602,26 +605,31 @@ URUN_AC_SAYIM_DUZELTME = (   # (konum, gün, ürün adı, bugünkü YANLIŞ fark
 def urun_ac_duzelt(kuru: bool = True, x_evvel_oturum: Optional[str] = Header(default=None)):
     """Kuru (varsayılan) yalnız gösterir · eşleşmeyen satır varsa HİÇBİR ŞEY yazılmaz · iz hareket açıklamasına + arşive (koşu günüyle)."""
     from evvel_yeni_cekirdek import arsiv_yaz, is_gunu as _bugun
-    from evvel_yeni_depo_api import ac_adet_duzelt, sayim_adet_duzelt
-    isler = [(ac_adet_duzelt, "ürün aç", *t) for t in URUN_AC_DUZELTME_YENI] + [(sayim_adet_duzelt, "sayım farkı", *t) for t in URUN_AC_SAYIM_DUZELTME]
+    from evvel_yeni_depo_api import ac_adet_duzelt, sayim_adet_duzelt, konum_kilitle
+    _7 = lambda t: tuple(t) + (None,) * (7 - len(t))   # 7. alan: ürün kimliği (adım 180 · Codex 7. tur P1-2 — eski satırlarda yok)
+    isler = [(ac_adet_duzelt, "ürün aç", *_7(t)) for t in URUN_AC_DUZELTME_YENI] + \
+            [(sayim_adet_duzelt, "sayım farkı", *_7(t)) for t in URUN_AC_SAYIM_DUZELTME]
     with db() as (conn, cur):
         kim = _aktor(cur, x_evvel_oturum)
+        # Codex 7. tur P2-1: planlama ile yazma arasında defter değişmesin — ilgili depo konumları ÖNCE kilitlenir (Depo'nun kilit sırası)
+        konum_kilitle(cur, *sorted({(y if str(y).startswith("depo:") else f"depo:{y}") for _f, _t, y, *_r in isler}))
         plan, eksik, yapilmis = [], [], []
-        for fn, tur, yer, gun, ad, eski, yeni, iz in isler:
-            d = fn(cur, yer, gun, ad, eski, yeni, iz, yaz=False)
+        for fn, tur, yer, gun, ad, eski, yeni, iz, uid in isler:
+            d = fn(cur, yer, gun, ad, eski, yeni, iz, yaz=False, urun_id=uid)
             if d["durum"] == "zaten":
                 yapilmis.append(f"{yer} {gun} {ad} ({tur})")
             elif d["durum"] != "bulundu":
                 eksik.append(f"{yer} {gun} {ad} {eski} ({tur}): {d['durum']} ({d['sayi']})")
             else:
-                plan.append((fn, tur, yer, gun, ad, eski, yeni, iz))
+                plan.append((fn, tur, yer, gun, ad, eski, yeni, iz, uid))
         rapor = [{"yer": p[2], "gun": p[3], "urun": p[4], "tur": p[1], "eski": p[5], "yeni": p[6]} for p in plan]
         if eksik:
             raise HTTPException(409, "Eşleşme tutmadı — hiçbir şey yazılmadı: " + " · ".join(eksik))
         if kuru or not plan:
             return {"ok": True, "kuru": kuru, "duzeltilecek": rapor, "zaten_duzeltilmis": yapilmis}
-        for fn, _tur, yer, gun, ad, eski, yeni, iz in plan:
-            fn(cur, yer, gun, ad, eski, yeni, iz, yaz=True)
+        for fn, _tur, yer, gun, ad, eski, yeni, iz, uid in plan:
+            if fn(cur, yer, gun, ad, eski, yeni, iz, yaz=True, urun_id=uid)["durum"] != "bulundu":   # işlem geri alınır — yarım düzeltme yok
+                raise HTTPException(409, f"{yer} {gun} {ad}: yazarken eşleşme değişti — hiçbir şey yazılmadı, yeniden dene")
         arsiv_yaz(cur, "gider", f"duzeltme:urun_ac:yeni:{_bugun().isoformat()}", {"duzeltilen": rapor}, kim)
     return {"ok": True, "kuru": False, "duzeltilen": rapor, "zaten_duzeltilmis": yapilmis}
 

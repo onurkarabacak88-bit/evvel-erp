@@ -160,6 +160,7 @@ _Y = [
     ("GET", "/bar/ozet", "bar.sayim"),
     ("GET", "/bar/ac-eksik/liste", "depo.sayim|depo.nerede"), ("POST", "/depo/sayim/{x}/tuketime-cevir", "depo.sayim.islem"),   # adım 176
     ("POST", "/bar/ac-eksik/dus", "depo.sayim.islem"), ("POST", "/bar/ac-eksik/yoksay", "depo.sayim.islem"),   # adım 175
+    ("POST", "/bar/ac-eksik/dus-geri-al", "depo.sayim.islem"),   # adım 180: merkezin ürün aç düzeltmesini geri al (sahip 18 Ara)
     # depo
     ("GET", "/depo/ozet", "depo.nerede|depo.sevk|depo.yolda|depo.fark|depo.sayim"), ("GET", "/depo/iz", "depo.nerede|depo.sayim"),
     ("GET", "/depo/yolda", "depo.yolda|depo.fark|isler.tedarik"), ("GET", "/depo/sevkler", "depo.sevk|depo.yolda|depo.fark"),
@@ -211,6 +212,7 @@ _Y = [
     ("POST", "/panel/kapanis-duzelt", "isler.kasa.islem"),   # sahip 10 Kas: kapanış nakit / POS düzeltmesi (merkez)
     ("POST", "/panel/urun-sayim-istek", "depo.sayim.islem"), ("POST", "/panel/urun-sayim-iptal", "depo.sayim.islem"),   # adım 154
     ("GET", "/panel/urun-sayim-istekleri", "depo.nerede|depo.sayim"),
+    ("GET", "/panel/urun-ac-retleri", "depo.nerede|depo.sayim"),   # adım 180 (Codex 2. tur P1-1): reddedilen Ürün Aç — genel /panel/{x}'ten ÖNCE
     ("POST", "/panel/kapanis-uyari-gordum", "isler.kasa.islem"), ("POST", "/panel/not-gordum", "isler.notlar.islem"),
     ("*", "/panel/{x}", None), ("*", "/panel/{x}/{y}", None), ("*", "/panel/{x}/{y}/{z}", None), ("*", "/panel/{x}/{y}/{z}/{w}", None),
     # satış

@@ -271,6 +271,13 @@ def _bar_yeni(cur, subeler: list, ay_bas: date, bas: date, son: date) -> dict:
                 out[k] += adet
         return out
 
+    # Codex 3. tur P3-2: o İŞ GÜNÜNE yazılmış personel Ürün Aç toplamı bir kez — (şube) → {(gün, ürün): adet}
+    kayit_gunleri: dict = {}
+    for sid_, l_ in ac.items():
+        d_ = kayit_gunleri.setdefault(sid_, {})
+        for _ts, ig_, uid_, n_ in l_:
+            if uid_ != "pasta":
+                d_[(str(ig_)[:10], uid_)] = d_.get((str(ig_)[:10], uid_), 0) + n_
     sonuc = []
     for s_ in subeler:
         sid = s_["id"]
@@ -331,12 +338,26 @@ def _bar_yeni(cur, subeler: list, ay_bas: date, bas: date, son: date) -> dict:
                     continue
                 net = (a + gun_ici[k] - kk) if (a is not None and kk is not None) else None
                 devir = (a - (dk + gece[k])) if (a is not None and dk is not None) else None
+                ac_eksik = -net if net is not None and net < 0 else 0
+                sayim_suphe = 0
+                # 🧮 adım 180 (sahip 18 Ara Zafer "girdik diyorlar" · Codex P1-1/P1-3): sabah sayımı dün akşam + gece açılandan DÜŞÜKSE
+                # (devir < 0) eksi net iki şeyden gelebilir: sabah eksik sayıldı (koli sayılmadı / Ürün Aç sayımdan önce girildi, koli
+                # sonra bara kondu) ya da gerçekten Ürün Aç girilmedi. Dün akşamdan yürüyen hesap (dün kapanış + gece + gün içi − akşam)
+                # eksiyi kapatıyorsa sebep SAYIM'dır → "ürün aç girilmemiş" DENMEZ (merkez yanlış koli düşmesin; Zafer su 17.12:
+                # 26 → sabah 14 → akşam 17). Kapatamadığı kısım yine ürün aç eksiğidir. Devir farkı ayrıca görünmeye devam eder.
+                if ac_eksik and devir is not None and devir < 0:
+                    net_dun = dk + gece[k] + gun_ici[k] - kk
+                    ac_eksik = -net_dun if net_dun < 0 else 0
+                    sayim_suphe = -net - ac_eksik
+                # Codex 2. tur P2-2: merkeze gösterilen "o gün Ürün Aç kaydı var" kanıtı hesap PENCERESİNDEN bağımsız — o İŞ GÜNÜNE
+                # yazılmış personel Ürün Aç toplamı (önceki kapanış yokken açılıştan önce girilen kayıt da görünür)
+                kayitli_gun = kayit_gunleri.get(str(sid), {}).get((g.isoformat(), k), 0)
                 gun["kalemler"].append({"kod": k, "ad": ad, "anahtar": anahtar_of[k], "pasif": not aktif.get(k, True), "dun_kapanis": dk, "gece_ac": gece[k], "acilis": a,
                                         "devir_fark": devir, "gun_ici_ac": gun_ici[k], "kapanis": kk, "net_eksilme": net,
-                                        "ac_eksik": (-net if net is not None and net < 0 else 0)})
+                                        "ac_eksik": ac_eksik, "sayim_suphe": sayim_suphe, "kayitli_gun": kayitli_gun})
                 if devir:
                     gun["devir_fark"] += 1
-                if net is not None and net < 0:
+                if ac_eksik:
                     gun["ac_eksik"] += 1
             gun["durum"] = ("kapanis_yok" if not kap else "acilis_yok" if not acil else
                             "sorun" if (gun["devir_fark"] or gun["ac_eksik"]) else "tamam")
@@ -606,12 +627,51 @@ def _ae_anahtar(sid, gun, uid) -> str:
     return f"{sid}:{gun}:{uid}"
 
 
+# adım 180 (Codex 4./5. tur): kararlar (Sayım hatası · 'ss:' Kontrol ettim) ortak ayar listesinde KALIR (stoka dokunmazlar).
+# Okuma savepoint içinde (hata işlemi zehirlemez). Yazma: ayar başına işlem kilidi → oku-değiştir-yaz yarışında karar kaybolmaz;
+# temizlik ALFABETİK değil TARİHLE (son 120 gün) — eski 'sorted()[-2000:]' yeni 'ss:' anahtarını aynı işlemde atıyordu.
+_AE_SAKLA_GUN = 120
+
+
 def _ae_yoksaylar(cur) -> set:
     from evvel_yeni_cekirdek import ayar_oku
     try:
-        return set(json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]"))
+        with savepoint(cur, "sp_bar_ae_yoksay_oku"):
+            ham = ayar_oku(cur, _AE_YOKSAY)
+            v = [] if ham is None else json.loads(ham)   # Codex 7. tur P2-4: boş metin artık boş liste sayılmaz (ayrıştırılamaz → 503)
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):   # Codex 6. tur P2-2: geçerli JSON ama yanlış tip
+            raise ValueError(f"karar listesi biçimi bozuk ({type(v).__name__})")
+        return set(v)
     except Exception:  # noqa: BLE001
-        return set()
+        log.warning("bar: ürün aç kararları okunamadı", exc_info=True)
+        raise HTTPException(503, "Ürün aç kararları okunamadı — birazdan yeniden dene")   # Codex 5. tur P1-1: kapalı kal (eksik kararla stok yazılmasın)
+
+
+def _ae_karar_ekle(cur, anahtar: str, kim: str) -> None:
+    """Tek karar ekle — kilit altında yeniden oku (eşzamanlı kayıp yok), tarihle temizle (alfabetik kesme yok)."""
+    from evvel_yeni_cekirdek import ayar_oku, ayar_yaz, is_gunu
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ayar:{_AE_YOKSAY}",))
+    try:
+        ham = ayar_oku(cur, _AE_YOKSAY)
+        v = [] if ham is None else json.loads(ham)
+    except ValueError:
+        v = None   # Codex 7. tur P2-5: bozuk JSON da 503 (ayrıştırma istisnası sızmasın)
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise HTTPException(503, "Ürün aç kararları bozuk — merkeze haber ver")   # bozuk listeyi ezip kararları silme
+    yok = set(v)
+    yok.add(anahtar)
+    sinir = (is_gunu() - timedelta(days=_AE_SAKLA_GUN)).isoformat()
+    def _gun(x):   # '[ss:]şube:YYYY-MM-DD:ürün' → gün (biçim dışıysa korunur)
+        m = __import__("re").search(r":(\d{4}-\d{2}-\d{2}):", ":" + str(x))
+        return m.group(1) if m else "9999-12-31"
+    ayar_yaz(cur, _AE_YOKSAY, json.dumps(sorted(x for x in yok if _gun(x) >= sinir)), kim)
+
+
+def _ae_bag_kok(kaynak_ref) -> str:
+    """'ac_eksik:şube:gün:ürün[:ss]:ac' → 'ac_eksik:şube:gün:ürün' (inceleme dalındaki eski ':ss' biçimi de aynı satır sayılır)."""
+    k = str(kaynak_ref or "").rsplit(":", 1)[0]
+    k = __import__("re").sub(r":g\d+$", "", k)   # Codex 6. tur P1-2: geri alınıp YENİDEN düşülen kuşak ('…:g1:ac')
+    return k[:-3] if k.endswith(":ss") else k
 
 
 def _koli_oneri(eksik: int, koli) -> int:
@@ -624,14 +684,18 @@ def _koli_oneri(eksik: int, koli) -> int:
     return max(n * k, eksik)
 
 
-def ac_eksik_listesi(cur, bugun: Optional[date] = None) -> list:
-    """PUBLIC — son AC_EKSIK_GUN günün düşülmemiş 'ürün aç girilmemiş' satırları (pasta hariç: girişte tüketilir, ayrı iş)."""
+def _tarama(cur, bugun: Optional[date] = None) -> tuple:
+    """Son AC_EKSIK_GUN günün bar kalemleri TEK taramada: (bugün, baş, ürün-aç-eksik satırları, sabah-sayımı-şüphesi satırları).
+    adım 180: iki liste aynı bar özetinden çıkar (Bekleyen işler özeti iki kez hesaplamasın)."""
     from evvel_yeni_cekirdek import is_gunu as _ig, yeni_donem
-    from evvel_yeni_urun_api import urun_bilgi
     bugun = bugun or _ig()
     bas = bugun - timedelta(days=AC_EKSIK_GUN)
-    aylar = sorted({bas.strftime("%Y-%m"), bugun.strftime("%Y-%m")})
-    satir = []
+    # adım 180 (Codex P3-1): yalnız ilk ve son ay alınıyordu — 45 gün üç aya yayılınca ortadaki ay hiç taranmıyordu (10 Ara → Kasım yok)
+    aylar, _a = [], bas.replace(day=1)
+    while _a <= bugun:
+        aylar.append(_a.strftime("%Y-%m"))
+        _a = (_a.replace(day=28) + timedelta(days=4)).replace(day=1)
+    satir, suphe = [], []
     for a in aylar:
         if not yeni_donem(cur, date.fromisoformat(a + "-28")):
             continue
@@ -641,15 +705,34 @@ def ac_eksik_listesi(cur, bugun: Optional[date] = None) -> list:
                 if not (bas.isoformat() <= g["gun"] < bugun.isoformat()):
                     continue
                 for k in g["kalemler"]:
-                    if k.get("ac_eksik") and k["kod"] != "pasta":
+                    if k["kod"] == "pasta":
+                        continue
+                    if k.get("ac_eksik"):
                         satir.append((s_["sube_id"], s_["ad"], g["gun"], k))
+                    if k.get("sayim_suphe"):
+                        suphe.append((s_["sube_id"], s_["ad"], g["gun"], k))
+    from evvel_yeni_depo_api import hareketler
+    yapildi = {_ae_bag_kok(h.get("kaynak_ref")) for h in hareketler(cur, turler=("ac",), bas=bas, son=bugun, hedef_onek=["bar:"])
+               if str(h.get("kaynak_ref") or "").startswith("ac_eksik:")} if (satir or suphe) else set()
+    retler = {}
+    if satir or suphe:
+        try:   # adım 180: o gün o ürün için REDDEDİLEN Ürün Aç denemeleri (personel "girdim" diyorsa cevap burada)
+            from evvel_yeni_panel_api import urun_ac_retleri
+            with savepoint(cur, "sp_bar_ac_retleri"):   # yutulan SQL hatası Bekleyen işler işlemini zehirlemesin
+                retler = urun_ac_retleri(cur, bas, bugun)
+        except Exception:  # noqa: BLE001 — ret izi okunamazsa liste yine çıkar
+            log.warning("bar: ürün aç retleri okunamadı", exc_info=True)
+    return bugun, bas, satir, suphe, retler, yapildi
+
+
+def ac_eksik_listesi(cur, bugun: Optional[date] = None, _tar: Optional[tuple] = None) -> list:
+    """PUBLIC — son AC_EKSIK_GUN günün düşülmemiş 'ürün aç girilmemiş' satırları (pasta hariç: girişte tüketilir, ayrı iş)."""
+    from evvel_yeni_urun_api import urun_bilgi
+    bugun, bas, satir, _s, retler, yapildi = _tar or _tarama(cur, bugun)
     if not satir:
         return []
     bil = urun_bilgi(cur, sorted({k["kod"] for *_x, k in satir}))
     yok = _ae_yoksaylar(cur)
-    from evvel_yeni_depo_api import hareketler
-    yapildi = {str(h["kaynak_ref"]).rsplit(":", 1)[0] for h in hareketler(cur, turler=("ac",), bas=bas, son=bugun, hedef_onek=["bar:"])
-               if str(h.get("kaynak_ref") or "").startswith("ac_eksik:")}
     from evvel_yeni_depo_api import son_depo_sayimlari
     sayildi = son_depo_sayimlari(cur)   # depo o günden SONRA sayıldıysa açık o sayımda çözüldü (tam koli → tüketim) — burada çift düşülmez
     out = []
@@ -664,15 +747,77 @@ def ac_eksik_listesi(cur, bugun: Optional[date] = None) -> list:
         if sg and str(sg)[:10] >= gun:   # Codex P1.1: AYNI gün depo sayımı da (akşam sayılıp ertesi gün A düşülürse çift düşerdi)
             continue
         eksik = int(k["ac_eksik"])
+        # KOLİ KURALI AYNEN (sahip 14 Ara + 18 Ara "koli mantığı geliştirdik, 1 adet fark 12 olmasının sebebi o"): eksik koliye yuvarlanır.
+        # adım 180: o gün personelin Ürün Aç kaydı varsa YALNIZ BİLGİ olarak taşınır (düş sorusunda görünür) — merkez karar verir.
+        kayitli = int(k.get("kayitli_gun") or 0)
         oneri = _koli_oneri(eksik, u.get("koli_ici"))
         out.append({"sube_id": sid, "sube": sad, "gun": gun, "urun_id": k["kod"], "urun": u["ad"], "eksik": eksik, "koli_ici": u.get("koli_ici"),
-                    "oneri": oneri, "satilan": oneri - eksik, "acilis": k.get("acilis"), "acilan": k.get("gun_ici_ac"), "kapanis": k.get("kapanis")})
+                    "oneri": oneri, "satilan": oneri - eksik, "acilis": k.get("acilis"), "acilan": k.get("gun_ici_ac"), "kapanis": k.get("kapanis"),
+                    "kayitli": kayitli, "retler": retler.get((str(sid), gun, str(k["kod"]))) or [],
+                    "ham_fark": -int(k["net_eksilme"]) if k.get("net_eksilme") is not None and k["net_eksilme"] < 0 else eksik,
+                    "sayim_suphe": int(k.get("sayim_suphe") or 0), "dun_kapanis": k.get("dun_kapanis")})
+    return out
+
+
+def _ae_etki(x: dict) -> str:
+    """adım 180: 'düş' basılınca ne olacağı TEK cümle (Bekleyen işler sorusu + Depo listesi) — merkez kanıtı görmeden düşmesin."""
+    par = [f"Depodan {x['oneri']} adet bara geçer", f"{x['satilan']} adet tüketim (gider) yazılır" if x["satilan"] else "gidere bir şey girmez"]
+    if x.get("kayitli"):
+        par.append(f"Bilgi: o gün personel bu üründen {x['kayitli']} adet Ürün Aç girmiş — ikinci koli mi açıldı, sayım mı yanlış, kontrol et")
+    for r_ in x.get("retler") or []:
+        par.append(f"REDDEDİLEN deneme: {r_['saat']} · {r_['personel']} · {r_.get('adet')} adet · {r_['sebep']}")
+    return " · ".join(par)
+
+
+def sayim_suphe_listesi(cur, bugun: Optional[date] = None, _tar: Optional[tuple] = None) -> list:
+    """PUBLIC (adım 180): sabah sayımı dün akşamdan DÜŞÜK, akşam fazla — ürün aç eksiği DEĞİL, sayım kontrolü (düşüm YOK).
+    Gerçek gece kaybı + girilmemiş Ürün Aç da aynı rakamları verir (ayırt edilemez) → merkez görsün diye Bekleyen işler'e düşer."""
+    bugun, _b, _s, suphe, retler, yapildi = _tar or _tarama(cur, bugun)
+    if not suphe:
+        return []
+    from evvel_yeni_urun_api import urun_bilgi
+    bil = urun_bilgi(cur, sorted({k["kod"] for *_x, k in suphe}))
+    yok = _ae_yoksaylar(cur)
+    out = []
+    for sid, sad, gun, k in suphe:
+        if "ss:" + _ae_anahtar(sid, gun, k["kod"]) in yok:
+            continue
+        fark = int(k["sayim_suphe"])
+        oneri = _koli_oneri(fark, (bil.get(k["kod"]) or {}).get("koli_ici"))   # personel doğrularsa koli kuralı aynen
+        out.append({"sube_id": sid, "sube": sad, "gun": gun, "urun_id": k["kod"], "urun": k["ad"], "fark": fark, "eksik": fark,
+                    "oneri": oneri, "satilan": oneri - fark, "koli_ici": (bil.get(k["kod"]) or {}).get("koli_ici"),
+                    "dun_kapanis": k.get("dun_kapanis"), "gece": k.get("gece_ac"), "acilis": k.get("acilis"), "acilan": k.get("gun_ici_ac"),
+                    "kapanis": k.get("kapanis"), "devir": k.get("devir_fark"), "kayitli": int(k.get("kayitli_gun") or 0),
+                    "retler": retler.get((str(sid), gun, str(k["kod"]))) or [],
+                    # Codex 3. tur P1-1: o gün o ürün için düşüm ZATEN yapıldıysa "sabah sayımı doğruydu" işareti verilmez —
+                    # ikinci düzeltme sıraya bağlı gider üretirdi; kalan fark sahibin kuralıyla depo sayımında çıkar
+                    "duzeltildi": f"ac_eksik:{_ae_anahtar(sid, gun, k['kod'])}" in yapildi})
     return out
 
 
 def _ac_eksik_isleri(cur, baglam) -> list:
     out = []
-    for x in ac_eksik_listesi(cur):
+    tar = _tarama(cur)
+    for x in sayim_suphe_listesi(cur, _tar=tar):   # adım 180: düşüm YOK — yalnız kontrol (devir farkı bilgisiyle)
+        g = x["gun"]
+        out.append({"genel": True, "tur": "bar_sayim_suphe", "grup": "tedarik", "kirmizi": False, "id": f"ss:{_ae_anahtar(x['sube_id'], g, x['urun_id'])}",
+                    "tarih": g, "etiket": "🔢 Sabah sayımı eksik?", "sayfa": "bar",
+                    "ad": f"{x['sube']} · {x['urun']} · {g[8:10]}.{g[5:7]}",
+                    "alt": (f"dün akşam {x['dun_kapanis']}" + (f" + gece açılan {x['gece']}" if x["gece"] else "") + f" → sabah {x['acilis']}"
+                            f" ({x['devir']:+d}) · gün içi açılan {x['acilan']} → akşam {x['kapanis']}: sabah eksik sayılmış olabilir"
+                            " (koli / fişek sayılmadı ya da Ürün Aç sayımdan önce girildi)."
+                            # Codex 2. tur P1-3: sabah sayımı hatalıysa günün gideri bu kadar FAZLA görünür (sabah düşüğü tüketim yazıldı,
+                            # akşam fazlası 'sayım fazlası' olarak geri girdi — gideri düşürmez)
+                            f" Sabah sayımı hatalıysa günün gideri ≈{x['fark']} adet FAZLA görünür."
+                            " Gece gerçek kayıp + girilmemiş Ürün Aç da aynı rakamı verir — personele sor."
+                            + "".join(f" · ⚠ REDDEDİLEN Ürün Aç: {r_['saat']} · {r_['personel']} · {r_.get('adet')} adet · {r_['sebep']}" for r_ in x["retler"])
+                            + (" · Bu gün bu ürün için merkez düşümü yapıldı — varsa ek fark depo sayımında kontrol edilir." if x["duzeltildi"] else "")),
+                    "eylemler": [{"etiket": "Kontrol ettim", "ana": True, "yol": "/evvel-yeni/bar/ac-eksik/yoksay",
+                                  "govde": {"sube_id": x["sube_id"], "gun": g, "urun_id": x["urun_id"], "tur": "sayim"},
+                                  "sor": "Kontrol edildi mi? Listeden kalkar, stoğa dokunulmaz. (Gerçek gece kaybı + girilmemiş koli ise fark depo sayımında çıkar.)"}]})
+                    # adım 180 (Codex 5. tur): 'Sabah sayımı doğruydu' işareti KALDIRILDI — ikinci karar yolu her turda yeni altyapı riski açtı.
+                    # Gerçek gece kaybı + girilmemiş koli: fark sahibin kuralıyla depo sayımında (tam koli → tüketim) çıkar (Codex 4. tur 6.1).
+    for x in ac_eksik_listesi(cur, _tar=tar):
         koli = int(x["koli_ici"] or 0)
         n_koli = x["oneri"] // koli if koli > 1 else None
         from evvel_yeni_depo_api import acilis_birimi
@@ -681,12 +826,18 @@ def _ac_eksik_isleri(cur, baglam) -> list:
         out.append({"genel": True, "tur": "bar_ac_eksik", "grup": "tedarik", "kirmizi": True, "id": f"ae:{_ae_anahtar(x['sube_id'], g, x['urun_id'])}",
                     "tarih": g, "etiket": "📦 Ürün aç girilmemiş", "sayfa": "bar",
                     "ad": f"{x['sube']} · {x['urun']} · {g[8:10]}.{g[5:7]}",
-                    "alt": (f"sabah {x['acilis']} + açılan {x['acilan']} → akşam {x['kapanis']}: {x['eksik']} fazla sayıldı — "
+                    # Codex 2. tur P2-4: karma satırda ham fark ile kalan ayrı yazılır (Bar ekranı −17, burada 5 — açıklamasız çelişmesin)
+                    "alt": (f"sabah {x['acilis']} + açılan {x['acilan']} → akşam {x['kapanis']}: "
+                            + (f"{x['ham_fark']} fazla — {x['sayim_suphe']}'i sabah sayımıyla açıklanıyor (dün akşam {x['dun_kapanis']}), kalan {x['eksik']} için Ürün Aç eksik — "
+                               if x.get("sayim_suphe") else f"{x['eksik']} fazla sayıldı — ")
                             + (f"büyük ihtimalle {n_koli} {kb} ({x['oneri']} adet) açıldı, {x['satilan']} satıldı" if n_koli
                                else f"{x['oneri']} adet açılmış")
-                            + " · düşülünce depo azalır, satılan gidere girer"),
+                            + " · düşülünce depo azalır, satılan gidere girer"
+                            + (f" · ⚠ o gün {x['kayitli']} adet Ürün Aç kaydı VAR" if x.get("kayitli") else "")
+                            + (f" · ⚠ {len(x['retler'])} REDDEDİLEN Ürün Aç denemesi" if x.get("retler") else "")),
                     "eylemler": [{"etiket": f"{x['oneri']} adet düş", "ana": True, "yol": "/evvel-yeni/bar/ac-eksik/dus",
-                                  "govde": {"sube_id": x["sube_id"], "gun": g, "urun_id": x["urun_id"], "adet": x["oneri"]}},
+                                  "govde": {"sube_id": x["sube_id"], "gun": g, "urun_id": x["urun_id"], "adet": x["oneri"], "beklenen_eksik": x["eksik"], "beklenen_oneri": x["oneri"]},
+                                  "sor": f"{x['sube']} · {x['urun']} · {g[8:10]}.{g[5:7]}: {_ae_etki(x)}. Düşülsün mü?"},   # adım 180 (Codex P1-2)
                                  {"etiket": "Sayım hatası", "yol": "/evvel-yeni/bar/ac-eksik/yoksay",
                                   "govde": {"sube_id": x["sube_id"], "gun": g, "urun_id": x["urun_id"]},
                                   "sor": "Bu fark sayım hatası mı? Listeden kalkar, stoğa dokunulmaz."}]})
@@ -709,6 +860,11 @@ class AcEksikBody(BaseModel):
     gun: str
     urun_id: str
     adet: Optional[int] = None
+    tur: Optional[str] = None   # adım 180 (yalnız yoksay): 'sayim' = sabah sayımı şüphesi kontrol edildi ('ss:' anahtarı)
+    sebep: Optional[str] = None   # adım 180 (yalnız düşüm geri al): neden geri alındı
+    beklenen_eksik: Optional[int] = None   # adım 180 (yalnız düş): ekranın gördüğü eksik — değiştiyse 409 (eski ekran kararı yazılmaz)
+    beklenen_oneri: Optional[int] = None   # adım 180 · 4. tur: ekranın gördüğü öneri — değiştiyse 409
+    kusak: Optional[int] = None   # adım 180 · 7. tur (yalnız geri al): hangi düzeltme geri alınıyor (0 = ilk düşüm, 1 = geri alınıp yeniden…)
 
 
 def _ae_kim(cur, x_evvel_oturum) -> str:
@@ -722,11 +878,18 @@ def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
         raise HTTPException(400, "Adet 1 ya da daha fazla olmalı")
     # Codex P1.2: depo sayımıyla AYNI konum kilidi — kilitten SONRA yeniden doğrula (arada sabitlenen sayım farkı çift düşmesin)
     konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")
+    if b.tur:   # Codex 4. tur P2-4: kaldırılan 'Personel doğruladı · düş' (tur='sayim') eski ekrandan gelirse stok YAZILMAZ
+        raise HTTPException(409, "Bu işlem kaldırıldı — sayfayı yenile")
     gun = date.fromisoformat(b.gun[:10])
-    x = next((r for r in ac_eksik_listesi(cur, bugun=max(gun + timedelta(days=1), __import__("evvel_yeni_cekirdek").is_gunu()))
+    _bg = max(gun + timedelta(days=1), __import__("evvel_yeni_cekirdek").is_gunu())
+    x = next((r for r in ac_eksik_listesi(cur, bugun=_bg)
               if r["sube_id"] == b.sube_id and r["gun"] == gun.isoformat() and r["urun_id"] == b.urun_id), None)
     if not x:
         raise HTTPException(409, "Bu gün için ürün aç eksiği yok ya da zaten düşülmüş / sayım hatası işaretlenmiş — sayfayı yenile")
+    # Codex 3. tur P1-3: ekranın gördüğü eksik kilit SONRASI değiştiyse (başkası düştü / sabah sayımı işaretlendi) eski kararla yazılmaz
+    if (b.beklenen_eksik is not None and int(b.beklenen_eksik) != int(x["eksik"])) or \
+       (b.beklenen_oneri is not None and int(b.beklenen_oneri) != int(x["oneri"])):   # Codex 4. tur P3-1: öneri de (koli içi değişmiş)
+        raise HTTPException(409, f"Bu satır değişti (eksik {x['eksik']}, öneri {x['oneri']}) — sayfayı yenileyip yeniden onayla")
     adet = int(b.adet or x["oneri"])
     if adet < x["eksik"]:
         raise HTTPException(400, f"En az {x['eksik']} adet düşülmeli (akşam sayımı bu kadar fazla)")
@@ -734,12 +897,17 @@ def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
     bag, depo, bar = f"ac_eksik:{an}", f"depo:{b.sube_id}", f"bar:{b.sube_id}"
     acik = f"Ürün aç girilmemiş — merkez düzeltmesi ({x['acilis']} + {x['acilan']} → {x['kapanis']}, {x['eksik']} fazla sayıldı)"
     ortak = dict(urun_id=b.urun_id, urun_ad=x["urun"], kim=kim, bag=bag, gun=gun)
-    if not hareket_yaz(cur, kaynak_ref=f"{bag}:ac", tur="ac", adet=adet, kaynak=depo, hedef=bar, aciklama=acik, **ortak):
+    # Codex 6. tur P1-2: geri alınmış düzeltme kaynak_ref'i tutar (iz) → yeniden düşüm yeni KUŞAKLA ('…:g1:ac'); konum kilidi altında
+    # sayılır, aynı anda iki gönderim aynı kuşağı ister → biri 409 (çift yazım yok).
+    from evvel_yeni_depo_api import bag_durumu
+    kusak = bag_durumu(cur, bag)["iptal_ac"]
+    ref = f"{bag}:g{kusak}" if kusak else bag
+    if not hareket_yaz(cur, kaynak_ref=f"{ref}:ac", tur="ac", adet=adet, kaynak=depo, hedef=bar, aciklama=acik, **ortak):
         raise HTTPException(409, "Bu düzeltme az önce başka biri tarafından yazıldı — sayfayı yenile")   # Codex P1.6
-    hareket_yaz(cur, kaynak_ref=f"{bag}:sayim", tur="sayim", adet=x["eksik"], kaynak=bar, hedef="dışarı:sayim",
+    hareket_yaz(cur, kaynak_ref=f"{ref}:sayim", tur="sayim", adet=x["eksik"], kaynak=bar, hedef="dışarı:sayim",
                 aciklama="Kapanış sayımının sahte 'fazla'sı geri (ürün aç girilmediği için)", **ortak)
     if adet - x["eksik"] > 0:
-        hareket_yaz(cur, kaynak_ref=f"{bag}:tuketim", tur="tuketim", adet=adet - x["eksik"], kaynak=bar, hedef="dışarı:tuketim",
+        hareket_yaz(cur, kaynak_ref=f"{ref}:tuketim", tur="tuketim", adet=adet - x["eksik"], kaynak=bar, hedef="dışarı:tuketim",
                     aciklama="Ürün aç girilmemiş — görünmeyen satış (bar)", **ortak)
     return {"ok": True, "adet": adet, "satilan": adet - x["eksik"],
             "mesaj": f"{x['urun']}: {adet} adet ürün aç düşüldü ({adet - x['eksik']} satış gidere girdi)"}
@@ -750,7 +918,7 @@ def ac_eksik_liste_uc():
     """adım 176: Depo ekranı da aynı listeyi gösterir (Yapılacak işler ile TEK kaynak)."""
     with db() as (_c, cur):
         from evvel_yeni_depo_api import acilis_birimi
-        return {"satirlar": [{**x, "birim_adi": acilis_birimi(x["koli_ici"])} for x in ac_eksik_listesi(cur)]}
+        return {"satirlar": [{**x, "birim_adi": acilis_birimi(x["koli_ici"]), "etki": _ae_etki(x)} for x in ac_eksik_listesi(cur)]}
 
 
 @router.post("/ac-eksik/dus")
@@ -761,10 +929,47 @@ def ac_eksik_dus(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(default=
 
 @router.post("/ac-eksik/yoksay")
 def ac_eksik_yoksay(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    from evvel_yeni_cekirdek import ayar_yaz
+    """Sayım hatası (tur yok) · Kontrol ettim (tur='sayim'). Stoka DOKUNMAZ."""
+    if (b.tur or "") not in ("", "sayim"):
+        raise HTTPException(409, "Bu işlem kaldırıldı — sayfayı yenile")   # eski ekrandan 'dogrula' gelirse
+    gun_s = date.fromisoformat(b.gun[:10]).isoformat()
     with db() as (_c, cur):
         kim = _ae_kim(cur, x_evvel_oturum)
-        yok = _ae_yoksaylar(cur)
-        yok.add(_ae_anahtar(b.sube_id, b.gun[:10], b.urun_id))
-        ayar_yaz(cur, _AE_YOKSAY, json.dumps(sorted(yok)[-2000:]), kim)
-    return {"ok": True, "mesaj": "Sayım hatası olarak işaretlendi — listeden kalktı"}
+        an = _ae_anahtar(b.sube_id, gun_s, b.urun_id)
+        if b.tur != "sayim":   # Codex 6. tur P1-3: düşümle AYNI konum kilidi — "Sayım hatası" ile "düş" ikisi birden geçmesin
+            from evvel_yeni_depo_api import konum_kilitle, bag_durumu
+            konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")
+            if bag_durumu(cur, f"ac_eksik:{an}")["aktif"]:
+                raise HTTPException(409, "Bu satır az önce düşüldü — sayım hatası değilse önce düşümü geri al")
+        _ae_karar_ekle(cur, ("ss:" if b.tur == "sayim" else "") + an, kim)
+    return {"ok": True, "mesaj": "Sabah sayımı şüphesi kontrol edildi — listeden kalktı" if b.tur == "sayim"
+            else "Sayım hatası olarak işaretlendi — listeden kalktı"}
+
+
+@router.post("/ac-eksik/dus-geri-al")
+def ac_eksik_dus_geri_al(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """adım 180 (sahip 18 Ara "Zafer'de yanlış düşümü düzelt"): merkezin 'Ürün aç girilmemiş · N düş' düzeltmesini GERİ AL.
+    Üç hareket (depo→bar · sayım geri · tüketim) AYNI bag ile HEP BİRLİKTE iptal edilir — iz kalır (iptal + sebep). Codex 6. tur: ürün
+    depo ya da barda düzeltmeden SONRA sayıldıysa yarım geri alma bakiyeyi bozar (bar 17 → 29) → HİÇBİRİ iptal edilmez, 409 (stok o
+    sayımla kesinleşti; düzeltme sayımla yapılır). Geri alınınca gün yeniden hesaplanır (bar hesabı)."""
+    sebep = (b.sebep or "").strip()
+    if len(sebep) < 3:
+        raise HTTPException(400, "Neden geri alındığını yaz")
+    gun_s = date.fromisoformat(b.gun[:10]).isoformat()
+    with db() as (_c, cur):
+        kim = _ae_kim(cur, x_evvel_oturum)
+        from evvel_yeni_depo_api import hareket_iptal
+        an = _ae_anahtar(b.sube_id, gun_s, b.urun_id)
+        from evvel_yeni_depo_api import konum_kilitle, bag_durumu
+        konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")   # Codex 7. tur P1-1: kuşak kontrolü ile iptal AYNI kilit altında
+        bd = bag_durumu(cur, f"ac_eksik:{an}")
+        if b.kusak is None:
+            raise HTTPException(400, f"Hangi düzeltme geri alınıyor? (kusak — şu an etkin: {bd['iptal_ac']})")
+        if bd["aktif"] and int(b.kusak) != bd["iptal_ac"]:   # eski istek, sonradan yazılmış YENİ kuşağı iptal etmesin
+            raise HTTPException(409, f"Bu düzeltme değişti (etkin kuşak {bd['iptal_ac']}) — sayfayı yenile")
+        r = hareket_iptal(cur, bag=f"ac_eksik:{an}", sebep=f"ürün aç düzeltmesi geri alındı · {kim} · {sebep}"[:200], hepsi_ya_hic=True)
+        if r.get("sayimli"):
+            raise HTTPException(409, "Ürün düzeltmeden sonra sayıldı — stok o sayımla kesinleşti; geri alınamaz (gerekirse yeniden sayım yapın)")
+        if not r.get("iptal"):
+            raise HTTPException(409, "Bu gün / ürün için geri alınacak düzeltme yok — sayfayı yenile")
+    return {"ok": True, "iptal": r["iptal"], "kalan": [], "mesaj": f"{r['iptal']} hareket geri alındı"}

@@ -304,7 +304,11 @@ def _calistir(sube_id: str, istek_id: Optional[str], is_fn, tur: Optional[str] =
         if igd != gun0:
             did = _deneme_ac(sube_id, tur, igd, govde or {}) if tur else None
             _deneme_kapat(did, "ret", f"gün değişti — tablette {igd.isoformat()} günü girilmişti")
-            raise HTTPException(409, "Gün değişti — bu kayıt merkeze iletildi")
+            # adım 180 (sahip 18 Ara Zafer "biz girdik"): yalnız KAPANIŞ merkezde 'geç kapanış' olarak işlenir — Ürün Aç / fire / diğerleri
+            # İŞLENMEZ. Eski metin herkese "merkeze iletildi" diyordu → personel girdiğini sanıyordu, stok hiç düşmüyordu.
+            if tur == "kapanis":
+                raise HTTPException(409, "Gün değişti — bu kayıt merkeze iletildi")
+            raise HTTPException(409, "Gün değişti — bu kayıt KAYDEDİLMEDİ. Sayfayı yenile ve yeniden gir.")
     did = _deneme_ac(sube_id, tur, gun0, govde or {}) if tur and not merkez else None   # Fable: merkez koşusu yeni deneme açmaz
     try:
         sonuc = _calistir_ic(sube_id, istek_id, is_fn, gun, merkez, isle_deneme)
@@ -402,6 +406,7 @@ def panel_durum(sube_id: str):
                 olagan = ac_olagan(cur, str(sube_id), gun)
         except Exception:  # noqa: BLE001 — okunamazsa yalnız paket / birim eşiği kalır
             log.warning("panel durum: olağan açış okunamadı", exc_info=True)
+        fiyatlar = _fiyatlar_guvenli(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]], gun)   # adım 180: tutar eşiği
         toptancilar = [{"id": str(t["id"]), "ad": t["ad"], "kategori": t.get("kategori")} for t in sl.get("toptancilar") or []]
         kat = [{**k, "urunler": [x for x in k["urunler"] if x.get("aktif", True)]} for k in kat_hepsi if k.get("aktif", True)]
         bugunku = [{"id": o["id"], "tur": o["tur"], "zaman": str(o.get("islem_zamani") or o["olay_zamani"])[11:16], "kim": o.get("personel_ad"),
@@ -508,7 +513,7 @@ def panel_durum(sube_id: str):
                             "urunler": [{**_u(x), "takip": x.get("takip") or "sayim", "aktif": bool(x.get("aktif", True)),
                                          "olagan": olagan.get(str(x["id"])),   # ekrandaki "genelde N açılıyor" (Fable L6)
                                          "paket_esik": paket_tane_esik(x["birim"], x.get("sayim_ici")),   # Sipariş / Depodan Gelen (adım 149)
-                                         "supheli_esik": supheli_esik(x["birim"], x.get("sayim_ici"), olagan.get(str(x["id"])))}
+                                         "supheli_esik": supheli_esik(x["birim"], x.get("sayim_ici"), olagan.get(str(x["id"])), fiyatlar.get(str(x["id"])))}
                                         for x in k["urunler"]]}
                            for k in kat_hepsi if k.get("aktif", True)],
             "bugun": bugunku, "yoklama": yok,
@@ -1091,9 +1096,17 @@ def konum_paket_esik(cur, konum: str, birim: Optional[str], sayim_ici) -> Option
     return e
 
 
-def supheli_esik(birim: Optional[str], sayim_ici, olagan) -> Optional[int]:
-    """Bu adet ve üstü 'emin misin?' ister (Ürün Aç / Fire). Eşikler: paket içi tane (≥10) · ortancanın 10 katı (≥10) · birimi adet olmayanda 20."""
+# 💰 adım 180 (sahip 18 Ara Tema: "100 tane" Eldiven → sistem 100 KUTU = 15.797 ₺ gider yazdı; ürün nadir açıldığı için ortanca eşiği
+# yoktu, paket içi tanımsızdı): tek Ürün Aç / Fire kalemi bu tutarı geçerse "emin misin?" — birim karışmasının parasal sigortası.
+SUPHELI_TUTAR_KURUS = 300_000   # 3.000 ₺
+
+
+def supheli_esik(birim: Optional[str], sayim_ici, olagan, kurus: Optional[int] = None) -> Optional[int]:
+    """Bu adet ve üstü 'emin misin?' ister (Ürün Aç / Fire). Eşikler: paket içi tane (≥10) · ortancanın 10 katı (≥10) · birimi adet olmayanda 20 ·
+    adım 180: birim fiyatı biliniyorsa tutarı SUPHELI_TUTAR_KURUS'u geçen adet (en az 2)."""
     adaylar = []
+    if kurus and int(kurus) > 0:
+        adaylar.append(max(2, -(-SUPHELI_TUTAR_KURUS // int(kurus))))
     pe = paket_tane_esik(birim, sayim_ici)
     if pe:
         adaylar.append(pe)
@@ -1102,6 +1115,16 @@ def supheli_esik(birim: Optional[str], sayim_ici, olagan) -> Optional[int]:
     if (birim or "adet") != "adet":
         adaylar.append(20)
     return min(adaylar) if adaylar else None
+
+
+def _fiyatlar_guvenli(cur, idler, gun: Optional[date] = None) -> dict:
+    """adım 180: tutar eşiği için toplu fiyat — savepoint içinde; okunamazsa {} (yalnız bu ek eşik düşer, öteki eşikler aynen)."""
+    try:
+        with savepoint(cur, "sp_panel_supheli_fiyat"):
+            return __import__("evvel_yeni_toptanci_api").guncel_fiyatlar(cur, [str(i) for i in idler], gun)
+    except Exception:  # noqa: BLE001
+        log.warning("panel: fiyatlar okunamadı (tutar eşiği)", exc_info=True)
+        return {}
 
 
 def supheli_kalemler(cur, sube_id: str, gun: date, k: list, yalniz_paket: bool = False) -> list:
@@ -1118,13 +1141,14 @@ def supheli_kalemler(cur, sube_id: str, gun: date, k: list, yalniz_paket: bool =
                 olg = ac_olagan(ocur, sube_id, gun)
         except Exception:  # noqa: BLE001
             log.warning("panel: olağan açış okunamadı", exc_info=True)
+    fiy = {} if yalniz_paket else _fiyatlar_guvenli(cur, idler, gun)   # adım 180: tutar eşiği (sipariş hariç)
     out = []
     for x in k:
         u = bil.get(x.get("urun_id")) or {}
         if not x.get("ad"):
             x["ad"] = u.get("ad")   # Fable L6 149: sipariş kaleminde ad yok — hata metni ürünü söylesin
         e = (paket_tane_esik(u.get("birim"), u.get("sayim_ici")) if yalniz_paket
-             else supheli_esik(u.get("birim"), u.get("sayim_ici"), olg.get(str(x.get("urun_id")))))
+             else supheli_esik(u.get("birim"), u.get("sayim_ici"), olg.get(str(x.get("urun_id"))), fiy.get(str(x.get("urun_id")))))
         if e and int(x["adet"]) >= e:
             out.append(x)
     return out
@@ -2907,6 +2931,83 @@ def kapanis_duzelt(body: KapanisDuzeltBody, x_evvel_oturum: Optional[str] = Head
             raise HTTPException(503, "Kasa güncellenemedi — tekrar dene (hiçbir şey değişmedi)")
     return {"ok": True, "panel": "değişmedi (zaten böyleydi)" if eski == yeni else "düzeltildi", "kasa": ks,
             "mesaj": ("Panel kapanışı zaten bu rakamlardaydı" if eski == yeni else "Panel kapanışı düzeltildi") + " · " + _KASA_SONUC.get(ks, ks)}
+
+
+def urun_ac_retleri(cur, bas: date, son: date) -> dict:
+    """PUBLIC (adım 180 · sahip 18 Ara Zafer "biz girdik diyor" · Codex 5. bölüm): REDDEDİLEN / hata veren Ürün Aç denemeleri
+    {(şube, iş günü, ürün): [{saat, sebep, adet, personel}]}. Ret izi ey_panel_deneme'de duruyordu ama merkezde yalnız kapanış
+    retleri görünüyordu — "personel girdi, sistem almadı" sorusu cevapsız kalıyordu.
+    · İş günü = denemenin GERÇEK zamanının iş günü (02:00 kuralı); süzgeç de GERÇEK ZAMANLA (Codex 2. tur P2-3: 'gün değişti'
+      retinde is_gunu tabletin eski günüdür — iki gün açık kalan tablet süzgeçten kaçıyordu). (tur, sonuc, zaman) indeksi kullanılır.
+    · Ret ÇÖZÜLDÜ sayılır YALNIZ: aynı şube + aynı istek, retten SONRA başarılı ve O ÜRÜN en az o adetle kaydedilmiş
+      (Codex 2. tur P1-2: su reddi → aynı istekle süt başarısı su reddini gizliyordu; 12 ret → 1 başarı izi siliyordu).
+    Salt okur; tablo yoksa boş."""
+    out: dict = {}
+    if not __import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_panel_deneme"):
+        return out
+    from evvel_yeni_cekirdek import is_gunu_zamani, json_ac, tr_duvar, tr_tarih_saat
+    z0, z1 = is_gunu_zamani(bas, 2, 0), is_gunu_zamani(son + timedelta(days=1), 2, 0)   # [bas 02:00, son+1 02:00) TR
+    cur.execute("""SELECT sube_id, sonuc, sebep, zaman, personel_id, istek_id, govde FROM ey_panel_deneme
+                    WHERE tur='urun_ac' AND sonuc IN ('ret','hata') AND zaman >= %s AND zaman < %s ORDER BY zaman""", (z0, z1))
+    retler = [dict(x) for x in cur.fetchall() or []]
+    if not retler:
+        return out
+    istekler = sorted({str(r["istek_id"]) for r in retler if r.get("istek_id")})
+    basari: dict = {}   # (şube, istek) → [(zaman, {ürün: adet})]
+    if istekler:
+        cur.execute("""SELECT sube_id, istek_id, zaman, govde FROM ey_panel_deneme
+                        WHERE tur='urun_ac' AND sonuc IN ('ok','ok_uyarili') AND istek_id = ANY(%s) AND zaman >= %s""", (istekler, z0))
+        for b in [dict(x) for x in cur.fetchall() or []]:
+            kal = {}
+            for k in json_ac(b.get("govde"), {}).get("kalemler") or []:
+                if isinstance(k, dict) and k.get("urun_id"):
+                    try:
+                        kal[str(k["urun_id"])] = kal.get(str(k["urun_id"]), 0) + int(k.get("adet") or 0)
+                    except (TypeError, ValueError):
+                        pass
+            basari.setdefault((str(b["sube_id"]), str(b["istek_id"])), []).append((b["zaman"], kal))
+    pids = sorted({str(r["personel_id"]) for r in retler if r.get("personel_id")})
+    adlar = {}
+    if pids:   # Codex 2. tur P3-1: yalnız ilgili personel adları (secim_listeleri tedarikçi / kart da okuyordu)
+        try:
+            with savepoint(cur, "sp_urun_ac_ret_ad"):   # yutulan SQL hatası çağıranın işlemini zehirlemesin (database.savepoint)
+                cur.execute("SELECT id, ad FROM ey_personel WHERE id = ANY(%s)", (pids,))
+                adlar = {str(x["id"]): x["ad"] for x in (dict(y) for y in cur.fetchall() or [])}
+        except Exception:  # noqa: BLE001 — ad okunamazsa '?' (ret listesi yine çıkar)
+            log.warning("ürün aç retleri: personel adları okunamadı", exc_info=True)
+    for r in retler:
+        z = tr_duvar(r["zaman"])   # TR duvar saati; 02:00'den önce = önceki iş günü (çekirdek iş günü kuralı)
+        ig = (z.date() - timedelta(days=1)) if z.hour < 2 else z.date()
+        sonra = [kal for (bz, kal) in basari.get((str(r["sube_id"]), str(r.get("istek_id"))), []) if bz > r["zaman"]] if r.get("istek_id") else []
+        for k in json_ac(r.get("govde"), {}).get("kalemler") or []:
+            if not isinstance(k, dict) or not k.get("urun_id"):
+                continue
+            uid = str(k["urun_id"])
+            try:
+                istenen = int(k.get("adet") or 0)
+            except (TypeError, ValueError):
+                istenen = 0
+            kayitli = max((kal.get(uid, 0) for kal in sonra), default=0)
+            if sonra and kayitli >= istenen > 0:
+                continue   # aynı istek, sonra bu ürün en az bu adetle kaydedildi → çözüldü
+            an = (str(r["sube_id"]), ig.isoformat(), uid)
+            out.setdefault(an, []).append({"saat": tr_tarih_saat(r["zaman"]),
+                                           "sebep": (r.get("sebep") or r["sonuc"]) + (f" · sonra yalnız {kayitli} adet kaydedildi" if kayitli else ""),
+                                           "adet": k.get("adet"), "personel": adlar.get(str(r.get("personel_id")), "?")})
+    return out
+
+
+@router.get("/urun-ac-retleri")
+def urun_ac_retleri_uc(gun: int = 14, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """adım 180: merkez — son N günün reddedilen Ürün Aç denemeleri (şube · gün · ürün · saat · sebep · personel). Salt okur."""
+    gun = max(1, min(int(gun or 14), 60))
+    with db() as (_c, cur):
+        __import__("evvel_yeni_cekirdek").merkez_aktor(cur, x_evvel_oturum)
+        son = _bugun()
+        r = urun_ac_retleri(cur, son - timedelta(days=gun - 1), son)   # Codex 2. tur P3-2: bugün dahil N iş günü
+        bil = __import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({u for _s, _g, u in r})) if r else {}
+    return {"satirlar": [{"sube_id": s, "gun": g, "urun_id": u, "urun": (bil.get(u) or {}).get("ad") or u, "denemeler": d}
+                         for (s, g, u), d in sorted(r.items(), key=lambda x: (x[0][1], x[0][0]), reverse=True)]}
 
 
 def _kapanis_isleri(cur) -> list:

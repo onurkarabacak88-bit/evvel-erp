@@ -4,7 +4,7 @@
 // Kullanımda / Bitti YOK (istisna 4). Taslak tablette (iş gününe bağlı). Sunucu: evvel_yeni_panel_api.urun_ac.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../utils/api';
-import { adetAyarla, AdetGirdi, AcilisDugmesi, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
+import { acilisAd, MAKS_ADET, adetAyarla, AdetGirdi, AcilisDugmesi, BirimCipi, C, Hero, KategoriKartlari, KisiPin, Modal, panelHata, sor, taslakKaldir, taslakOku, taslakYaz, urunHaritasi, yeniIstek, panelYaz, panelOku, miktarYazi, olagandisiSor } from './ortak';
 
 
 export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir }) {
@@ -27,14 +27,25 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
   useEffect(() => { taslakYaz(anahtar, { adet, not, istek }); }, [adet, not, istek, anahtar]);
   const taslakYol = `/evvel-yeni/panel/${encodeURIComponent(subeId)}/taslak/urun_ac`;
   const sunucuHazir = useRef(false);
+  const dokunuldu = useRef(false);   // adım 180 (Codex P2-2): kullanıcı seçime başladıysa geç gelen sunucu taslağı ÜZERİNE YAZMAZ
+  const sonDurum = useRef({ adet, not, istek });
+  sonDurum.current = { adet, not, istek };
   useEffect(() => {   // sahip: fonksiyon kaybı yok — eski panel taslağı sunucuda tutuyordu (başka PC / silinen tarayıcı)
     let canli = true;
     if (ilk && Object.keys(ilk.adet || {}).length) { sunucuHazir.current = true; return undefined; }
     panelOku(`${taslakYol}?gun=${encodeURIComponent(d.gun)}`).then((r) => {
       if (!canli) return;
       const v = r?.veri;
-      if (v && Object.keys(v.adet || {}).length) { setAdet(v.adet); setNot(v.not || ''); if (v.istek) setIstek(v.istek); setMesaj('taslak'); }
-    }).catch(() => { /* taslak yok / internet yok — sessiz */ }).finally(() => { sunucuHazir.current = true; });
+      if (v && Object.keys(v.adet || {}).length && !dokunuldu.current) { setAdet(v.adet); setNot(v.not || ''); if (v.istek) setIstek(v.istek); setMesaj('taslak'); }
+    }).catch(() => { /* taslak yok / internet yok — sessiz */ }).finally(() => {
+      sunucuHazir.current = true;
+      // Codex 2. tur P3-3: yükleme sürerken seçim değiştiyse o değişiklik sunucuya hiç gitmemişti → şimdi yaz (boşsa sil)
+      if (canli && dokunuldu.current) {
+        const v = sonDurum.current;
+        (Object.values(v.adet).some((n) => n > 0) ? panelYaz(taslakYol, 'POST', { gun: d.gun, veri: v })
+          : panelYaz(`${taslakYol}?gun=${encodeURIComponent(d.gun)}`, 'DELETE')).catch(() => { /* sessiz */ });
+      }
+    });
     return () => { canli = false; };
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -75,7 +86,10 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
     if (!kisi && son && adaylar.some((p) => p.id === son)) setKisi(son);
     setOnay(1);
   };
-  const { art, degis } = adetAyarla(setAdet);   // ortak adet kuralı (D6-R)
+  const { art: art0, degis: degis0 } = adetAyarla(setAdet);   // ortak adet kuralı (D6-R)
+  // Codex 3. tur P2-1: miktar değişince önceki "olağandışı — Evet, doğru" onayı GEÇERSİZ (değişen miktar yeniden sorulur)
+  const art = (id, d) => { dokunuldu.current = true; setEmin(false); art0(id, d); };
+  const degis = (id, v) => { dokunuldu.current = true; setEmin(false); degis0(id, v); };
   const temizle = () => {
     setAdet({}); setNot(''); setIstek(yeniIstek()); setMesaj('');
     taslakKaldir(anahtar);
@@ -94,7 +108,10 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
       setFlas(true); window.setTimeout(() => setFlas(false), 2000);   // sahip (19 Eki): bip sesi YOK
       setOnay(0); setPin(''); setKisi('');
       temizle();
-      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : `✅ Ürün Aç tamamlandı — ${kalem} kalem${hepAdet ? ` / ${toplam} adet` : ''}`, !!r.kuru);
+      // adım 180 (Codex P1-5): aynı istek ikinci kez geldiyse sunucu YENİ hareket yazmaz (tekrar=true) — "tamamlandı" demek yanıltıyordu
+      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}`
+        : r.tekrar ? '⚠ Bu Ürün Aç daha önce kaydedilmişti — YENİ kayıt oluşmadı. Yeni bir koli açtıysan formu yeniden doldurup gönder.'
+          : `✅ Ürün Aç tamamlandı — ${kalem} kalem${hepAdet ? ` / ${toplam} adet` : ''}`, !!r.kuru || !!r.tekrar);
     } catch (e) {
       const t = panelHata(e, { setHata, pinSifirla: () => { setPin(''); setOnay(1); }, yeniIstekVer: () => setIstek(yeniIstek()) });
       if (t === 'farkli') { setOnay(0); setPin(''); }
@@ -198,6 +215,18 @@ export default function UrunAc({ d, subeId, adaylar, kapali, bitti, secimBildir 
           <div style={{ display: 'grid', gap: 4, maxHeight: '30vh', overflow: 'auto' }}>
             {secili.map(([id, n]) => <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad}</span><b>{miktarYazi(n, urunMap[id])}</b></div>)}
           </div>
+          {/* adım 180 (Codex P2-1): koli içi bilinen üründe tam koli OLMAYAN adet — "koli açtım, 1 yazdım" karışması. Sayıya dokunulmaz, yalnız hatırlatma. */}
+          {secili.filter(([id, n]) => { const u = urunMap[id]; const k = Number(u?.koli_ici || 0); return k > 1 && (u?.birim || 'adet') === 'adet' && n % k !== 0; })
+            .map(([id, n]) => { const u = urunMap[id]; const k = Number(u.koli_ici); const tam = Math.ceil(n / k) * k; const ad_ = acilisAd(k); return (
+              // Codex 2. tur P2-1: "+1 koli" düğmesi ÜSTÜNE ekler (1 + 12 = 13) — yönlendirme yerine sayıyı doğrudan tam koliye ÇEVİREN düğme
+              <div key={`k${id}`} style={{ color: C.sari, fontSize: 13, fontWeight: 700, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ flex: 1 }}>⚠ {u.ad}: {n} TANE açılacak (1 {ad_} = {k}). {ad_} açtıysan sayıyı düzelt:</span>
+                {/* Codex 3. tur P2-1: çevirince onay penceresi KAPANIR — «Onayla» yeniden basılınca olağandışı adet kontrolü güncel sayıyla çalışır.
+                    P3-1: üst sınırı (MAKS_ADET) aşacaksa düğme kapalı. */}
+                <button type="button" className="sp-btn sp-orta" style={{ padding: '2px 10px', fontSize: 13 }} disabled={tam > MAKS_ADET}
+                  title={tam > MAKS_ADET ? `En fazla ${MAKS_ADET} adet girilebilir` : undefined}
+                  onClick={() => { degis(id, tam); setOnay(0); setPin(''); }}>{tam / k} {ad_} = {tam} yap</button>
+              </div>); })}
           {not.trim() && <div style={{ color: C.soluk }}>Not: {not.trim()}</div>}
           <KisiPin adaylar={adaylar} kisi={kisi} setKisi={setKisi} pin={pin} setPin={setPin} hata={hata} soru="Kim açıyor?"
             devam={kaydet} devamYazi="✓ Ürünleri aç" mesgul={mesgul} />   {/* ortak Kişi + PIN (Dalga 5, F#48) */}

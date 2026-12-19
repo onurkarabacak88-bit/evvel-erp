@@ -428,10 +428,22 @@ def _gununde_tuket(cur, bilgi: dict, *, kaynak_ref: str, urun_id: str, urun_ad: 
                 "Gününde tüketilir (pasta) — girişte gider", bag)], yeni=True)
 
 
-def hareket_iptal(cur, *, bag: str, sebep: str) -> dict:
+def bag_durumu(cur, bag: str) -> dict:
+    """PUBLIC (adım 180): bir işlemin (bag) hareket özeti — {'aktif': n iptal edilmemiş, 'iptal_ac': n iptal edilmiş 'ac' satırı}.
+    Bar 'ürün aç düzeltmesi' yeniden düşüm kuşağını ve 'Sayım hatası' ile çakışmayı buradan okur (Depo tablosuna kendi SQL'iyle uzanmaz)."""
+    depo_hazirla(cur)
+    cur.execute("""SELECT COUNT(*) FILTER (WHERE NOT iptal) AS aktif, COUNT(*) FILTER (WHERE iptal AND tur='ac') AS iptal_ac
+                     FROM ey_stok_hareket WHERE yeni AND bag=%s""", (bag,))
+    r = dict(cur.fetchone() or {})
+    return {"aktif": int(r.get("aktif") or 0), "iptal_ac": int(r.get("iptal_ac") or 0)}
+
+
+def hareket_iptal(cur, *, bag: str, sebep: str, hepsi_ya_hic: bool = False) -> dict:
     """PUBLIC: bir işlemin (bag) hareketlerini iptal eder (iz kalır). Fable S3 + Codex: ÜRÜN BAZINDA — o ürün o konumda hareketten
     SONRA sayıldıysa (sıra = kilit altındaki clock_timestamp) o satır kalır (stok sayımla kesinleşti); diğerleri iptal edilir.
-    Dönüş {'iptal': n, 'sayimli': bool, 'kalan': [ad…]}."""
+    Dönüş {'iptal': n, 'sayimli': bool, 'kalan': [ad…]}.
+    hepsi_ya_hic=True (adım 180 · Codex 6. tur): satırlardan BİRİ bile sayımla kesinleşmişse HİÇBİRİ iptal edilmez (iptal 0, sayimli True) —
+    birbirine bağlı üçlü (depo→bar · sayım · tüketim) yarım geri alınırsa bakiye bozulur."""
     depo_hazirla(cur)
     cur.execute("SELECT kaynak, hedef FROM ey_stok_hareket WHERE bag=%s AND NOT iptal AND yeni", (bag,))
     k0 = [dict(x) for x in cur.fetchall() or []]
@@ -440,7 +452,7 @@ def hareket_iptal(cur, *, bag: str, sebep: str) -> dict:
     _konum_kilidi(cur, *{k for r in k0 for k in (r["kaynak"], r["hedef"]) if k.startswith("depo:") or k.startswith("bar:")})
     cur.execute("SELECT id, urun_id, urun_ad, kaynak, hedef, zaman FROM ey_stok_hareket WHERE bag=%s AND NOT iptal AND yeni FOR UPDATE", (bag,))
     rows = [dict(x) for x in cur.fetchall() or []]   # Codex: kilit ALTINDA yeniden oku
-    n, kalan = 0, []
+    n, kalan, sil = 0, [], []
     for r in rows:
         kon = [k for k in (r["kaynak"], r["hedef"]) if k.startswith("depo:") or k.startswith("bar:")]
         cur.execute("""SELECT 1 FROM ey_stok_sayim WHERE yeni AND durum='onaylandi' AND konum = ANY(%s) AND zaman > %s
@@ -448,7 +460,11 @@ def hareket_iptal(cur, *, bag: str, sebep: str) -> dict:
         if cur.fetchone():   # bu ürün o konumda sonradan SAYILDI → stok kesinleşti, satır kalır
             kalan.append(r["urun_ad"] or r["urun_id"])
             continue
-        cur.execute("UPDATE ey_stok_hareket SET iptal=TRUE, iptal_sebep=%s WHERE id=%s", ((sebep or "iptal")[:200], r["id"]))
+        sil.append(r["id"])
+    if hepsi_ya_hic and kalan:
+        return {"iptal": 0, "sayimli": True, "kalan": kalan}
+    for i in sil:
+        cur.execute("UPDATE ey_stok_hareket SET iptal=TRUE, iptal_sebep=%s WHERE id=%s", ((sebep or "iptal")[:200], i))
         n += 1
     return {"iptal": n, "sayimli": bool(kalan), "kalan": kalan}
 
@@ -486,26 +502,28 @@ def _adet_duzelt(cur, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
                     (int(yeni), (hedef[0]["aciklama"] + " | " if hedef[0]["aciklama"] else "") + f"{iz} {eski}→{yeni}", hedef[0]["id"]))
     return {"durum": "bulundu", "sayi": 1}
 
-def ac_adet_duzelt(cur, sube_id: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
+def ac_adet_duzelt(cur, sube_id: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool, urun_id: Optional[str] = None) -> dict:
     """PUBLIC — Gider 'urun-ac-duzelt' (sahip onayıyla, satır satır listeli): yeni panelin ÜRÜN AÇ hareketinde (tur 'ac', depo:şube →
     dışarı:tuketim) yanlış girilen adedi düzeltir. Eşleşme şube + gün + ürün adı + bugünkü yanlış adet; iz açıklamaya eklenir. Dönüş
     {"durum": "bulundu" | "zaten" | "yok" | "cok", "sayi": n}. yaz=False yalnız sayar. Sonraki sayım farkını DÜZELTMEZ (çağıran önce bakar)."""
     depo_hazirla(cur)
     cur.execute("""SELECT id, adet, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
                     WHERE yeni AND NOT iptal AND tur='ac' AND kaynak=%s AND hedef='dışarı:tuketim' AND is_gunu=%s
-                      AND lower(urun_ad)=lower(%s)""", (f"depo:{sube_id}", gun, urun_ad))
+                      AND lower(urun_ad)=lower(%s) AND (%s::text IS NULL OR urun_id=%s) FOR UPDATE""",
+                (f"depo:{sube_id}", gun, urun_ad, urun_id, urun_id))   # Codex 7. tur P1-2: kimlik verilmişse AYNI ürün
     return _adet_duzelt(cur, eski, yeni, iz, yaz)
 
 
 
-def sayim_adet_duzelt(cur, konum: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
+def sayim_adet_duzelt(cur, konum: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool, urun_id: Optional[str] = None) -> dict:
     """PUBLIC — ac_adet_duzelt'in eşi (Fable L6 adım 148): yanlış Ürün Aç'tan SONRA yapılan sayım, eksiye düşmüş defteri farkla sıfırladıysa
     (ör. defter −100, sayılan 0 → +100) Ürün Aç düzeltilince bu fark da düzelmeli; yoksa bakiye çift şişer. Eşleşme konum + gün + ad +
     YANLIŞ fark adedi (sayim / acilis_sayim); iz açıklamaya. Dönüş ac_adet_duzelt ile aynı biçim."""
     depo_hazirla(cur)
     cur.execute("""SELECT id, adet, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
-                    WHERE yeni AND NOT iptal AND tur IN ('sayim', 'acilis_sayim') AND (kaynak=%s OR hedef=%s) AND is_gunu=%s
-                      AND lower(urun_ad)=lower(%s)""", (konum, konum, gun, urun_ad))
+                    WHERE yeni AND NOT iptal AND tur IN ('sayim', 'acilis_sayim') AND kaynak='dışarı:sayim' AND hedef=%s AND is_gunu=%s
+                      AND lower(urun_ad)=lower(%s) AND (%s::text IS NULL OR urun_id=%s) FOR UPDATE""",
+                (konum, gun, urun_ad, urun_id, urun_id))   # Codex 7. tur P1-2: yalnız eksi defteri sıfırlayan GİRİŞ yönü (dışarı:sayim → konum)
     return _adet_duzelt(cur, eski, yeni, iz, yaz)
 
 
