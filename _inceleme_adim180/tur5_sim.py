@@ -27,7 +27,7 @@ def kur(dk, a, kk):
 oz = lambda: (TOPLAM["ac"], TOPLAM["sayim"], TOPLAM["tuketim"])
 # hareket_iptal sahtesi: bag'e ait hareketleri defterden kaldır (gerçek kural 'sonradan sayıldıysa kalır' depo_api'de; tur5_pg.py)
 IPTAL = []
-def _iptal(cur, *, bag, sebep, hepsi_ya_hic=False):
+def _iptal(cur, *, bag, sebep, hepsi_ya_hic=False, net_konum=False):
     kal = [h for h in HAREKET if h.get("bag") == bag]; IPTAL.extend(kal)
     HAREKET[:] = [h for h in HAREKET if h.get("bag") != bag]; return {"iptal": len(kal), "sayimli": False, "kalan": []}
 depo.hareket_iptal = _iptal
