@@ -83,7 +83,11 @@ export function oturumBasligi() {
 // Ham bayt (fotoğraf / PDF) indir → nesne adresi (img src / yeni sekme). Yol '/evvel-yeni/...' biçiminde (api() ile aynı).
 export async function apiBlob(path) {
   const r = await fetch(`${BASE}/api${path}`, { headers: oturumBasligi(), cache: 'no-store' });
-  if (!r.ok) throw new Error('Belge açılamadı');
+  if (!r.ok) {   // adım 182: çağıran yetki (403) / yok (404) / geçici hatayı ayırabilsin
+    const hata = new Error(r.status === 403 ? 'Bu belgeyi görme iznin yok' : r.status === 404 ? 'Belge bulunamadı (kaldırılmış olabilir)' : 'Belge açılamadı');
+    hata.status = r.status;
+    throw hata;
+  }
   return URL.createObjectURL(await r.blob());
 }
 

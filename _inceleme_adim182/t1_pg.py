@@ -64,4 +64,25 @@ t("F5", "bütün kayıtlarda da aynı alanlar", s["2026-11-13"]["belge_sayi"] ==
 t("F6", "fiyat değerleri değişmedi (yalnız alan eklendi)", v["guncel"] is not None and d["2026-11-13"]["yeni"] == 12.01 and d["2026-11-13"]["onceki"] == 12.2, str(v["guncel"]))
 v0 = TP.fiyat_izi(k, "yok-urun"); c.commit()
 t("F7", "geçmişi olmayan ürün → hata yok, belge sorgusu yapılmaz", v0["degisimler"] == [] and v0["satirlar"] == [])
+# ── Codex 1. tur P1-1: fatura uçları ayrı izin — fiyat izi 'belge_gorur' der (yol_izinli: istek_karari ile AYNI karar, gözlemsiz)
+import evvel_yeni_yetki as Y
+TP.merkez_aktor = lambda cur, j: "kisi"
+Y.kip_onbellekli = lambda: "zorla"
+def kisi(**iz): return {"kid": "k1", "aktif": True, "hata": False, "izinler": iz}
+def gorur(k_, kip="zorla"):
+    Y.jeton_kisi = lambda j: k_; Y.kip_onbellekli = lambda: kip
+    return TP.urun_fiyat_gecmisi(uid, "jeton")["belge_gorur"]
+g0 = sum(v["sayi"] for v in Y.GOZLEM.values())
+t("X1a", "yalnız toptanci.fiyat → belge_gorur False (düğme yok)", gorur(kisi(**{"toptanci.fiyat": "gor"})) is False)
+t("X1b", "yalnız urun.katalog → False", gorur(kisi(**{"urun.katalog": "gor"})) is False)
+t("X1c", "toptanci.fiyat + toptanci.liste → True", gorur(kisi(**{"toptanci.fiyat": "gor", "toptanci.liste": "gor"})) is True)
+t("X1d", "sahip / ortak giriş (hepsi) → True", gorur({"kid": None, "hepsi": True}) is True)
+t("X1e", "gözlem kipinde (kapı engellemiyor) → True", gorur(kisi(**{"toptanci.fiyat": "gor"}), kip="gozlem") is True)
+t("X1f", "pasif hesap → False", gorur({**kisi(**{"toptanci.liste": "gor"}), "aktif": False}) is False)
+t("X1g", "sormak gözlem sayacına yazmaz", sum(v["sayi"] for v in Y.GOZLEM.values()) == g0, str(sum(v["sayi"] for v in Y.GOZLEM.values()) - g0))
+Y.jeton_kisi = lambda j: (_ for _ in ()).throw(RuntimeError("okunamadı"))
+t("X1h", "izin okunamazsa → False (bağlantı gösterilmez, hata yok)", TP.urun_fiyat_gecmisi(uid, "jeton")["belge_gorur"] is False)
+Y.jeton_kisi = lambda j: kisi(**{"toptanci.fiyat": "gor"}); Y.kip_onbellekli = lambda: "zorla"
+t("X1i", "istek_karari aynı karar: belge listesi 403, fiyat izi geçer",
+  Y.istek_karari("GET", "/api/evvel-yeni/toptanci/teslim/tt-bbb/belgeler", "j")[0] == 403 and Y.istek_karari("GET", f"/api/evvel-yeni/toptanci/fiyat/{uid}/gecmis", "j") is None)
 print("SONUÇ:", "HEPSİ GEÇTİ" if all(T) else f"{T.count(False)} BAŞARISIZ")

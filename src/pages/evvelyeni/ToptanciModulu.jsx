@@ -55,46 +55,73 @@ const dosyaOku = (f) => new Promise((coz, red) => {   // PDF olduğu gibi; foto�
 // 🖼️ FATURA GÖRSELİ (adım 172 · sahip 14 Ara "fotoğrafa bakarken birim fiyatını da girebilmem lazım"): teslimin belge sayfaları,
 // sayfa değiştir + yakınlaştır (kaydırarak gez). Kalem fiyatı penceresinde formun YANINDA durur. Yalnız okur.
 function FaturaGorsel({ tid, onToast }) {
+  // adım 182 · Codex P2-1: liste ve dosya için ayrı durum (yükleniyor / hata / boş) — hata "fatura eklenmemiş" ya da sonsuz
+  // "yükleniyor" görünmez; yetki (403) ayrı söylenir; yeniden dene. PDF: tarayıcının kendi araçları (yakınlaştır / döndür ondan).
   const [sayfalar, setSayfalar] = useState(null);
+  const [listeHata, setListeHata] = useState(null);
   const [i, setI] = useState(0);
   const [url, setUrl] = useState(null);
+  const [dosyaHata, setDosyaHata] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [don, setDon] = useState(0);
+  const [tur, setTur] = useState(0);   // yeniden dene sayacı (liste)
+  const [dTur, setDTur] = useState(0);   // yeniden dene sayacı (dosya)
+  const izinMetni = (e, yedek) => (e?.status === 403 ? 'Faturayı görme iznin yok — merkeze sor' : e?.message || yedek);
   useEffect(() => {
     let canli = true;
-    api(`/evvel-yeni/toptanci/teslim/${encodeURIComponent(tid)}/belgeler`).then((r) => { if (canli) setSayfalar(r.sayfalar || []); })
-      .catch((e) => { if (canli) { setSayfalar([]); onToast?.(e?.message || 'Belgeler okunamadı'); } });
+    setSayfalar(null); setListeHata(null);
+    api(`/evvel-yeni/toptanci/teslim/${encodeURIComponent(tid)}/belgeler`).then((r) => { if (canli) { setSayfalar(r.sayfalar || []); setI(0); } })
+      .catch((e) => { if (canli) setListeHata({ mesaj: izinMetni(e, 'Faturanın sayfaları okunamadı'), izin: e?.status === 403 }); });
     return () => { canli = false; };
-  }, [tid]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tid, tur]);   // eslint-disable-line react-hooks/exhaustive-deps
   const s = sayfalar && sayfalar[i];
   useEffect(() => {
-    setUrl(null);
+    setUrl(null); setDosyaHata(null);
     if (!s) return undefined;
     let canli = true; let u = null;
-    belgeBlob(s.id).then((x) => { u = x; if (canli) setUrl(x); else URL.revokeObjectURL(x); }).catch((e) => onToast?.(e.message));
+    belgeBlob(s.id).then((x) => { u = x; if (canli) setUrl(x); else URL.revokeObjectURL(x); })
+      .catch((e) => { if (canli) setDosyaHata({ mesaj: izinMetni(e, 'Sayfa açılamadı'), izin: e?.status === 403, yok: e?.status === 404 }); });
     return () => { canli = false; if (u) URL.revokeObjectURL(u); };
-  }, [s?.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [s?.id, dTur]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const kutu = { padding: 18, textAlign: 'center', fontSize: 13, background: 'var(--pi-bg)', borderRadius: 10 };
+  if (listeHata) return (
+    <div style={{ ...kutu, color: R.kirmizi, display: 'grid', gap: 8, justifyItems: 'center' }}>
+      <span>⚠ {listeHata.mesaj}</span>
+      {!listeHata.izin && <Dugme kucuk onClick={() => setTur((x) => x + 1)}>Yeniden dene</Dugme>}
+    </div>);
   if (sayfalar === null) return <div style={{ color: R.not, fontSize: 13 }}>Fatura yükleniyor…</div>;
-  if (!sayfalar.length) return <div style={{ padding: 18, textAlign: 'center', color: R.not, fontSize: 13, background: 'var(--pi-bg)', borderRadius: 10 }}>📎 Bu teslime fatura fotoğrafı eklenmemiş — fiyatları kâğıttan gir.</div>;
+  if (!sayfalar.length) return <div style={{ ...kutu, color: R.not }}>📎 Bu teslime fatura fotoğrafı eklenmemiş — fiyatları kâğıttan gir.</div>;
+  const pdf = s.mime === 'application/pdf';
+  const git = (n) => { setI(n); setZoom(1); setDon(0); };
   return (
     <div style={{ display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 12.5 }}>
-        <Dugme kucuk disabled={i === 0} onClick={() => { setI((x) => Math.max(0, x - 1)); setZoom(1); }}>‹</Dugme>
-        <b style={num}>Sayfa {i + 1}/{sayfalar.length}</b>
-        <Dugme kucuk disabled={i >= sayfalar.length - 1} onClick={() => { setI((x) => Math.min(sayfalar.length - 1, x + 1)); setZoom(1); }}>›</Dugme>
+        <Dugme kucuk disabled={i === 0} onClick={() => git(Math.max(0, i - 1))}>‹</Dugme>
+        {/* Codex P3-1: yüklenen DOSYA sayısı — bir PDF'in içinde birden çok sayfa olabilir */}
+        <b style={num}>{sayfalar.length > 1 || pdf ? `Belge ${i + 1}/${sayfalar.length}` : 'Sayfa 1/1'}{pdf ? ' · PDF' : ''}</b>
+        <Dugme kucuk disabled={i >= sayfalar.length - 1} onClick={() => git(Math.min(sayfalar.length - 1, i + 1))}>›</Dugme>
         <span style={{ flex: 1 }} />
-        <Dugme kucuk onClick={() => setZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))}>−</Dugme>
-        <span style={{ ...num, minWidth: 38, textAlign: 'center' }}>{Math.round(zoom * 100)}%</span>
-        <Dugme kucuk onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.5) * 10) / 10))}>+</Dugme>
-        <Dugme kucuk onClick={() => setDon((d) => (d + 90) % 360)} title="Döndür">⟳</Dugme>
+        {pdf
+          ? url && <Dugme kucuk onClick={() => window.open(url, '_blank', 'noopener')}>↗ Yeni sekmede aç</Dugme>
+          : <>
+            <Dugme kucuk onClick={() => setZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))}>−</Dugme>
+            <span style={{ ...num, minWidth: 38, textAlign: 'center' }}>{Math.round(zoom * 100)}%</span>
+            <Dugme kucuk onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.5) * 10) / 10))}>+</Dugme>
+            <Dugme kucuk onClick={() => setDon((d) => (d + 90) % 360)} title="Döndür">⟳</Dugme>
+          </>}
       </div>
       <div style={{ height: '68vh', overflow: 'auto', background: 'var(--pi-bg)', borderRadius: 10, border: `1px solid ${R.cizgi}` }}>
-        {!url ? <div style={{ color: R.not, padding: 20 }}>Sayfa yükleniyor…</div>
-          : s.mime === 'application/pdf' ? <iframe title="fatura" src={url} style={{ width: '100%', height: '100%', border: 'none' }} />
+        {dosyaHata
+          ? <div style={{ ...kutu, color: R.kirmizi, display: 'grid', gap: 8, justifyItems: 'center' }}>
+              <span>⚠ {dosyaHata.mesaj}</span>
+              {!dosyaHata.izin && <Dugme kucuk onClick={() => (dosyaHata.yok ? setTur((x) => x + 1) : setDTur((x) => x + 1))}>{dosyaHata.yok ? 'Listeyi yenile' : 'Yeniden dene'}</Dugme>}
+            </div>
+          : !url ? <div style={{ color: R.not, padding: 20 }}>Sayfa yükleniyor…</div>
+          : pdf ? <iframe title="fatura" src={url} style={{ width: '100%', height: '100%', border: 'none' }} />
           : <img src={url} alt={`Fatura sayfa ${s.sayfa}`} onDoubleClick={() => setZoom((z) => (z >= 2 ? 1 : 2))}
               style={{ display: 'block', width: `${zoom * 100}%`, maxWidth: 'none', transform: don ? `rotate(${don}deg)` : undefined, transformOrigin: 'center', cursor: 'zoom-in' }} />}
       </div>
-      <div style={{ fontSize: 11.5, color: R.not }}>Çift tıkla: yakınlaştır · tablo küçükse + ile büyüt, kaydırarak gez.</div>
+      <div style={{ fontSize: 11.5, color: R.not }}>{pdf ? 'PDF: yakınlaştırma / döndürme PDF\'in kendi araçlarında (ya da yeni sekmede).' : 'Çift tıkla: yakınlaştır · tablo küçükse + ile büyüt, kaydırarak gez.'}</div>
     </div>
   );
 }
@@ -567,6 +594,7 @@ export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _incele
   if (hata) return <div style={{ fontSize: 12.5, color: R.kirmizi }}>Fiyat izi okunamadı: {hata}</div>;
   if (!v) return <div style={{ fontSize: 12.5, color: R.not }}>Fiyat izi yükleniyor…</div>;
   const d = v.degisimler || [];
+  const belgeGorur = v.belge_gorur !== false;   // Codex P1-1: fatura uçları ayrı izin (toptanci.liste) — sunucu söyler
   const iptal = (v.satirlar || []).filter((s) => s.iptal).length;
   return (
     <div style={{ display: 'grid', gap: 6, fontSize: 13 }}>
@@ -586,8 +614,8 @@ export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _incele
                 ? <span style={{ ...num, color: renk, fontWeight: 800 }}>{x.yuzde > 0 ? '▲ +' : x.yuzde < 0 ? '▼ ' : '= '}{x.yuzde}% <span style={{ fontWeight: 400 }}>({x.fark > 0 ? '+' : ''}{fmt(x.fark)} ₺)</span></span>
                 : <span style={{ color: R.not }}>ilk fiyat</span>}
               <span style={{ color: R.not, fontSize: 11.5, flex: 1, textAlign: 'right' }}>{x.seri}{String(x.kaynak || '').startsWith('fatura') ? ' · ' : x.kaynak && x.kaynak !== 'elle' ? ' · tutardan' : ''}
-                {String(x.kaynak || '').startsWith('fatura') && !(x.belge_sayi > 0) && '🧾 fatura'}</span>
-              {x.belge_sayi > 0 && <Dugme kucuk title="Faturayı göster" onClick={() => setFatura({ tid: x.teslim_id, baslik: `${x.seri} · ${tKisa(x.tarih)}` })}>🧾 faturayı gör</Dugme>}
+                {String(x.kaynak || '').startsWith('fatura') && !(x.belge_sayi > 0 && belgeGorur) && <span title={x.belge_sayi > 0 ? 'Faturayı görme iznin yok (Toptancılar)' : 'Faturanın fotoğrafı eklenmemiş'}>🧾 fatura</span>}</span>
+              {x.belge_sayi > 0 && belgeGorur && <Dugme kucuk title="Faturayı göster" onClick={() => setFatura({ tid: x.teslim_id, baslik: `${x.seri} · ${tKisa(x.tarih)}` })}>🧾 faturayı gör</Dugme>}
             </div>);
         })}
       </div>
@@ -597,7 +625,7 @@ export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _incele
       {ham && <div style={{ display: 'grid', gap: 2, fontSize: 11.5, color: R.metin2, maxHeight: 180, overflowY: 'auto' }}>
         {v.satirlar.map((s, i) => <div key={i} style={{ textDecoration: s.iptal ? 'line-through' : 'none', opacity: s.iptal ? 0.6 : 1 }}>
           {tKisa(s.tarih)} · {s.birim != null ? `${fmt(s.birim)} ₺ / ${birim || 'adet'}` : 'elle fiyat kaldırıldı'} · {s.toptanci || s.tur}{s.kaynak ? ` · ${s.kaynak}` : ''}{s.girilen ? ` · ${s.girilen}` : ''} · yazıldı {s.zaman}{s.iptal ? ` · İPTAL: ${s.iptal}` : ''}
-          {s.belge_sayi > 0 && <> · <a href="#fatura" onClick={(e) => { e.preventDefault(); setFatura({ tid: s.teslim_id, baslik: `${s.toptanci || s.tur} · ${tKisa(s.tarih)}` }); }}>🧾 faturayı gör</a></>}</div>)}
+          {s.belge_sayi > 0 && belgeGorur && <> · <a href="#fatura" onClick={(e) => { e.preventDefault(); setFatura({ tid: s.teslim_id, baslik: `${s.toptanci || s.tur} · ${tKisa(s.tarih)}` }); }}>🧾 faturayı gör</a></>}</div>)}
       </div>}
       {fatura && <Pencere baslik={<>🧾 Fatura · {fatura.baslik}</>} onKapat={() => setFatura(null)} genislik={1000} kapatDugmesi>
         <FaturaGorsel tid={fatura.tid} onToast={onToast} />

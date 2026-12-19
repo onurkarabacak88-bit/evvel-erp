@@ -406,6 +406,16 @@ def _gozlem(kid, yontem, kalip, anahtar):
 def istek_karari(yontem: str, yol: str, jeton: Optional[str]):
     """PUBLIC — orta katman çağırır (thread havuzunda). Dönüş None = geç; (403, mesaj) = engelle.
     Yalnız GEÇERLİ merkez jetonu olan istek değerlendirilir (oturumsuz isteği kimlik kapısı ve uçların kendi kapısı yönetir)."""
+    return _karar(yontem, yol, jeton, gozle=True)
+
+
+def yol_izinli(yontem: str, yol: str, jeton: Optional[str]) -> bool:
+    """PUBLIC (adım 182 · Codex P1-1): bu oturum bu yola girebilir mi — istek_karari ile AYNI karar, gözlem sayacına yazmadan.
+    Ekranın açamayacağı bağlantıyı (fiyat izinde 'faturayı gör') hiç göstermemek için; erişimi KAPI verir, bu yalnız sorar."""
+    return _karar(yontem, yol, jeton, gozle=False) is None
+
+
+def _karar(yontem: str, yol: str, jeton: Optional[str], gozle: bool):
     if yontem.upper() == "OPTIONS" or not jeton:
         return None
     kisi = jeton_kisi(jeton)
@@ -417,7 +427,8 @@ def istek_karari(yontem: str, yol: str, jeton: Optional[str]):
     if eslesti and kisi.get("aktif") and not kisi.get("hata") and var_mi(kisi, anahtar):   # Codex: pasif hesap izin kullanamaz
         return None
     kalip = next((k for yt, r, k, _a in YOLLAR if (yt == "*" or yt == yontem.upper()) and r.match(yol[len("/api/evvel-yeni"):].rstrip("/") or "/")), yol)
-    _gozlem(kisi.get("kid"), yontem.upper(), kalip, anahtar if eslesti else None)
+    if gozle:
+        _gozlem(kisi.get("kid"), yontem.upper(), kalip, anahtar if eslesti else None)
     if kip_onbellekli() != "zorla":
         return None
     if kisi.get("hata"):

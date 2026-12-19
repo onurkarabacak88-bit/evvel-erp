@@ -423,7 +423,16 @@ def fiyat_izi(cur, urun_id: str) -> dict:
 def urun_fiyat_gecmisi(urun_id: str, x_evvel_oturum: Optional[str] = Header(default=None)):
     with db() as (conn, cur):
         merkez_aktor(cur, x_evvel_oturum)   # çekirdek kapısı (F#2)
-        return fiyat_izi(cur, urun_id)
+        v = fiyat_izi(cur, urun_id)
+    # adım 182 · Codex P1-1: fatura uçları (belge listesi + belge) AYRI izin (toptanci.liste) — açamayacağı bağlantı gösterilmez
+    try:
+        from evvel_yeni_yetki import yol_izinli
+        v["belge_gorur"] = all(yol_izinli("GET", y, x_evvel_oturum) for y in
+                               ("/api/evvel-yeni/toptanci/teslim/x/belgeler", "/api/evvel-yeni/toptanci/belge/x"))
+    except Exception:  # noqa: BLE001 — izin okunamıyorsa bağlantı gösterilmez (kapı yine karar verir)
+        log.warning("toptanci: fatura izni okunamadı", exc_info=True)
+        v["belge_gorur"] = False
+    return v
 
 
 def guncel_fiyatlar(cur, idler: List[str], gun: Optional[date] = None) -> dict:
