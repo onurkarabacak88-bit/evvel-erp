@@ -637,7 +637,10 @@ def _ae_yoksaylar(cur) -> set:
     from evvel_yeni_cekirdek import ayar_oku
     try:
         with savepoint(cur, "sp_bar_ae_yoksay_oku"):
-            return set(json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]"))
+            v = json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]")
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):   # Codex 6. tur P2-2: geçerli JSON ama yanlış tip
+            raise ValueError(f"karar listesi biçimi bozuk ({type(v).__name__})")
+        return set(v)
     except Exception:  # noqa: BLE001
         log.warning("bar: ürün aç kararları okunamadı", exc_info=True)
         raise HTTPException(503, "Ürün aç kararları okunamadı — birazdan yeniden dene")   # Codex 5. tur P1-1: kapalı kal (eksik kararla stok yazılmasın)
@@ -647,7 +650,10 @@ def _ae_karar_ekle(cur, anahtar: str, kim: str) -> None:
     """Tek karar ekle — kilit altında yeniden oku (eşzamanlı kayıp yok), tarihle temizle (alfabetik kesme yok)."""
     from evvel_yeni_cekirdek import ayar_oku, ayar_yaz, is_gunu
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ayar:{_AE_YOKSAY}",))
-    yok = set(json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]"))
+    v = json.loads(ayar_oku(cur, _AE_YOKSAY) or "[]")
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise HTTPException(503, "Ürün aç kararları bozuk — merkeze haber ver")   # bozuk listeyi ezip kararları silme
+    yok = set(v)
     yok.add(anahtar)
     sinir = (is_gunu() - timedelta(days=_AE_SAKLA_GUN)).isoformat()
     def _gun(x):   # '[ss:]şube:YYYY-MM-DD:ürün' → gün (biçim dışıysa korunur)
@@ -659,6 +665,7 @@ def _ae_karar_ekle(cur, anahtar: str, kim: str) -> None:
 def _ae_bag_kok(kaynak_ref) -> str:
     """'ac_eksik:şube:gün:ürün[:ss]:ac' → 'ac_eksik:şube:gün:ürün' (inceleme dalındaki eski ':ss' biçimi de aynı satır sayılır)."""
     k = str(kaynak_ref or "").rsplit(":", 1)[0]
+    k = __import__("re").sub(r":g\d+$", "", k)   # Codex 6. tur P1-2: geri alınıp YENİDEN düşülen kuşak ('…:g1:ac')
     return k[:-3] if k.endswith(":ss") else k
 
 
@@ -866,7 +873,7 @@ def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
     # Codex P1.2: depo sayımıyla AYNI konum kilidi — kilitten SONRA yeniden doğrula (arada sabitlenen sayım farkı çift düşmesin)
     konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")
     if b.tur:   # Codex 4. tur P2-4: kaldırılan 'Personel doğruladı · düş' (tur='sayim') eski ekrandan gelirse stok YAZILMAZ
-        raise HTTPException(409, "Bu işlem kaldırıldı — sayfayı yenile ('Sabah sayımı doğruydu' işaretini kullan)")
+        raise HTTPException(409, "Bu işlem kaldırıldı — sayfayı yenile")
     gun = date.fromisoformat(b.gun[:10])
     _bg = max(gun + timedelta(days=1), __import__("evvel_yeni_cekirdek").is_gunu())
     x = next((r for r in ac_eksik_listesi(cur, bugun=_bg)
@@ -884,12 +891,17 @@ def ac_eksik_dus_yaz(cur, b: AcEksikBody, kim: str) -> dict:
     bag, depo, bar = f"ac_eksik:{an}", f"depo:{b.sube_id}", f"bar:{b.sube_id}"
     acik = f"Ürün aç girilmemiş — merkez düzeltmesi ({x['acilis']} + {x['acilan']} → {x['kapanis']}, {x['eksik']} fazla sayıldı)"
     ortak = dict(urun_id=b.urun_id, urun_ad=x["urun"], kim=kim, bag=bag, gun=gun)
-    if not hareket_yaz(cur, kaynak_ref=f"{bag}:ac", tur="ac", adet=adet, kaynak=depo, hedef=bar, aciklama=acik, **ortak):
+    # Codex 6. tur P1-2: geri alınmış düzeltme kaynak_ref'i tutar (iz) → yeniden düşüm yeni KUŞAKLA ('…:g1:ac'); konum kilidi altında
+    # sayılır, aynı anda iki gönderim aynı kuşağı ister → biri 409 (çift yazım yok).
+    from evvel_yeni_depo_api import bag_durumu
+    kusak = bag_durumu(cur, bag)["iptal_ac"]
+    ref = f"{bag}:g{kusak}" if kusak else bag
+    if not hareket_yaz(cur, kaynak_ref=f"{ref}:ac", tur="ac", adet=adet, kaynak=depo, hedef=bar, aciklama=acik, **ortak):
         raise HTTPException(409, "Bu düzeltme az önce başka biri tarafından yazıldı — sayfayı yenile")   # Codex P1.6
-    hareket_yaz(cur, kaynak_ref=f"{bag}:sayim", tur="sayim", adet=x["eksik"], kaynak=bar, hedef="dışarı:sayim",
+    hareket_yaz(cur, kaynak_ref=f"{ref}:sayim", tur="sayim", adet=x["eksik"], kaynak=bar, hedef="dışarı:sayim",
                 aciklama="Kapanış sayımının sahte 'fazla'sı geri (ürün aç girilmediği için)", **ortak)
     if adet - x["eksik"] > 0:
-        hareket_yaz(cur, kaynak_ref=f"{bag}:tuketim", tur="tuketim", adet=adet - x["eksik"], kaynak=bar, hedef="dışarı:tuketim",
+        hareket_yaz(cur, kaynak_ref=f"{ref}:tuketim", tur="tuketim", adet=adet - x["eksik"], kaynak=bar, hedef="dışarı:tuketim",
                     aciklama="Ürün aç girilmemiş — görünmeyen satış (bar)", **ortak)
     return {"ok": True, "adet": adet, "satilan": adet - x["eksik"],
             "mesaj": f"{x['urun']}: {adet} adet ürün aç düşüldü ({adet - x['eksik']} satış gidere girdi)"}
@@ -917,7 +929,13 @@ def ac_eksik_yoksay(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(defau
     gun_s = date.fromisoformat(b.gun[:10]).isoformat()
     with db() as (_c, cur):
         kim = _ae_kim(cur, x_evvel_oturum)
-        _ae_karar_ekle(cur, ("ss:" if b.tur == "sayim" else "") + _ae_anahtar(b.sube_id, gun_s, b.urun_id), kim)
+        an = _ae_anahtar(b.sube_id, gun_s, b.urun_id)
+        if b.tur != "sayim":   # Codex 6. tur P1-3: düşümle AYNI konum kilidi — "Sayım hatası" ile "düş" ikisi birden geçmesin
+            from evvel_yeni_depo_api import konum_kilitle, bag_durumu
+            konum_kilitle(cur, f"depo:{b.sube_id}", f"bar:{b.sube_id}")
+            if bag_durumu(cur, f"ac_eksik:{an}")["aktif"]:
+                raise HTTPException(409, "Bu satır az önce düşüldü — sayım hatası değilse önce düşümü geri al")
+        _ae_karar_ekle(cur, ("ss:" if b.tur == "sayim" else "") + an, kim)
     return {"ok": True, "mesaj": "Sabah sayımı şüphesi kontrol edildi — listeden kalktı" if b.tur == "sayim"
             else "Sayım hatası olarak işaretlendi — listeden kalktı"}
 
@@ -925,8 +943,9 @@ def ac_eksik_yoksay(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(defau
 @router.post("/ac-eksik/dus-geri-al")
 def ac_eksik_dus_geri_al(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(default=None)):
     """adım 180 (sahip 18 Ara "Zafer'de yanlış düşümü düzelt"): merkezin 'Ürün aç girilmemiş · N düş' düzeltmesini GERİ AL.
-    Üç hareket (depo→bar · sayım geri · tüketim) AYNI bag ile iptal edilir — iz kalır (iptal + sebep). Depo PUBLIC kuralı: ürün o konumda
-    düzeltmeden SONRA sayıldıysa o satır kalır (stok sayımla kesinleşti). Geri alınınca gün yeniden hesaplanır (bar hesabı)."""
+    Üç hareket (depo→bar · sayım geri · tüketim) AYNI bag ile HEP BİRLİKTE iptal edilir — iz kalır (iptal + sebep). Codex 6. tur: ürün
+    depo ya da barda düzeltmeden SONRA sayıldıysa yarım geri alma bakiyeyi bozar (bar 17 → 29) → HİÇBİRİ iptal edilmez, 409 (stok o
+    sayımla kesinleşti; düzeltme sayımla yapılır). Geri alınınca gün yeniden hesaplanır (bar hesabı)."""
     sebep = (b.sebep or "").strip()
     if len(sebep) < 3:
         raise HTTPException(400, "Neden geri alındığını yaz")
@@ -935,12 +954,9 @@ def ac_eksik_dus_geri_al(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(
         kim = _ae_kim(cur, x_evvel_oturum)
         from evvel_yeni_depo_api import hareket_iptal
         an = _ae_anahtar(b.sube_id, gun_s, b.urun_id)
-        r = {"iptal": 0, "kalan": []}
-        for bag in (f"ac_eksik:{an}", f"ac_eksik:{an}:ss"):   # inceleme dalındaki eski ':ss' biçimi de
-            d = hareket_iptal(cur, bag=bag, sebep=f"ürün aç düzeltmesi geri alındı · {kim} · {sebep}"[:200])
-            r["iptal"] += int(d.get("iptal") or 0)
-            r["kalan"] += list(d.get("kalan") or [])
-        if not r["iptal"] and not r["kalan"]:
+        r = hareket_iptal(cur, bag=f"ac_eksik:{an}", sebep=f"ürün aç düzeltmesi geri alındı · {kim} · {sebep}"[:200], hepsi_ya_hic=True)
+        if r.get("sayimli"):
+            raise HTTPException(409, "Ürün düzeltmeden sonra sayıldı — stok o sayımla kesinleşti; geri alınamaz (gerekirse yeniden sayım yapın)")
+        if not r.get("iptal"):
             raise HTTPException(409, "Bu gün / ürün için geri alınacak düzeltme yok — sayfayı yenile")
-    return {"ok": True, "iptal": r["iptal"], "kalan": r["kalan"],
-            "mesaj": f"{r['iptal']} hareket geri alındı" + (f" · {', '.join(r['kalan'])}: sonradan sayıldığı için kaldı" if r["kalan"] else "")}
+    return {"ok": True, "iptal": r["iptal"], "kalan": [], "mesaj": f"{r['iptal']} hareket geri alındı"}

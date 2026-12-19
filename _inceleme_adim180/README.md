@@ -35,4 +35,6 @@ gerçek gece kaybı + girilmemiş koli → fark sahibin kuralıyla depo sayımı
 ```bash
 python3 _inceleme_adim180/tur5_sim.py      # S1–S4 + Z1–Z4 (Zafer su 17.12: geri al → gün 'sabah sayımı eksik?' kartı, düşüm önerisi yok)
 python3 -I _inceleme_adim180/tur5_pg.py    # gerçek PostgreSQL: ayar listesi (2500 karar, eşzamanlı, tarih temizliği, 503) + gerçek hareket_iptal
+python3 -I _inceleme_adim180/tur6_pg.py    # gerçek PostgreSQL: tutar eşiği (toplu fiyat) + Tema Eldiven düzeltmesi (ac 100→1, sayım +99→0)
+python3 -I _inceleme_adim180/tur6b_pg.py   # gerçek PostgreSQL: geri al sonrası yeniden düşüm (kuşak g1/g2), düş ↔ Sayım hatası yarışı, bozuk karar tipi 503
 ```

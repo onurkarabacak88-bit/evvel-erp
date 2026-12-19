@@ -88,4 +88,23 @@ if ok_tablo:
     try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-17", urun_id="su", sebep="tekrar"), "j"); g3 = "geçti"
     except HTTPException as e: g3 = e.status_code
     t2("G3", "ikinci geri alma 409", g3 == 409, str(g3))
+    # G4 (Codex 6. tur): düzeltmeden SONRA depo sayıldı → yarım geri alma YOK (bar 17 → 29 olmasın): 409, hiçbir satır iptal edilmez
+    gun2 = date(2026, 12, 18); bag2 = "ac_eksik:sube-zafer:2026-12-18:su"
+    def ekle2(ref, tur, adet, kaynak, hedef):
+        D._yaz(k, [(ref, tur, "su", "Su", adet, kaynak, hedef, gun2, _dt.now(), "yönetim", "test", bag2)], yeni=True)
+    ekle2(f"{bag2}:ac", "ac", 12, "depo:sube-zafer", "bar:sube-zafer"); ekle2(f"{bag2}:sayim", "sayim", 3, "bar:sube-zafer", "dışarı:sayim")
+    ekle2(f"{bag2}:tuketim", "tuketim", 9, "bar:sube-zafer", "dışarı:tuketim"); c.commit()
+    k.execute("SELECT column_name, is_nullable, column_default, data_type FROM information_schema.columns WHERE table_name='ey_stok_sayim'")
+    sk = {r["column_name"]: r for r in k.fetchall()}
+    import json as _j, uuid as _u
+    v = {"id": _u.uuid4().hex, "konum": "depo:sube-zafer", "is_gunu": gun2, "kim": "t", "satirlar": _j.dumps([{"urun_id": "su", "adet": 20}]),
+         "yeni": True, "zaman": _dt.now() + timedelta(seconds=5), "durum": "onaylandi"}
+    for col, r in sk.items():
+        if col not in v and r["is_nullable"] == "NO" and r["column_default"] is None:
+            v[col] = False if r["data_type"] == "boolean" else ("sayim" if "char" in r["data_type"] or r["data_type"] == "text" else 0)
+    k.execute(f"INSERT INTO ey_stok_sayim ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))})", tuple(v.values())); c.commit()
+    try: YB.ac_eksik_dus_geri_al(YB.AcEksikBody(sube_id="sube-zafer", gun="2026-12-18", urun_id="su", sebep="sayılmış gün"), "j"); g4 = "geçti"
+    except HTTPException as e: g4 = (e.status_code, e.detail)
+    k.execute("SELECT count(*) AS n FROM ey_stok_hareket WHERE bag=%s AND iptal", (bag2,)); n4 = k.fetchone()["n"]; c.commit()
+    t2("G4", "sonradan depo sayıldı → 409 ve HİÇBİR satır iptal edilmedi (yarım geri alma yok)", isinstance(g4, tuple) and g4[0] == 409 and n4 == 0, f"{g4} · iptal {n4}")
 print("GERİ AL SONUÇ:", ("HEPSİ GEÇTİ" if all(T2) else f"{T2.count(False)} BAŞARISIZ") if T2 else "ÇALIŞMADI")

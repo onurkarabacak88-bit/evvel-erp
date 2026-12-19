@@ -39,6 +39,8 @@ sys.modules["evvel_yeni_olay"] = olay
 depo = types.ModuleType("evvel_yeni_depo_api")
 depo.hareketler = lambda cur, turler=(), bas=None, son=None, hedef_onek=None, urun_idler=None, **k: [
     h for h in HAREKET if h["tur"] in turler]
+depo.konum_kilitle = lambda cur, *a: None   # tur 6: Sayım hatası da konum kilidi alır
+depo.bag_durumu = lambda cur, bag: {"aktif": sum(1 for h in HAREKET if str(h.get("kaynak_ref") or "").startswith(bag + ":")), "iptal_ac": 0}
 sys.modules["evvel_yeni_depo_api"] = depo
 
 import evvel_yeni_cekirdek as ck
