@@ -91,7 +91,12 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
     try {
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/teslim-al`, { method: 'POST', body: {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, toptanci_id: toptanci,
-        kalemler: secili.map(([urun_id, n]) => ({ urun_id, adet: n })), fatura_geldi: fatura,
+        // adım 181: kalem BİRİMİYLE — koli yazıldıysa "N koli + M adet", çevrimi sunucu yapar (TEK yer); yoksa sayım biriminde
+        kalemler: secili.map(([urun_id, n]) => {
+          const u = urunMap[urun_id]; const x = koli[urun_id];
+          return x?.koli ? { urun_id, miktar: [{ birim: u?.koli_ad || 'koli', adet: Number(x.koli) }, { birim: u?.birim || 'adet', adet: Number(x.tek || 0) }] }
+            : { urun_id, miktar: [{ birim: u?.birim || 'adet', adet: n }] };
+        }), fatura_geldi: fatura,
         tutar: ftTutar ? tutarNum(ftTutar) : null, fatura_no: fatura ? (ftNo.trim() || null) : null, aciklama: not.trim() || null,
         siparis_yon: secYon.length ? secYon : null,   // S5d: işaretli beklenen sipariş kartları bu teslime bağlanır
         siparis_disi: disi,

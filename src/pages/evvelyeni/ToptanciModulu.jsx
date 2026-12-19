@@ -8,6 +8,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiBlob } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
+import { girisler } from '../../utils/miktar';
 import { ALAN, Cekmece, Cip, Dugme, Etiket, fmt, kart, num, PI_CSS, R, sayfayaGit, sor, tKisa } from './KasaModulu';
 import { Pencere as OrtakPencere } from './AyTakvim';
 
@@ -478,9 +479,19 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
   const [mesgul, setMesgul] = useState(false);
   const [mutYok, setMutYok] = useState(false);
   const [sebep, setSebep] = useState('');
+  // adım 181 (Baskılı Peçete fiyatı 0,25 ₺ TANE ↔ 12,60 ₺ PAKET öğrenilmişti): fiyat HANGİ birimin — seçilir, sunucu çevirir
+  const [urunler, setUrunler] = useState({});
+  const [fb, setFb] = useState({});   // urun_id → fiyat birimi kodu (boş = sayım birimi)
+  useEffect(() => {
+    api('/evvel-yeni/urun/katalog').then((r) => setUrunler(Object.fromEntries((r.kategoriler || []).flatMap((x) => x.urunler.map((u) => [u.id, u]))))).catch(() => {});
+  }, []);
+  const gs = (uid) => girisler(urunler[uid]);
+  const birimG = (uid) => gs(uid).find((g) => g.kod === fb[uid]) || gs(uid)[0];
   const fiyat = (uid) => { const n = sayiTR(f[uid], null); const k = sayiTR(kdv, 0) || 0; return n > 0 ? Math.round(n * (1 + k / 100) * 100) / 100 : null; };
-  const top = kal.reduce((a, k) => a + (fiyat(k.urun_id) || 0) * (k.adet || 0), 0);
-  const govde = () => ({ fiyatlar: kal.filter((k) => fiyat(k.urun_id)).map((k) => ({ urun_id: k.urun_id, birim: fiyat(k.urun_id) })),
+  // GÖSTERİM: sayım birimi fiyatı (kaydedilen sunucunun hesabı)
+  const sbFiyat = (uid) => { const x = fiyat(uid); const g = birimG(uid); return x ? Math.round((x * g.bolen / g.carpan) * 100) / 100 : null; };
+  const top = kal.reduce((a, k) => a + (sbFiyat(k.urun_id) || 0) * (k.adet || 0), 0);
+  const govde = () => ({ fiyatlar: kal.filter((k) => fiyat(k.urun_id)).map((k) => ({ urun_id: k.urun_id, birim: fiyat(k.urun_id), fiyat_birimi: birimG(k.urun_id).kod })),
     tarih, belge: belge || null, mutabakat_yok: mutYok, sebep: mutYok ? sebep : null });
   const istek = async (dene) => {
     setMesgul(true);
@@ -495,7 +506,7 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
       <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
       {h.belge_sayi > 0 && <div style={{ flex: '1 1 520px', minWidth: 300, position: 'sticky', top: 0 }}><FaturaGorsel tid={h.id} onToast={onToast} /></div>}
       <div style={{ flex: '1 1 440px', minWidth: 300, display: 'grid', gap: 10 }}>
-      <div style={{ fontSize: 12.5, color: R.not }}>Faturadaki <b>birim fiyatı</b> yaz (ürünün birimi için — yanında yazıyor). Fatura KDV hariç yazıyorsa KDV oranını gir, sistem ekler.</div>
+      <div style={{ fontSize: 12.5, color: R.not }}>Faturadaki <b>birim fiyatı</b> yaz ve fiyatın <b>hangi birimin</b> olduğunu seç (fatura tane fiyatı yazıyorsa «tane»). Sistem stoğun birimine çevirir. Fatura KDV hariç yazıyorsa KDV oranını gir, sistem ekler.</div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
         <label style={{ display: 'grid', gap: 3 }}>Fatura tarihi<input type="date" value={tarih} onChange={(e) => { setTarih(e.target.value); setOnizleme(null); }} style={{ ...ALAN, width: 150 }} /></label>
         <label style={{ display: 'grid', gap: 3 }}>Fatura no<input value={belge} onChange={(e) => setBelge(e.target.value.slice(0, 60))} style={{ ...ALAN, width: 170 }} /></label>
@@ -503,11 +514,14 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
       </div>
       <div style={{ display: 'grid', gap: 4 }}>
         {kal.map((k) => (
-          <div key={k.urun_id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 110px 110px', gap: 8, alignItems: 'center', fontSize: 13 }}>
-            <span>{k.ad} <span style={{ color: R.not }}>×{k.adet}</span>{k.birim != null && <span style={{ color: R.not, fontSize: 11.5 }}> · şimdiki @{fmt(k.birim)}</span>}
-              {fiyat(k.urun_id) && k.birim ? (() => { const y = Math.round((fiyat(k.urun_id) - k.birim) * 1000 / k.birim) / 10; return y ? <span style={{ fontSize: 11.5, fontWeight: 700, color: y > 0 ? R.kirmizi : R.yesil }}> {y > 0 ? '▲ +' : '▼ '}{y}%</span> : null; })() : null}</span>
-            <input inputMode="decimal" value={f[k.urun_id] || ''} onChange={(e) => { setF({ ...f, [k.urun_id]: e.target.value }); setOnizleme(null); }} placeholder="birim ₺" style={{ ...ALAN, textAlign: 'right' }} />
-            <span style={{ ...num, textAlign: 'right', color: R.not }}>{fiyat(k.urun_id) ? `${fmt(Math.round(fiyat(k.urun_id) * k.adet * 100) / 100)} ₺` : '—'}</span>
+          <div key={k.urun_id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 100px 96px 110px', gap: 8, alignItems: 'center', fontSize: 13 }}>
+            <span>{k.ad} <span style={{ color: R.not }}>×{k.adet} {urunler[k.urun_id]?.birim || ''}</span>{k.birim != null && <span style={{ color: R.not, fontSize: 11.5 }}> · şimdiki 1 {urunler[k.urun_id]?.birim || 'birim'} @{fmt(k.birim)}</span>}
+              {sbFiyat(k.urun_id) && k.birim ? (() => { const y = Math.round((sbFiyat(k.urun_id) - k.birim) * 1000 / k.birim) / 10; return y ? <span style={{ fontSize: 11.5, fontWeight: 700, color: Math.abs(y) >= 50 ? R.kirmizi : y > 0 ? R.kirmizi : R.yesil }}> {y > 0 ? '▲ +' : '▼ '}{y}%{Math.abs(y) >= 50 ? ' — birim doğru mu?' : ''}</span> : null; })() : null}</span>
+            <input inputMode="decimal" value={f[k.urun_id] || ''} onChange={(e) => { setF({ ...f, [k.urun_id]: e.target.value }); setOnizleme(null); }} placeholder="₺" style={{ ...ALAN, textAlign: 'right' }} />
+            <select value={birimG(k.urun_id).kod} onChange={(e) => { setFb({ ...fb, [k.urun_id]: e.target.value }); setOnizleme(null); }} style={{ ...ALAN, padding: '4px 6px' }} title="fiyat hangi birimin">
+              {gs(k.urun_id).map((g) => <option key={g.kod} value={g.kod}>1 {g.ad}</option>)}
+            </select>
+            <span style={{ ...num, textAlign: 'right', color: R.not }}>{sbFiyat(k.urun_id) ? `${fmt(Math.round(sbFiyat(k.urun_id) * k.adet * 100) / 100)} ₺` : '—'}</span>
           </div>))}
       </div>
       <div style={{ fontSize: 13, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -520,7 +534,7 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
       {onizleme && (
         <div style={{ ...kart, padding: 10, display: 'grid', gap: 3, fontSize: 12.5 }}>
           <b>Önizleme · {tKisa(onizleme.tarih)} tarihli fiyat olarak yazılacak</b>
-          {onizleme.plan.map((p) => <div key={p.urun_id}>{p.ad}: {p.onceki != null ? `${fmt(p.onceki)} → ` : ''}<b>{fmt(p.birim)} ₺</b>
+          {onizleme.plan.map((p) => <div key={p.urun_id}>{p.ad}: {p.girilen ? `${fmt(p.girilen.fiyat)} ₺/${p.girilen.birim} → ` : ''}{p.onceki != null ? `${fmt(p.onceki)} → ` : ''}<b>{fmt(p.birim)} ₺/{p.sayim_birimi || 'birim'}</b>
             {p.yuzde != null && p.yuzde !== 0 && <span style={{ color: p.yuzde > 0 ? R.kirmizi : R.yesil, fontWeight: 700 }}> {p.yuzde > 0 ? '▲ +' : '▼ '}{p.yuzde}%</span>}</div>)}
           {onizleme.mutabakat && <div style={{ color: onizleme.mutabakat.tutuyor ? R.yesil : R.kirmizi }}>Σ {fmt(onizleme.mutabakat.satir_toplam)} ↔ kesin {fmt(onizleme.mutabakat.kesin)} · fark {fmt(onizleme.mutabakat.fark)}</div>}
         </div>)}

@@ -19,7 +19,7 @@ import json
 import logging
 import uuid
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from evvel_yeni_cekirdek import TrTutar   # para alanı: Türkçe tutar kuralı (TEK yer)
 from evvel_yeni_cekirdek import tl as _tl_tr   # Türkçe para biçimi TEK yer (f-string içinde iç içe tırnak YOK — canlı Python 3.11)
@@ -880,7 +880,8 @@ def teslim_tutar(tid: str, body: TutarBody, x_evvel_oturum: Optional[str] = Head
 
 class KalemFiyat(BaseModel):
     urun_id: str
-    birim: TrTutar                 # 1 SAYIM birimi fiyatı, KDV DAHİL (faturadaki birim fiyat + KDV)
+    birim: TrTutar                 # birim fiyat, KDV DAHİL (faturadaki birim fiyat + KDV) — 'fiyat_birimi' biriminde
+    fiyat_birimi: Optional[str] = None   # adım 181: fiyat hangi birimin (tane · paket · koli …) — boş = sayım birimi; sunucu çevirir
 
 
 class KalemFiyatBody(BaseModel):
@@ -923,11 +924,24 @@ def kalem_fiyat_yaz(cur, tid: str, body: KalemFiyatBody, kim: str, dene: bool = 
     yok = [i for i in idler if i not in bil]
     if yok:
         raise HTTPException(400, f"Ürün yeni katalogda yok ({len(yok)}) — listeyi yenile")
-    fiyat = {}
+    fiyat, girilen = {}, {}
+    from evvel_yeni_urun_api import girdi_birimleri
     for f in body.fiyatlar:
         b = _kurus(f.birim)
+        u_ = bil[str(f.urun_id)]
         if b <= 0:
-            raise HTTPException(400, f"{bil[str(f.urun_id)]['ad']}: fiyat sıfırdan büyük olmalı")
+            raise HTTPException(400, f"{u_['ad']}: fiyat sıfırdan büyük olmalı")
+        fb = (f.fiyat_birimi or u_.get("birim") or "adet").strip()
+        if fb != (u_.get("birim") or "adet"):
+            # adım 181 (Baskılı Peçete 0,25 ₺ tane ↔ 12,60 ₺ paket · Pipet 0,60 ↔ 51 ₺): faturadaki fiyat başka birimdeyse TEK çevrimle
+            # sayım birimine çevrilir — fiyat geçmişi HEP sayım biriminde (gider = adet × fiyat aynı birimde kalır)
+            g = next((x for x in girdi_birimleri(u_) if x["kod"] == fb), None)
+            if not g:
+                raise HTTPException(400, f"{u_['ad']}: '{fb}' bu ürünün birimi değil — " + " / ".join(x["kod"] for x in girdi_birimleri(u_)))
+            girilen[str(f.urun_id)] = {"birim": fb, "fiyat": _tl_sayi(b)}
+            b = int((Decimal(b) * g["bolen"] / g["carpan"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            if b <= 0:
+                raise HTTPException(400, f"{u_['ad']}: {fb} fiyatı çok küçük — sayım birimi fiyatı 0 kuruş çıkıyor")
         fiyat[str(f.urun_id)] = b
     kal = __import__("evvel_yeni_cekirdek").json_ac(x["kalemler"], []) or []
     kal_id = {str(k.get("urun_id")): int(k.get("adet") or 0) for k in kal if k.get("urun_id")}
@@ -950,7 +964,8 @@ def kalem_fiyat_yaz(cur, tid: str, body: KalemFiyatBody, kim: str, dene: bool = 
     for uid, b in fiyat.items():
         onceki = fiyat_bilgi(cur, uid, gun, x["toptanci_id"])
         gid = "fgf-" + hashlib.md5(f"{tid}:{uid}:{b}:{gun}".encode()).hexdigest()[:16]
-        plan.append({"urun_id": uid, "ad": bil[uid]["ad"], "birim": _tl_sayi(b), "onceki": _tl_sayi(onceki["kurus"]) if onceki else None,
+        plan.append({"urun_id": uid, "ad": bil[uid]["ad"], "birim": _tl_sayi(b), "sayim_birimi": bil[uid].get("birim"), "girilen": girilen.get(uid),
+                     "onceki": _tl_sayi(onceki["kurus"]) if onceki else None,
                      "yuzde": round((b - onceki["kurus"]) * 100 / onceki["kurus"], 1) if onceki and onceki["kurus"] else None,
                      "teslimde": uid in kal_id, "_gid": gid, "_b": b})
     if dene:

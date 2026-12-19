@@ -10,7 +10,8 @@ import { api } from '../../utils/api';
 import { ALAN, AySecici, Cekmece, Cip, Dugme, kart, num, PI_CSS, R, sor, tKisa } from './KasaModulu';
 const adet = (n) => (Number(n) || 0).toLocaleString('tr-TR', { maximumFractionDigits: 2 });   // adet biçimi (num STİL nesnesidir)
 import { yeniIstekId as yeniIstek } from '../../utils/cihazImza';
-import { miktarYazi } from '../../utils/miktar';   // "3 paket (300 tane)" — TEK yer (adım 149)
+import { miktarYazi, parcalar, gecersizMi, toplamGoster } from '../../utils/miktar';
+import MiktarGir from '../../components/MiktarGir';   // adım 181: birimli giriş — TEK bileşen   // "3 paket (300 tane)" — TEK yer (adım 149)
 import { yapabilir } from './yetki';   // 🔐 işlem düğmesi izni (sunucu da engeller)
 
 export const DEPO_SAYFALAR = [
@@ -623,7 +624,7 @@ function SevkEt({ onToast }) {
   const [deneme, setDeneme] = useState(false);
   const [hedef, setHedef] = useState('');
   const [ara, setAra] = useState('');
-  const [adet, setAdet] = useState({});    // urun_id → {koli, tek}
+  const [adet, setAdet] = useState({});    // urun_id → {birim_kodu: '3'} (adım 181: birimli; çevrim sunucuda)
   const [notu, setNotu] = useState('');
   const [istek, setIstek] = useState(yeniIstek);
   const [mesgul, setMesgul] = useState(false);
@@ -638,21 +639,19 @@ function SevkEt({ onToast }) {
   if (!v) return <div className="pi"><style>{PI_CSS}</style><div style={{ color: R.not }}>Ürünler okunuyor…</div></div>;
   const merkez = v.konumlar.find((k) => k.merkez);
   const hedefler = v.konumlar.filter((k) => k.id.startsWith('depo:') && !k.merkez);
-  const toplam = (u) => {
-    const a = adet[u.urun_id] || {};
-    return (parseInt(a.koli || '0', 10) || 0) * (u.koli_ici > 1 ? u.koli_ici : 0) + (parseInt(a.tek || '0', 10) || 0);
-  };
+  const toplam = (u) => { const t = toplamGoster(u, adet[u.urun_id]); return t ? t.deger : 0; };   // YALNIZ gösterim
   const secili = urunler.filter((u) => toplam(u) > 0);
-  const setA = (id, ad, x) => { if (!/^\d{0,5}$/.test(x)) return; setAdet((o) => ({ ...o, [id]: { ...(o[id] || {}), [ad]: x } })); };
   const gonder = async () => {
     if (!hedef) { onToast?.('Hangi şubeye? Hedef seç'); return; }
     if (!secili.length) { onToast?.('En az bir ürün seç'); return; }
+    const tamDegil = secili.filter((u) => !toplamGoster(u, adet[u.urun_id])?.tam);
+    if (tamDegil.length) { onToast?.(`Tam birim etmiyor: ${tamDegil.slice(0, 3).map((u) => u.ad).join(', ')}`); return; }
     const h = hedefler.find((k) => k.sube_id === hedef);
     if (!(await sor({ soru: `${merkez?.ad || 'Merkez depo'} → ${h?.ad}\n\n${secili.map((u) => `• ${u.ad}: ${miktarYazi(toplam(u), u)}`).join('\n')}\n\nYola çıksın mı?`, tamam: '🚚 Yola çıkar' }))) return;
     setMesgul(true);
     try {
       const r = await api('/evvel-yeni/depo/sevk', { method: 'POST',
-        body: { hedef, istek_id: istek, not_: notu.trim() || null, kalemler: secili.map((u) => ({ urun_id: u.urun_id, adet: toplam(u) })) } });
+        body: { hedef, istek_id: istek, not_: notu.trim() || null, kalemler: secili.map((u) => ({ urun_id: u.urun_id, miktar: parcalar(u, adet[u.urun_id]) })) } });
       setSonuc(r); onToast?.(r.mesaj);
       if (!r.kuru) { setAdet({}); setNotu(''); }
       setIstek(yeniIstek()); yukle();
@@ -694,11 +693,7 @@ function SevkEt({ onToast }) {
               {baslik && <div style={{ fontWeight: 800, padding: '8px 4px 4px' }}>{baslik}</div>}
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '3px 4px', borderTop: '1px solid var(--pi-line)', flexWrap: 'wrap' }}>
                 <span style={{ flex: 1, minWidth: 140, fontSize: 14 }}>{u.ad}<span style={{ fontSize: 11.5, color: dep < t ? R.kirmizi : R.not }}> · depoda {dep}</span>{u.birim && u.birim !== 'adet' && <span style={{ fontSize: 11.5, fontWeight: 700, color: R.amber }}> · 📦 {u.birim} sayısı{u.sayim_ici ? ` (1 ${u.birim} = ${u.sayim_ici} tane)` : ''}</span>}</span>
-                {u.koli_ici > 1 && <>
-                  <input inputMode="numeric" placeholder="koli" value={(adet[u.urun_id] || {}).koli ?? ''} onChange={(e) => setA(u.urun_id, 'koli', e.target.value)} style={{ ...alan, width: 64, textAlign: 'right' }} />
-                  <span style={{ fontSize: 12, color: R.not }}>× {u.koli_ici} +</span></>}
-                <input inputMode="numeric" placeholder={u.birim || 'adet'} value={(adet[u.urun_id] || {}).tek ?? ''} onChange={(e) => setA(u.urun_id, 'tek', e.target.value)} style={{ ...alan, width: 72, textAlign: 'right' }} />
-                <b style={{ ...num, width: 48, textAlign: 'right' }}>{t || ''}</b>
+                <MiktarGir u={u} deger={adet[u.urun_id]} degis={(d) => setAdet((o) => ({ ...o, [u.urun_id]: d }))} stil={{ ...alan, width: 64, textAlign: 'right' }} />
               </div>
             </React.Fragment>
           );
@@ -748,10 +743,17 @@ function DepoSayim({ onToast }) {
   const k = v.konumlar.find((x) => x.id === konum);
   const urunler = v.satirlar.filter((u) => u.takip !== 'gununde');   // Codex: eşleşmeyen (eski kodlu) de sayılır · Fable: pasta sayılmaz
   const kaydet = async () => {
-    const satirlar = Object.entries(deger).filter(([, d]) => String(d).trim() !== '').map(([urun_id, d]) => ({ urun_id, sayilan: Number(String(d).replace(',', '.')) }));
+    // adım 181 (sahip 19 Ara · Tema 18.12 Plastik Kapak 17.400 'fişek'): sayı BİRİMİYLE gider, sunucu çevirir
+    const byId = Object.fromEntries(urunler.map((u) => [u.urun_id, u]));
+    const bozuk = Object.entries(deger).filter(([id, d]) => gecersizMi(byId[id], d)).map(([id]) => byId[id]?.ad);
+    if (bozuk.length) { onToast?.(`Yalnız tam sayı yaz: ${bozuk.slice(0, 3).join(', ')}`); return; }
+    const tamDegil = Object.entries(deger).filter(([id, d]) => { const t = toplamGoster(byId[id], d); return t && !t.tam; }).map(([id]) => byId[id]?.ad);
+    if (tamDegil.length) { onToast?.(`Tam ${tamDegil.length > 1 ? 'birim' : 'paket/fişek'} etmiyor: ${tamDegil.slice(0, 3).join(', ')}`); return; }
+    const satirlar = Object.entries(deger).map(([urun_id, d]) => ({ urun_id, miktar: parcalar(byId[urun_id], d) })).filter((x) => x.miktar);
     if (!satirlar.length) { onToast?.('En az bir ürün say'); return; }
-    if (satirlar.some((s) => !Number.isInteger(s.sayilan) || s.sayilan < 0)) { onToast?.('Adetler tam sayı ve 0 ya da üstü olmalı'); return; }
-    if (!(await sor({ soru: `${k?.ad} · ${satirlar.length} ürün ${acilis ? 'AÇILIŞ SAYIMI' : 'sayımı'} olarak kaydedilsin mi?`, tamam: 'Kaydet' }))) return;
+    const ozetler = satirlar.slice(0, 6).map((x) => `${byId[x.urun_id]?.ad}: ${x.miktar.map((p) => `${p.adet} ${p.birim}`).join(' + ')}`);
+    if (!(await sor({ soru: `${k?.ad} · ${satirlar.length} ürün ${acilis ? 'AÇILIŞ SAYIMI' : 'sayımı'} olarak kaydedilsin mi?`,
+      ipucu: ozetler.join(' · ') + (satirlar.length > 6 ? ` · +${satirlar.length - 6} ürün` : ''), tamam: 'Kaydet' }))) return;
     setMesgul(true);
     try {
       const r = await api('/evvel-yeni/depo/sayim', { method: 'POST', body: { konum, satirlar, acilis, evren: v.evren } });
@@ -772,7 +774,7 @@ function DepoSayim({ onToast }) {
           {v.konumlar.filter((x) => x.id.startsWith('depo:')).map((x) => <option key={x.id} value={x.id}>{x.ad}{x.acilis_sayimi ? '' : ' — açılış sayımı yok'}</option>)}
         </select>
         <label style={{ fontSize: 13, display: 'flex', gap: 5, alignItems: 'center' }}><input type="checkbox" checked={acilis} onChange={(e) => setAcilis(e.target.checked)} />açılış sayımı</label>
-        <span style={{ marginLeft: 'auto', fontSize: 13, color: R.not }}>{Object.values(deger).filter((d) => String(d).trim() !== '').length} ürün sayıldı</span>
+        <span style={{ marginLeft: 'auto', fontSize: 13, color: R.not }}>{Object.entries(deger).filter(([id, d]) => parcalar(urunler.find((u) => u.urun_id === id), d)).length} ürün sayıldı</span>
         <Dugme ana onClick={kaydet} disabled={mesgul}>{mesgul ? 'Kaydediliyor…' : 'Sayımı kaydet'}</Dugme>
       </div>
       {sonuc && sonuc.farklar?.length > 0 && (
@@ -792,8 +794,9 @@ function DepoSayim({ onToast }) {
             <React.Fragment key={s.urun_id}>
               {baslik && <div style={{ fontWeight: 800, padding: '8px 4px 4px' }}>{baslik}</div>}
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '3px 4px', borderTop: '1px solid var(--pi-line)' }}>
-                <span style={{ flex: 1, fontSize: 14 }}>{s.ad}</span>
-                <input inputMode="numeric" placeholder="adet" value={deger[s.urun_id] ?? ''} onChange={(e) => setDeger({ ...deger, [s.urun_id]: e.target.value })} style={{ ...alan, width: 100, textAlign: 'right' }} />
+                <span style={{ flex: 1, fontSize: 14 }}>{s.ad}
+                  {s.birim_teyit === false && <span style={{ fontSize: 11.5, fontWeight: 700, color: R.amber }}> · ⚠ birimi teyit edilmedi</span>}</span>
+                <MiktarGir u={s} deger={deger[s.urun_id]} degis={(d) => setDeger({ ...deger, [s.urun_id]: d })} stil={{ ...alan, width: 76, textAlign: 'right' }} />
               </div>
             </React.Fragment>
           );

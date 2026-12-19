@@ -33,11 +33,12 @@ from evvel_yeni_cekirdek import aktor as _aktor, bekleyen_is_kaydet
 
 router = APIRouter(prefix="/api/evvel-yeni/urun", tags=["evvel-yeni-urun"])
 log = logging.getLogger(__name__)
-BIRIMLER = ("adet", "paket", "fişek", "kutu", "şişe", "rulo")   # fişek: adım 175f (sahip 14 Ara "kapakları fişek olarak say")      # sayım birimi (tam sayı); kg / lt miktar zinciri ondalığa geçince
+BIRIMLER = ("adet", "paket", "fişek", "kutu", "şişe", "rulo", "dilim", "bidon", "koli")   # fişek: adım 175f (sahip 14 Ara "kapakları fişek olarak say")      # sayım birimi (tam sayı); kg / lt miktar zinciri ondalığa geçince
 FATURA_BIRIMLER = ("adet", "paket", "fişek", "kutu", "koli", "şişe", "rulo")
-TAKIPLER = ("sayim", "acilinca", "gununde")   # gununde (pasta, sahip P1 20 Eki): depoya girdiği an tüketilir — sayılmaz, açılmaz
+TAKIPLER = ("sayim", "acilinca", "gununde")
+KOLI_ADLARI = ("koli", "fişek", "paket", "kutu")   # adım 181: ambalajın adı (girişte '+1 koli' / '+1 fişek')   # gununde (pasta, sahip P1 20 Eki): depoya girdiği an tüketilir — sayılmaz, açılmaz
 KDV_ORANLARI = (Decimal("0"), Decimal("0.01"), Decimal("0.10"), Decimal("0.20"))
-SURUM = 5
+SURUM = 6
 _HAZIR = False
 
 
@@ -68,6 +69,12 @@ def _hazirla():
             cur.execute("ALTER TABLE ey_urun ADD COLUMN IF NOT EXISTS takip TEXT NOT NULL DEFAULT 'sayim'")
         if s < 5:      # açılış / kapanışta sayılır
             cur.execute("ALTER TABLE ey_urun ADD COLUMN IF NOT EXISTS panel_sayim BOOLEAN NOT NULL DEFAULT FALSE")
+        if s < 6:      # adım 181: ambalajın ADI (koli / fişek / paket / kutu) — sayıdan tahmin edilmez (koli_ici 50 = fişek? koli?)
+            cur.execute("ALTER TABLE ey_urun ADD COLUMN IF NOT EXISTS koli_ad TEXT")
+            # geçiş: eski ekran kuralının (acilisAd) bugünkü sonucunu yaz — sahip ürün ürün düzeltir; bardaklar fişek, gerisi koli
+            cur.execute("""UPDATE ey_urun SET koli_ad = CASE WHEN birim='adet' AND koli_ici >= 50 AND ad ILIKE '%%bardak%%'
+                                                             AND ad NOT ILIKE '%%bardak su%%' THEN 'fişek' ELSE 'koli' END
+                           WHERE koli_ici IS NOT NULL AND koli_ad IS NULL""")
         if s < SURUM:
             cur.execute("INSERT INTO ey_urun_surum (surum) VALUES (%s)", (SURUM,))
     _HAZIR = True
@@ -170,7 +177,8 @@ def katalog(cur, hepsi: bool = False) -> List[dict]:
             "id": u["id"], "ad": u["ad"], "birim": u["birim"], "birim_teyit": u["birim_teyit"], "koli_ici": u.get("koli_ici"),
             "kdv_oran": float(u["kdv_oran"]) if u.get("kdv_oran") is not None else None, "aktif": u["aktif"],
             "fatura_birim": u.get("fatura_birim") or u["birim"], "sayim_ici": u.get("sayim_ici"), "fatura_ici": u.get("fatura_ici"),
-            "takip": u.get("takip") or "sayim", "panel_sayim": bool(u.get("panel_sayim"))})
+            "takip": u.get("takip") or "sayim", "panel_sayim": bool(u.get("panel_sayim")), "koli_ad": u.get("koli_ad"),
+            "girisler": girdi_birimleri(u)})
     return [{"id": k["id"], "ad": k["ad"], "emoji": k.get("emoji"), "aktif": k["aktif"], "urunler": by_k.get(k["id"], [])} for k in kats]
 
 
@@ -180,10 +188,81 @@ def urun_bilgi(cur, idler) -> Dict[str, dict]:
     idler = [str(i) for i in (idler or []) if i]
     if not idler:
         return {}
-    cur.execute("SELECT id, ad, birim, koli_ici, kdv_oran, aktif, fatura_birim, sayim_ici, fatura_ici, takip, panel_sayim FROM ey_urun WHERE id = ANY(%s)", (idler,))
-    return {dict(r)["id"]: {**dict(r), "kdv_oran": float(dict(r)["kdv_oran"]) if dict(r)["kdv_oran"] is not None else None,
-                            "fatura_birim": dict(r)["fatura_birim"] or dict(r)["birim"]}
-            for r in cur.fetchall() or []}
+    cur.execute("""SELECT id, ad, birim, birim_teyit, koli_ici, koli_ad, kdv_oran, aktif, fatura_birim, sayim_ici, fatura_ici, takip, panel_sayim
+                   FROM ey_urun WHERE id = ANY(%s)""", (idler,))
+    out = {}
+    for r in cur.fetchall() or []:
+        d = dict(r)
+        out[d["id"]] = {**d, "kdv_oran": float(d["kdv_oran"]) if d["kdv_oran"] is not None else None,
+                        "fatura_birim": d["fatura_birim"] or d["birim"], "girisler": girdi_birimleri(d)}
+    return out
+
+
+# ─────────────────────────── MİKTAR ÇEVRİMİ — TEK YER (adım 181) ───────────────────────────
+# Sahip 19 Ara: "birim karışıklığına semptom yaması değil kök çözüm". Kök: ekran yalnız SAYI gönderiyordu, sunucu o sayıyı her
+# zaman sayım birimi sanıyordu (merkez sayım kutusunda her üründe 'adet' yazıyordu → Tema 18.12 Plastik Kapak 17.400 'fişek').
+# Artık her miktar BİRİMİYLE gelir ({birim, adet} parçaları) ve YALNIZ burada sayım birimine çevrilir; ekran hesap yapmaz.
+#   · sayım birimi (u.birim)            ×1
+#   · 'tane'  (u.sayim_ici ≥ 2 ise)       ÷ sayim_ici — tam sayım birimi çıkmazsa HATA (sessiz yuvarlama yok)
+#   · ambalaj (u.koli_ad, koli_ici ≥ 2)   × koli_ici
+TANE = "tane"
+
+
+def girdi_birimleri(u: dict) -> List[dict]:
+    """PUBLIC — ürünün kabul ettiği giriş birimleri: [{kod, ad, carpan, bolen}] (adet = sayı × carpan ÷ bolen). İlk = sayım birimi."""
+    b = (u or {}).get("birim") or "adet"
+    out = [{"kod": b, "ad": b, "carpan": 1, "bolen": 1}]
+    si = int((u or {}).get("sayim_ici") or 0)
+    if si >= 2 and b != "adet":
+        out.append({"kod": TANE, "ad": TANE, "carpan": 1, "bolen": si})
+    ki = int((u or {}).get("koli_ici") or 0)
+    if ki >= 2:
+        ka = (u or {}).get("koli_ad") or "koli"
+        if ka not in (b, TANE):
+            out.append({"kod": ka, "ad": ka, "carpan": ki, "bolen": 1})
+    return out
+
+
+def miktar_cevir(u: dict, parcalar, *, izin_negatif: bool = False) -> int:
+    """PUBLIC — TEK ÇEVRİM: [{birim, adet}, …] → sayım birimi (tam sayı). Bilinmeyen birim / tam karşılığı olmayan tane → 400.
+    Örn. Plastik Kapak (fişek, 1 fişek = 100 tane, fişek 10'lu koli yok): [{fişek,3},{tane,200}] → 5 · [{tane,250}] → 400 (2,5 fişek)."""
+    if not isinstance(parcalar, list) or not parcalar:
+        raise HTTPException(400, f"{u.get('ad', 'Ürün')}: miktar birimiyle gelmeli")
+    tanim = {g["kod"]: g for g in girdi_birimleri(u)}
+    if (u.get("birim") or "adet") == "adet":
+        tanim.setdefault(TANE, tanim["adet"])   # adet biriminde 'tane' = adet (eş anlam)
+    pay, payda = 0, 1
+    for p in parcalar:
+        p = p if isinstance(p, dict) else {}
+        kod = str(p.get("birim") or "").strip()
+        g = tanim.get(kod)
+        if not g:
+            raise HTTPException(400, f"{u.get('ad', 'Ürün')}: '{kod or '?'}' bu ürünün birimi değil — " + " / ".join(tanim))
+        try:
+            n = int(p.get("adet"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{u.get('ad', 'Ürün')}: {kod} sayısı tam sayı olmalı")
+        if n < 0 and not izin_negatif:
+            raise HTTPException(400, f"{u.get('ad', 'Ürün')}: eksi miktar olmaz")
+        # pay/payda toplamı (kesirli ara sonuç yok): pay/payda + n·c/b
+        pay, payda = pay * g["bolen"] + n * g["carpan"] * payda, payda * g["bolen"]
+    if pay % payda:
+        b = u.get("birim") or "adet"
+        k = f"{Decimal(pay) / Decimal(payda):.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        raise HTTPException(400, f"{u.get('ad', 'Ürün')}: bu miktar {k} {b} ediyor — tam {b} değil. {b.capitalize()} sayısını yaz.")
+    return pay // payda
+
+
+def satir_miktari(u: dict, satir: dict, alan: str) -> Optional[int]:
+    """PUBLIC — bir giriş satırından sayım birimi miktarı. Yeni biçim: satir['miktar'] = [{birim, adet}] (TEK çevrimden geçer).
+    Eski biçim (yalnız satir[alan] sayısı) = sayım biriminde kabul edilir (geçiş: eski istemci); ikisi birden gelir ve tutmazsa 400."""
+    if satir.get("miktar") is not None:
+        n = miktar_cevir(u, satir.get("miktar"))
+        if satir.get(alan) not in (None, "") and int(satir.get(alan)) != n:
+            raise HTTPException(400, f"{u.get('ad', 'Ürün')}: ekran {satir.get(alan)} dedi, birimli miktar {n} — sayfayı yenile")
+        return n
+    v = satir.get(alan)
+    return None if v in (None, "") else int(v)
 
 
 def tezgahta_sayilir(u: dict) -> bool:
@@ -217,11 +296,15 @@ def birim_maliyet(urun: dict, fatura_birim_fiyat) -> Optional[Decimal]:
     if fatura_birim_fiyat is None:
         return None
     f = Decimal(str(fatura_birim_fiyat))
+    if (urun.get("fatura_birim") or urun.get("birim")) == urun.get("birim"):
+        return f   # adım 181: fatura sayım biriminde — sayim_ici yalnız giriş çevrimi (tane)
     return f * int(urun.get("sayim_ici") or 1) / int(urun.get("fatura_ici") or 1)
 
 
 def faturadan_sayima(urun: dict, fatura_adet) -> Decimal:
     """PUBLIC: faturadaki miktar → sayım birimi (60.000 adet peçete = 1.200 paket; 3 koli Z peçete = 36 paket)."""
+    if (urun.get("fatura_birim") or urun.get("birim")) == urun.get("birim"):
+        return Decimal(str(fatura_adet or 0))
     return Decimal(str(fatura_adet or 0)) * int(urun.get("fatura_ici") or 1) / int(urun.get("sayim_ici") or 1)
 
 
@@ -239,7 +322,10 @@ def _cevrim(birim: str, koli_ici, fatura_birim, sayim_ici, fatura_ici):
     if birim not in BIRIMLER:
         raise HTTPException(400, "Sayım birimi: " + " / ".join(BIRIMLER))
     if fatura_birim in (None, "", birim):
-        return None, None, None
+        # adım 181: 'sayim_ici' = 1 sayım biriminde kaç TANE (giriş çevrimi) — faturası aynı birimde olsa da tutulur (Eldiven kutu ×100)
+        if sayim_ici is not None and not 2 <= int(sayim_ici) <= 100000:
+            raise HTTPException(400, "1 birimde kaç tane: 2 ya da daha fazla")
+        return None, (int(sayim_ici) if sayim_ici and birim != "adet" else None), None
     if fatura_birim not in FATURA_BIRIMLER:
         raise HTTPException(400, "Faturadaki birim: " + " / ".join(FATURA_BIRIMLER))
     if fatura_birim == "koli":
@@ -263,7 +349,7 @@ def _kdv_koli(kdv_oran, koli_ici) -> None:
 
 
 def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[int] = None, kdv_oran=None,
-                 aktif: bool = True, birim_teyit: bool = True, birim: str = "adet", fatura_birim: Optional[str] = None,
+                 aktif: bool = True, birim_teyit: bool = False, birim: str = "adet", fatura_birim: Optional[str] = None,
                  sayim_ici: Optional[int] = None, fatura_ici: Optional[int] = None, takip: str = "sayim") -> dict:
     """PUBLIC servis: yeni ürün + iz. Çağıranın işleminde çalışır (ya tam ya hiç)."""
     _hazirla()
@@ -284,7 +370,7 @@ def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[in
     uid = str(uuid.uuid4())
     cur.execute("""INSERT INTO ey_urun (id, ad, kategori_id, birim, birim_teyit, koli_ici, kdv_oran, aktif, sira, fatura_birim, sayim_ici, fatura_ici, takip)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (uid, ad, kategori_id, birim, bool(birim_teyit) or koli_ici is not None, koli_ici, kdv_oran, bool(aktif), sira,
+                (uid, ad, kategori_id, birim, bool(birim_teyit), koli_ici, kdv_oran, bool(aktif), sira,
                  fatura_birim, sayim_ici, fatura_ici, takip))
     cur.execute("INSERT INTO ey_urun_iz (id, urun_id, alan, eski, yeni, kim) VALUES (%s,%s,'olusturma',NULL,%s,%s)",
                 (str(uuid.uuid4()), uid, json.dumps({"ad": ad, "birim": birim, "koli_ici": koli_ici, "fatura_birim": fatura_birim, "sayim_ici": sayim_ici, "fatura_ici": fatura_ici, "takip": takip, "kdv_oran": None if kdv_oran is None else str(kdv_oran),
@@ -365,6 +451,10 @@ class UrunBody(BaseModel):
     fatura_ici: Optional[int] = None       # 1 fatura birimi = N sayım birimi (Z peçete 1 koli = 12 paket)
     takip: str = "sayim"                   # sayim · acilinca
     panel_sayim: Optional[bool] = None     # açılış / kapanışta sayılır — boş = değiştirme (eski istemciler sıfırlamasın)
+    koli_ad: Optional[str] = None          # adım 181: ambalajın adı (koli / fişek / paket / kutu) — boş = değiştirme
+    teyit: Optional[bool] = None           # adım 181: "fiziksel birimi gördüm" — yalnız açıkça True gelince teyitli olur
+    etiket_duzelt: bool = False            # adım 181: hareketli üründe birim ADINI düzelt (defter zaten bu birimde: Eldiven 'adet' → kutu)
+    sebep: Optional[str] = None
 
 
 def _dogrula(b: UrunBody) -> None:
@@ -386,8 +476,12 @@ def urun_ekle(b: UrunBody, x_evvel_oturum: Optional[str] = Header(default=None))
     _dogrula(b)
     with db() as (conn, cur):
         kim = _aktor(cur, x_evvel_oturum)
+        if b.koli_ici and (b.koli_ad or "koli") not in KOLI_ADLARI:
+            raise HTTPException(400, "Ambalaj adı: " + " / ".join(KOLI_ADLARI))
         r = urun_olustur(cur, b.kategori_id, b.ad, kim, koli_ici=b.koli_ici, kdv_oran=b.kdv_oran, aktif=b.aktif, birim=b.birim,
-                         fatura_birim=b.fatura_birim, sayim_ici=b.sayim_ici, fatura_ici=b.fatura_ici, takip=b.takip)
+                         fatura_birim=b.fatura_birim, sayim_ici=b.sayim_ici, fatura_ici=b.fatura_ici, takip=b.takip,
+                         birim_teyit=b.teyit is True)   # adım 181: yeni ürün yalnız "fiziksel birimi gördüm" ile teyitli
+        cur.execute("UPDATE ey_urun SET koli_ad=%s WHERE id=%s", ((b.koli_ad or "koli") if b.koli_ici else None, r["id"]))
         if b.panel_sayim and b.takip == "sayim":
             cur.execute("UPDATE ey_urun SET panel_sayim=TRUE WHERE id=%s", (r["id"],))
     return {"ok": True, "id": r["id"], "mesaj": f"{r['ad']} eklendi"}
@@ -408,9 +502,15 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         cur.execute("SELECT 1 FROM ey_urun_kategori WHERE id=%s AND aktif FOR SHARE", (b.kategori_id,))
         if not cur.fetchone():
             raise HTTPException(400, "Kategori seç")
+        koli_ad = (b.koli_ad or e.get("koli_ad") or "koli") if b.koli_ici else None
+        if koli_ad and koli_ad not in KOLI_ADLARI:
+            raise HTTPException(400, "Ambalaj adı: " + " / ".join(KOLI_ADLARI))
+        if koli_ad and koli_ad == b.birim:
+            raise HTTPException(400, f"Ambalaj adı sayım birimiyle aynı olamaz ({b.birim}) — örn. 1 koli = 12 {b.birim}")
         yeni = {"ad": " ".join(b.ad.split())[:120], "kategori_id": b.kategori_id, "birim": b.birim, "koli_ici": b.koli_ici,
                 "kdv_oran": b.kdv_oran, "aktif": b.aktif, "fatura_birim": b.fatura_birim, "sayim_ici": b.sayim_ici, "fatura_ici": b.fatura_ici, "takip": b.takip,
-                "panel_sayim": b.takip == "sayim" and (bool(e.get("panel_sayim")) if b.panel_sayim is None else bool(b.panel_sayim))}
+                "panel_sayim": b.takip == "sayim" and (bool(e.get("panel_sayim")) if b.panel_sayim is None else bool(b.panel_sayim)),
+                "koli_ad": koli_ad}
 
         def _es(a, b_):
             if a is None or b_ is None:
@@ -438,6 +538,16 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
             birim_alanlari.discard("birim")
             if {e.get("fatura_birim"), yeni.get("fatura_birim")} <= {"paket", "fişek", None}:
                 birim_alanlari.discard("fatura_birim")
+        # adım 181 (sahip 19 Ara): ETİKET DÜZELTME — defterdeki sayılar zaten yeni birimde (Eldiven: '1 adet' hep 1 KUTU idi; fiyat kutu
+        # fiyatı). Yalnız birimin ADI değişir, sayı değişmez → eski adetlerin anlamı kaymaz. Sebep zorunlu, iz yazılır.
+        etiket = bool(b.etiket_duzelt) and "birim" in degisen
+        if etiket:
+            if len((b.sebep or "").strip()) < 5:
+                raise HTTPException(400, "Etiket düzeltme: sebep yaz (örn. 'defter zaten kutu sayıyordu')")
+            if {"fatura_ici"} & set(degisen):
+                raise HTTPException(409, "Etiket düzeltmede fatura çevrimi aynı istekte değişmez — önce birimi, sonra çevrimi düzelt")
+            birim_alanlari.discard("birim")
+            birim_alanlari.discard("fatura_birim")
         if birim_alanlari & set(degisen):
             try:
                 from evvel_yeni_moduller import acik as _acik
@@ -447,21 +557,33 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
                     hareketli = urun_hareketi_var(cur, uid)
             except HTTPException:
                 raise
-            except Exception:  # noqa: BLE001
-                hareketli = False
+            except Exception:  # noqa: BLE001 — adım 181: doğrulanamıyorsa KAPALI kal (eskiden sessizce izin veriyordu)
+                log.warning("urun: hareket kontrolü okunamadı — birim değişikliği engellendi", exc_info=True)
+                raise HTTPException(503, "Ürünün stok hareketi doğrulanamadı — birim şu an değiştirilemez, sonra dene")
             if hareketli:
                 raise HTTPException(409, "Bu ürünün stok hareketi var — birimi / koli içeriği değiştirilemez. Yeni ürün aç, bunu pasifleştir.")
-        if not degisen and e["birim_teyit"]:
+        # adım 181: birim teyidi GERÇEK — yalnız "fiziksel birimi gördüm" (teyit=True) ile; birim / çevrim değişince teyit düşer
+        if b.teyit is not None:
+            teyit = bool(b.teyit)
+        elif {"birim", "sayim_ici", "koli_ici", "koli_ad", "fatura_birim", "fatura_ici"} & set(degisen):
+            teyit = False
+        else:
+            teyit = bool(e["birim_teyit"])
+        if not degisen and teyit == bool(e["birim_teyit"]):
             return {"ok": True, "mesaj": "Değişiklik yok"}
-        cur.execute("""UPDATE ey_urun SET ad=%s, kategori_id=%s, birim=%s, birim_teyit=TRUE, koli_ici=%s, kdv_oran=%s, aktif=%s,
-                              fatura_birim=%s, sayim_ici=%s, fatura_ici=%s, takip=%s, panel_sayim=%s WHERE id=%s""",
-                    (yeni["ad"], b.kategori_id, b.birim, b.koli_ici, b.kdv_oran, b.aktif, b.fatura_birim, b.sayim_ici, b.fatura_ici, b.takip,
-                     yeni["panel_sayim"], uid))
-        for k in degisen + ([] if e["birim_teyit"] else ["birim_teyit"]):
+        cur.execute("""UPDATE ey_urun SET ad=%s, kategori_id=%s, birim=%s, birim_teyit=%s, koli_ici=%s, kdv_oran=%s, aktif=%s,
+                              fatura_birim=%s, sayim_ici=%s, fatura_ici=%s, takip=%s, panel_sayim=%s, koli_ad=%s WHERE id=%s""",
+                    (yeni["ad"], b.kategori_id, b.birim, teyit, b.koli_ici, b.kdv_oran, b.aktif, b.fatura_birim, b.sayim_ici, b.fatura_ici, b.takip,
+                     yeni["panel_sayim"], koli_ad, uid))
+        if etiket:
+            cur.execute("INSERT INTO ey_urun_iz (id, urun_id, alan, eski, yeni, kim) VALUES (%s,%s,'etiket_duzelt',%s,%s,%s)",
+                        (str(uuid.uuid4()), uid, e.get("birim"), f"{b.birim} · {(b.sebep or '').strip()[:200]}", kim))
+        for k in degisen + (["birim_teyit"] if teyit != bool(e["birim_teyit"]) else []):
             cur.execute("INSERT INTO ey_urun_iz (id, urun_id, alan, eski, yeni, kim) VALUES (%s,%s,%s,%s,%s,%s)",
                         (str(uuid.uuid4()), uid, k, None if e.get(k) is None else str(e.get(k)),
-                         "TRUE" if k == "birim_teyit" else (None if yeni.get(k) is None else str(yeni.get(k))), kim))
-    return {"ok": True, "mesaj": "Kaydedildi" + (" (birim teyit edildi)" if not e["birim_teyit"] else "")}
+                         str(teyit).upper() if k == "birim_teyit" else (None if yeni.get(k) is None else str(yeni.get(k))), kim))
+    return {"ok": True, "mesaj": "Kaydedildi" + (" (birim teyit edildi)" if teyit and not e["birim_teyit"] else
+                                                   " — birim teyidi bekliyor" if not teyit else "")}
 
 
 @router.get("/{uid}/iz")
@@ -481,8 +603,9 @@ def _bekleyen(cur, baglam: dict) -> list:
         return []
     from evvel_yeni_cekirdek import bugun
     return [{"tur": "urun_birim", "genel": True, "grup": "tedarik", "id": "urun_birim", "tarih": bugun().isoformat(),
-             "etiket": "📚 Birim belirsiz", "ad": f"{n} üründe koli bilgisi teyit edilmedi",
-             "alt": "Ürünler'de ürünü açıp 'kaydet' — koliyle geliyorsa 1 koli kaç adet", "sayfa": "urunler", "dugme": "Ürünler"}]
+             "etiket": "📚 Birim teyidi", "ad": f"{n} üründe birim teyit edilmedi",
+             "alt": "Ürünler'de ürünü aç: personel neyi sayar (tane / paket / kutu), 1 pakette kaç tane, koli adı — 'gördüm, doğru' işaretle",
+             "sayfa": "urunler", "dugme": "Ürünler"}]
 
 
 bekleyen_is_kaydet("urun_birim", _bekleyen)

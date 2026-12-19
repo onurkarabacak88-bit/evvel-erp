@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../utils/api';
 import { cihazId, imzaliFetch, imzaliJson } from '../../utils/cihazImza';
 import { sayiTR } from '../../utils/trSayi';
-import { miktarYazi as miktarYaziIc } from '../../utils/miktar';
+import { miktarYazi as miktarYaziIc, girisler as girislerIc, toplamGoster } from '../../utils/miktar';
 
 export const C = { bg: '#0b0f1a', bg1: '#111827', bg2: '#1a2236', bg3: '#222d42', cizgi: 'rgba(99,120,160,0.18)', yazi: '#f0f4ff', soluk: '#7a8ba8',
   mavi: '#3b82f6', cyan: '#06b6d4', yesil: '#22c55e', sari: '#f59e0b', kirmizi: '#ef4444', mor: '#8b5cf6', turuncu: '#f97316' };
@@ -80,7 +80,32 @@ export const sayi = (s) => String(s ?? '').replace(/[^\d]/g, '');
 export const tutar = (s) => String(s ?? '').replace(/[^\d,.]/g, '');
 export const tutarNum = (s) => { const n = sayiTR(s, 0); return Number.isNaN(n) ? 0 : n; };   // tek kaynak utils/trSayi ("12.50" artık 12,5)
 export const sayimGovde = (sayim) => Object.entries(sayim).filter(([, v]) => v !== '' && v != null).map(([urun_id, v]) => ({ urun_id, sayilan: Number(v) }));
-export const kalemGovde = (adet) => Object.entries(adet).filter(([, n]) => n > 0).map(([urun_id, n]) => ({ urun_id, adet: n }));
+export const kalemGovde = (adet, bsec, harita) => Object.entries(adet).filter(([, n]) => n > 0)
+  .map(([urun_id, n]) => (harita?.[urun_id] ? kalemSatir(harita[urun_id], n, bsec?.[urun_id]) : { urun_id, adet: n }));
+
+// 📦 adım 181 (sahip 19 Ara "kök çözüm"): her kalem BİRİMİYLE gider — {urun_id, miktar: [{birim, adet}]}; sunucu TEK yerde çevirir.
+// bsec = {urun_id: seçilen giriş birimi kodu} (boş = ürünün sayım birimi). Ekran sayıyı çevirmez.
+export const secilenBirim = (u, kod) => { const gs = girislerIc(u); return (gs.find((g) => g.kod === kod) || gs[0]).kod; };
+export const kalemSatir = (u, n, kod) => ({ urun_id: u.id ?? u.urun_id, miktar: [{ birim: secilenBirim(u, kod), adet: n }] });
+// GÖSTERİM / eşik karşılaştırması için sayım birimi karşılığı (tam değilse null — gönderimde sunucu da reddeder)
+export const sayimKarsiligi = (u, n, kod) => { const t = toplamGoster(u, { [secilenBirim(u, kod)]: String(n) }); return t && t.tam ? t.deger : null; };
+// Birim seçici: ürünün birden çok giriş birimi varsa (fişek | tane · koli | adet) düğmeler; tekse yalnız birimin adı
+export function BirimSecici({ u, kod, degis, kapali = false }) {
+  const gs = girislerIc(u);
+  const sec = secilenBirim(u, kod);
+  if (gs.length < 2) return <b style={{ fontSize: 13, textTransform: 'uppercase', color: (u?.birim || 'adet') === 'adet' ? C.soluk : C.sari }}>{gs[0].ad}</b>;
+  return (
+    <span role="group" aria-label="birim" style={{ display: 'inline-flex', borderRadius: 10, overflow: 'hidden', border: `2px solid ${C.sari}` }}>
+      {gs.map((g) => (
+        <button key={g.kod} type="button" disabled={kapali} onClick={() => degis(g.kod)}
+          style={{ padding: '6px 10px', fontSize: 14, fontWeight: 800, border: 0, cursor: 'pointer', textTransform: 'uppercase',
+            background: sec === g.kod ? C.sari : 'transparent', color: sec === g.kod ? '#1a1205' : C.sari }}>
+          {g.ad}{g.carpan > 1 ? ` (${g.carpan})` : ''}
+        </button>
+      ))}
+    </span>
+  );
+}
 
 export function Modal({ baslik, kapat, children, genis, genislik }) {
   const kokRef = useRef(null);
@@ -192,12 +217,14 @@ export function AdetGirdi({ n, azalt, artir, yaz, genislik = 96, font = 30, kapa
 // turuncu ve büyük; paket içi biliniyorsa "1 paket = 50 tane". Ürün Aç / Fire / Sipariş / Tedarikçi teslim aynısını kullanır.
 export function BirimCipi({ u }) {
   const b = u?.birim || 'adet';
-  if (b === 'adet') return <span style={{ color: C.soluk, fontSize: 12, fontWeight: 500 }}>adet</span>;
-  return (
+  // adım 181: birimi merkezde teyit edilmemiş ürün — personel dikkatli saysın (tane mi paket mi)
+  const teyitsiz = u?.birim_teyit === false ? <span style={{ marginLeft: 4, color: C.sari, fontSize: 11.5, fontWeight: 800 }}>⚠ birimi teyitsiz</span> : null;
+  if (b === 'adet') return <><span style={{ color: C.soluk, fontSize: 12, fontWeight: 500 }}>adet</span>{teyitsiz}</>;
+  return (<>
     <span style={{ display: 'inline-block', marginLeft: 4, padding: '2px 8px', borderRadius: 8, background: 'rgba(245,158,11,.18)',
       border: `1px solid ${C.sari}`, color: C.sari, fontSize: 14, fontWeight: 800, whiteSpace: 'nowrap' }}>
       📦 {b.toLocaleUpperCase('tr')} · {u.sayim_ici ? `1 ${b} = ${u.sayim_ici} tane` : `${b} sayısı yaz (tane değil)`}
-    </span>
+    </span>{teyitsiz}</>
   );
 }
 // 📦 adım 177 (sahip 14 Ara sevk farkı: kapak TANE yazıldı, maden suyu koli/adet karıştı): sayının BİRİMLE açıklaması TEK yer —
