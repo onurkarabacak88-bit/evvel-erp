@@ -247,7 +247,8 @@ export function birimAciklama(u, n) {
   const k = Number(u?.koli_ici || 0);
   // Codex 2. tur P2-5: katalogdaki ambalaj adı önce (sayıdan tahmin yalnız eski yanıtlar için)
   if (k > 1) { const ad = u?.koli_ad || acilisAd(k); const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
-    return `${x} adet = ${tam ? `${tam} ${ad}` : ''}${tam && art ? ' + ' : ''}${art ? `${art} tane` : ''}`; }
+    const kalan = b === 'adet' ? 'tane' : b;   // Codex 4. tur P2-1: paket birimli üründe "14 paket = 1 koli + 2 paket"
+    return `${x} ${b} = ${tam ? `${tam} ${ad}` : ''}${tam && art ? ' + ' : ''}${art ? `${art} ${kalan}` : ''}`; }
   return '';
 }
 // "2 paket (100 tane)" — özet / onay satırları (karma birimde "adet" yazmasın); TEK yer utils/miktar (merkez Depo da kullanır)

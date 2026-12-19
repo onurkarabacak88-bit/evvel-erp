@@ -27,3 +27,9 @@ P2-1 eski eksik fatura katsayılı kayıtlar — CANLI katalogda yok (fatura ≠
 P2-2 Gönderilecek listesi koli_ad taşır · P2-3 okuma tarafı yardımcıları canlıda çağrılmıyor (Codex da doğruladı) — kapsam dışı
 P3-1 fiyat birimlerinde tek 'tane' (eski 'adet' isteği sunucuda tane sayılır) · P3-2 uzun giriş mesajı "en çok 9 hane"
 t1 15 · t2 11 · t4 19 · t5 7 · t7 4 · t3_js 10 · t6_js 10 · adım 180 takımı aynen — ❌ 0
+
+== 5. TUR — Codex 4. tur (d631d516) ==
+P1-1 koli_ad="" tek katsayıyı aşıyordu → _koli_ad_norm: gönderilmedi / null / "" / boşluk = None, TEK biçim; oluşturma + düzeltme;
+     kaydedilen ad = doğrulanan ad (b.koli_ad or e… kaldırıldı) — t7 Z12 (fişek), Z13 (kutu), Z14 (hareketli 409), Z12b (yeni ürün "" → koli, içi 12)
+P2-1 birimAciklama paket birimli ürün: "14 paket = 1 koli + 2 paket" (adet birimli metin aynen) — t6 Z15, Z16
+t1 15 · t2 11 · t4 19 · t5 7 · t7 8 · t3_js 10 · t6_js 12 · adım 180 takımı aynen — ❌ 0

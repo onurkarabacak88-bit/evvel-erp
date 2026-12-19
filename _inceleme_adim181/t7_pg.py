@@ -55,6 +55,20 @@ D._yaz(k, [("g1", "giris", x, "Fişekli", 3, "dışarı:toptanci", "depo:sube-te
 r = duzelt(x, koli_ici=10, fatura_ici=None)
 e2 = U.urun_bilgi(k, [x])[x]; c.commit()
 t("Z8", "hareketli, fatura = ambalaj: koli içi 12 → 10 → 409 (kilit), çelişkili kayıt yok", isinstance(r, tuple) and r[0] == 409 and e2["koli_ici"] == 12 and e2["fatura_ici"] == 12, str(r))
+# Codex 4. tur P1-1: boş metin / boşluk = gönderilmedi (Z12 fişek, Z13 kutu, Z14 hareketli)
+for kod, ka in (("Z12", "fişek"), ("Z13", "kutu")):
+    y = U.urun_olustur(k, kid, "Boş " + ka, "t", birim="paket", koli_ici=12, koli_ad=ka, fatura_birim=ka)["id"]; c.commit()
+    sonuc = []
+    for v in ("", "   "):
+        r = duzelt(y, fatura_ici=24, koli_ad=v); ey = U.urun_bilgi(k, [y])[y]; c.commit()
+        sonuc.append((r[0] if isinstance(r, tuple) else "OK", ey["fatura_ici"], ey["koli_ad"]))
+    t(kod, f"koli_ad '' / boşluk, {ka} 12, fatura 24 → 400, kayıt aynı", all(z == (400, 12, ka) for z in sonuc), str(sonuc))
+r = duzelt(x, koli_ici=10, fatura_ici=None, koli_ad="")
+e3 = U.urun_bilgi(k, [x])[x]; c.commit()
+t("Z14", "koli_ad '', hareketli fişek 12 → 10 → 409, kayıt aynı", isinstance(r, tuple) and r[0] == 409 and e3["koli_ici"] == 12 and e3["koli_ad"] == "fişek", str(r))
+y = U.urun_olustur(k, kid, "Boş yeni", "t", birim="paket", koli_ici=12, koli_ad="", fatura_birim="koli")["id"]; c.commit()
+ey = U.urun_bilgi(k, [y])[y]; c.commit()
+t("Z12b", "yeni ürün koli_ad '' → koli (doğrulanan = kaydedilen), fatura içi 12", ey["koli_ad"] == "koli" and ey["fatura_ici"] == 12, str((ey["koli_ad"], ey["fatura_ici"])))
 pec = {"ad": "P", "birim": "paket", "sayim_ici": 50, "fatura_birim": "adet"}
 fb = [g["kod"] for g in U.fiyat_birimleri(pec)]
 t("Z11", "paket ×50 tane faturası: fiyat birimleri paket · tane (tek 'tane')", fb == ["paket", "tane"], str(fb))

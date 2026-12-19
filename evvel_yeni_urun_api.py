@@ -378,6 +378,13 @@ def _kdv_koli(kdv_oran, koli_ici) -> None:
         raise HTTPException(400, "1 koli kaç? (2 ya da daha fazla; koliyle gelmiyorsa boş bırak)")
 
 
+def _koli_ad_norm(koli_ad) -> Optional[str]:
+    """Codex 4. tur P1-1 — ambalaj adı TEK biçim: gönderilmedi / null / boş metin / boşluk = None (hepsi aynı kurala tabi)."""
+    if koli_ad is None:
+        return None
+    return str(koli_ad).strip() or None
+
+
 def _koli_ad_dogrula(birim: str, koli_ici, koli_ad) -> Optional[str]:
     """adım 181 — ambalaj adı TEK kural (oluşturma + düzeltme): koli içi yoksa ad yok; ad KOLI_ADLARI'ndan ve sayım biriminden farklı."""
     if not koli_ici:
@@ -399,6 +406,7 @@ def urun_olustur(cur, kategori_id: str, ad: str, kim: str, koli_ici: Optional[in
     ad = " ".join(str(ad or "").split())[:120]
     if len(ad) < 2:
         raise HTTPException(400, "Ürün adı en az 2 harf")
+    koli_ad = _koli_ad_norm(koli_ad)
     fatura_birim, sayim_ici, fatura_ici = _cevrim(birim, koli_ici, fatura_birim, sayim_ici, fatura_ici, koli_ad)
     if takip not in TAKIPLER:
         raise HTTPException(400, "Takip: " + " / ".join(TAKIPLER))
@@ -509,6 +517,7 @@ def _dogrula(b: UrunBody) -> None:
     if b.koli_ici is not None and not 2 <= int(b.koli_ici) <= 10000:
         raise HTTPException(400, "1 koli kaç adet? (2 ya da daha fazla; koliyle gelmiyorsa boş bırak)")
     _kdv_koli(b.kdv_oran, b.koli_ici)
+    b.koli_ad = _koli_ad_norm(b.koli_ad)
     b.fatura_birim, b.sayim_ici, b.fatura_ici = _cevrim(b.birim, b.koli_ici, b.fatura_birim, b.sayim_ici, b.fatura_ici, b.koli_ad)
     if b.takip not in TAKIPLER:
         raise HTTPException(400, "Takip: " + " / ".join(TAKIPLER))
@@ -541,13 +550,14 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         e = dict(e)
         # Codex 3. tur P1-2: istekte ambalaj adı yoksa MEVCUT kayıttan tamamlanır ve tek katsayı kuralı NİHAİ tanım üzerinden yeniden
         # çalışır (yoksa doğrulanan ad ile kaydedilen ad ayrışıyor, aynı fişek için 12 ve 24 kaydedilebiliyordu)
+        b.koli_ad = _koli_ad_norm(b.koli_ad)   # Codex 4. tur P1-1: "" de "gönderilmedi" sayılır
         if b.koli_ad is None and b.koli_ici:
             b.koli_ad = e.get("koli_ad")
         _dogrula(b)   # doğrulama NİHAİ tanım üzerinden (ambalaj adı tamamlandıktan sonra)
         cur.execute("SELECT 1 FROM ey_urun_kategori WHERE id=%s AND aktif FOR SHARE", (b.kategori_id,))
         if not cur.fetchone():
             raise HTTPException(400, "Kategori seç")
-        koli_ad = _koli_ad_dogrula(b.birim, b.koli_ici, b.koli_ad or e.get("koli_ad"))
+        koli_ad = _koli_ad_dogrula(b.birim, b.koli_ici, b.koli_ad)   # doğrulanan ad = kaydedilen ad
         yeni = {"ad": " ".join(b.ad.split())[:120], "kategori_id": b.kategori_id, "birim": b.birim, "koli_ici": b.koli_ici,
                 "kdv_oran": b.kdv_oran, "aktif": b.aktif, "fatura_birim": b.fatura_birim, "sayim_ici": b.sayim_ici, "fatura_ici": b.fatura_ici, "takip": b.takip,
                 "panel_sayim": b.takip == "sayim" and (bool(e.get("panel_sayim")) if b.panel_sayim is None else bool(b.panel_sayim)),
