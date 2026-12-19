@@ -932,6 +932,8 @@ def kalem_fiyat_yaz(cur, tid: str, body: KalemFiyatBody, kim: str, dene: bool = 
         if b <= 0:
             raise HTTPException(400, f"{u_['ad']}: fiyat sıfırdan büyük olmalı")
         fb = (f.fiyat_birimi or u_.get("birim") or "adet").strip()
+        if fb == "adet" and (u_.get("birim") or "adet") != "adet":
+            fb = "tane"   # eski istemci: tane faturası 'adet' diye gelebilir (aynı katsayı)
         if fb != (u_.get("birim") or "adet"):
             # adım 181 (Baskılı Peçete 0,25 ₺ tane ↔ 12,60 ₺ paket · Pipet 0,60 ↔ 51 ₺): faturadaki fiyat başka birimdeyse TEK çevrimle
             # sayım birimine çevrilir — fiyat geçmişi HEP sayım biriminde (gider = adet × fiyat aynı birimde kalır)

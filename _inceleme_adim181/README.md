@@ -27,6 +27,8 @@ python3 -I _inceleme_adim181/t1_pg.py   # katalog (teyit, koli_ad geçişi, etik
 python3 -I _inceleme_adim181/t2_pg.py   # Ürün Aç/Fire kalemleri, sipariş, sevk, fatura fiyatı tane/koli → paket
 python3 -I _inceleme_adim181/t4_pg.py   # Codex 1. tur: kesir/bool, üst sınır, çelişen ikili, katalog kilidi (iki bağlantı), son yazım girişten, fatura/tane, teyit
 python3 -I _inceleme_adim181/t5_pg.py   # Codex 2. tur: tek katsayı (ambalaj = fatura), başka ambalaj faturası, fiyat yazımı kilidi, açık görev güncel katalog
+python3 -I _inceleme_adim181/t7_pg.py   # Codex 3. tur: eksik alanlı güncellemede tek katsayı, hareketli üründe ambalaj = fatura kilidi, tek 'tane'
+npx esbuild src/pages/subepanel/ortak.jsx --bundle --format=esm --platform=node --outfile=/tmp/ortak_test.mjs --loader:.jpg=empty --loader:.png=empty --jsx=automatic --define:import.meta.env='{"VITE_API_URL":""}' && node _inceleme_adim181/t6_js.mjs   # ortak panel yardımcıları GERÇEK kodla
 node _inceleme_adim181/t3_js.mjs        # ekran yardımcıları
 ```
 Adım 180 takımı da yeniden koştu (gerileme yok).

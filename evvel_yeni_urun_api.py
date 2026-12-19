@@ -231,8 +231,8 @@ def fiyat_birimleri(u: dict) -> List[dict]:
     out = list(girdi_birimleri(u))
     fb = (u or {}).get("fatura_birim")
     if fb and fb not in {g["kod"] for g in out} and fb != (u or {}).get("birim"):
-        if fb == "adet" and (u or {}).get("sayim_ici"):
-            out.append({"kod": "adet", "ad": "tane", "carpan": 1, "bolen": int(u["sayim_ici"])})
+        if fb == "adet":
+            pass   # tane faturası = giriş birimlerindeki 'tane' (Codex 3. tur P3-1: ikinci "1 tane" seçeneği yok; sunucu 'adet'i tane sayar)
         elif (u or {}).get("fatura_ici"):
             out.append({"kod": fb, "ad": fb, "carpan": int(u["fatura_ici"]), "bolen": 1})
     return out
@@ -530,9 +530,8 @@ def urun_ekle(b: UrunBody, x_evvel_oturum: Optional[str] = Header(default=None))
 
 @router.post("/{uid}")
 def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    """Değişen her alan ayrı iz kaydı. Kaydetmek birimi TEYİT eder (değişmese bile)."""
+    """Değişen her alan ayrı iz kaydı. Birim teyidi yalnız açık 'teyit' ile (adım 181)."""
     _hazirla()
-    _dogrula(b)
     with db() as (conn, cur):
         kim = _aktor(cur, x_evvel_oturum)
         cur.execute("SELECT * FROM ey_urun WHERE id=%s FOR UPDATE", (uid,))
@@ -540,6 +539,11 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         if not e:
             raise HTTPException(404, "Ürün bulunamadı")
         e = dict(e)
+        # Codex 3. tur P1-2: istekte ambalaj adı yoksa MEVCUT kayıttan tamamlanır ve tek katsayı kuralı NİHAİ tanım üzerinden yeniden
+        # çalışır (yoksa doğrulanan ad ile kaydedilen ad ayrışıyor, aynı fişek için 12 ve 24 kaydedilebiliyordu)
+        if b.koli_ad is None and b.koli_ici:
+            b.koli_ad = e.get("koli_ad")
+        _dogrula(b)   # doğrulama NİHAİ tanım üzerinden (ambalaj adı tamamlandıktan sonra)
         cur.execute("SELECT 1 FROM ey_urun_kategori WHERE id=%s AND aktif FOR SHARE", (b.kategori_id,))
         if not cur.fetchone():
             raise HTTPException(400, "Kategori seç")
@@ -568,7 +572,9 @@ def urun_duzelt(uid: str, b: UrunBody, x_evvel_oturum: Optional[str] = Header(de
         # adım 175 (sahip 14 Ara "bardak 50, su 12"): koli_ici de kilit DIŞI — hareketler sayım biriminde (adet) saklanır, koli içi
         # yalnız ekran yardımcısı (sipariş / teslim '+1 koli') ve unutulan ürün aç önerisi; eski adetlerin anlamı değişmez.
         birim_alanlari = {"birim", "fatura_ici", "fatura_birim"}
-        if "koli" in (e.get("fatura_birim"), yeni.get("fatura_birim")):   # fatura KOLİ ise koli_ici fiyat çevrimidir (_cevrim) → kilitli kalır
+        # fatura ürünün AMBALAJIYSA (koli · ya da koli_ad: fişek / paket / kutu) koli_ici fiyat çevrimidir (_cevrim) → kilitli kalır
+        # (Codex 3. tur N8: fatura 'fişek' = ambalaj iken hareketli üründe koli içi 12 → 10 değişebiliyordu)
+        if {"koli", e.get("koli_ad"), yeni.get("koli_ad")} & ({e.get("fatura_birim"), yeni.get("fatura_birim")} - {None}):
             birim_alanlari.add("koli_ici")
         # adım 175f: paket ↔ fişek YALNIZ AD değişikliği (aynı paket içi tane) — eski adetlerin anlamı aynı, kilit dışı
         if {e.get("birim"), yeni["birim"]} == {"paket", "fişek"} and "sayim_ici" not in degisen:

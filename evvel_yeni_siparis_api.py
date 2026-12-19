@@ -508,7 +508,8 @@ def gonderilecek(cur, depo_sube: str) -> List[dict]:
         for g in grup.values():
             for k in g["kalemler"]:
                 u = bil.get(str(k.get("urun_id"))) or {}
-                k.update(birim=u.get("birim") or "adet", sayim_ici=u.get("sayim_ici"), koli_ici=u.get("koli_ici"))
+                k.update(birim=u.get("birim") or "adet", sayim_ici=u.get("sayim_ici"), koli_ici=u.get("koli_ici"),
+                         koli_ad=u.get("koli_ad"))   # adım 181 · Codex 3. tur P2-2: ambalaj adı katalogdan (tahmin değil)
     except Exception:  # noqa: BLE001
         log.warning("gönderilecek: birim bilgisi okunamadı", exc_info=True)
     return list(grup.values())

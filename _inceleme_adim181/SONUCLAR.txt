@@ -16,3 +16,14 @@ P2-2 açık sayım görevi: birim / tane içi / ambalaj / giriş birimleri / eş
 P2-4 eski katalog onay özeti (miktar yok) düzeldi · P2-5 ortak açıklamalar önce koli_ad · P3-1 kırpma yok, uzun giriş kırmızı
 P3-2 (sipariş / sevk birimli iz) — bilerek dokunulmadı: stok ve iz sayım birimindedir, birimli iz sayım / Ürün Aç / kabul / teslimde var
 t1 15 · t2 11 · t4 19 · t5 7 · t3_js 10 · adım 180 takımı aynen — ❌ 0
+
+== 4. TUR — Codex 3. tur (fea3e540) ==
+P1-1 ortak.jsx birimAciklama: açıklama satırı kodu yoruma çevirmişti (tam is not defined) → düzeltildi; t6_js GERÇEK ortak.jsx'i esbuild ile çalıştırır (Z1–Z6 dahil, 10/10)
+     eklenen bütün satırlar "yoruma gömülü kod" için tarandı — başka yok
+P1-2 güncellemede ambalaj adı istekte yoksa MEVCUT kayıttan tamamlanır, doğrulama (_dogrula/_cevrim) NİHAİ tanım üzerinden (t7 Z7)
+     birim kilidi: fatura ürünün ambalajıysa (koli ya da koli_ad) koli_ici kilitli (t7 Z8: hareketli fişek 12 → 10 = 409)
+P2-1 eski eksik fatura katsayılı kayıtlar — CANLI katalogda yok (fatura ≠ sayım birimi olan 7 ürünün 7'si yeni kurala uyuyor: kapaklar + peçete tane
+     faturası sayim_ici ile, Z Peçete koli 12, Elmalı Tart / Çember Cookie kutu = 8 dilim) → geçiş gerekmiyor; gider değişmiyor
+P2-2 Gönderilecek listesi koli_ad taşır · P2-3 okuma tarafı yardımcıları canlıda çağrılmıyor (Codex da doğruladı) — kapsam dışı
+P3-1 fiyat birimlerinde tek 'tane' (eski 'adet' isteği sunucuda tane sayılır) · P3-2 uzun giriş mesajı "en çok 9 hane"
+t1 15 · t2 11 · t4 19 · t5 7 · t7 4 · t3_js 10 · t6_js 10 · adım 180 takımı aynen — ❌ 0

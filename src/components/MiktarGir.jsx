@@ -33,7 +33,8 @@ export default function MiktarGir({ u, deger, degis, stil, sinif, ozet = true, y
       </span>
       {kayip.length > 0 && <span style={{ fontSize: 12, color: '#b42318', fontWeight: 700 }}>
         ⚠ {kayip.map((k) => `${d[k]} ${k}`).join(' + ')} — bu birim artık yok, yeniden yaz <button type="button" onClick={() => degis(Object.fromEntries(Object.entries(d).filter(([k]) => !kayip.includes(k))))}>sil</button></span>}
-      {kayip.length === 0 && gecersizMi(u, d) && <span style={{ fontSize: 12, color: '#b42318', fontWeight: 700 }}>yalnız tam sayı yaz</span>}
+      {kayip.length === 0 && gecersizMi(u, d) && <span style={{ fontSize: 12, color: '#b42318', fontWeight: 700 }}>
+        {Object.values(d).some((v) => /^\d{10,}$/.test(String(v ?? '').trim())) ? 'çok uzun — en çok 9 hane' : 'yalnız tam sayı yaz'}</span>}
       {t && (t.tam
         ? <span style={{ fontSize: 12, opacity: 0.75 }}>= {fmt(t.deger)} {b}</span>
         : <span style={{ fontSize: 12, color: '#b42318', fontWeight: 700 }}>{fmt(t.deger)} {b} — tam {b} değil, {b} sayısını yaz</span>)}

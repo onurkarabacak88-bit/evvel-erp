@@ -245,7 +245,8 @@ export function birimAciklama(u, n) {
   if (!x) return '';
   if (b !== 'adet' && u?.sayim_ici) return `${x} ${b} = ${x * u.sayim_ici} tane`;
   const k = Number(u?.koli_ici || 0);
-  if (k > 1) { const ad = u?.koli_ad || acilisAd(k);   // Codex 2. tur P2-5: katalogdaki ambalaj adı önce const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
+  // Codex 2. tur P2-5: katalogdaki ambalaj adı önce (sayıdan tahmin yalnız eski yanıtlar için)
+  if (k > 1) { const ad = u?.koli_ad || acilisAd(k); const tam = Math.floor(x / k); const art = x % k; if (!tam) return '';
     return `${x} adet = ${tam ? `${tam} ${ad}` : ''}${tam && art ? ' + ' : ''}${art ? `${art} tane` : ''}`; }
   return '';
 }
