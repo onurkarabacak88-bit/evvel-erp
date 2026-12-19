@@ -949,9 +949,10 @@ def ac_eksik_yoksay(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(defau
 @router.post("/ac-eksik/dus-geri-al")
 def ac_eksik_dus_geri_al(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(default=None)):
     """adım 180 (sahip 18 Ara "Zafer'de yanlış düşümü düzelt"): merkezin 'Ürün aç girilmemiş · N düş' düzeltmesini GERİ AL.
-    Üç hareket (depo→bar · sayım geri · tüketim) AYNI bag ile HEP BİRLİKTE iptal edilir — iz kalır (iptal + sebep). Codex 6. tur: ürün
-    depo ya da barda düzeltmeden SONRA sayıldıysa yarım geri alma bakiyeyi bozar (bar 17 → 29) → HİÇBİRİ iptal edilmez, 409 (stok o
-    sayımla kesinleşti; düzeltme sayımla yapılır). Geri alınınca gün yeniden hesaplanır (bar hesabı)."""
+    Üç hareket (depo→bar · sayım geri · tüketim) AYNI bag ile HEP BİRLİKTE iptal edilir — iz kalır (iptal + sebep). Sayım kuralı konum
+    bazında (net_konum): bar'da net etki 0 (+N −eksik −satış) → panelin günlük tezgâh sayımı engel DEĞİL; net etkisi olan konumda (depo)
+    düzeltmeden SONRA onaylı sayım varsa HİÇBİRİ iptal edilmez, 409 (Codex 6. tur: yarım geri alma bar 17 → 29 yapıyordu). Kuşak (kusak)
+    ister. Geri alınınca gün yeniden hesaplanır (bar hesabı)."""
     sebep = (b.sebep or "").strip()
     if len(sebep) < 3:
         raise HTTPException(400, "Neden geri alındığını yaz")
@@ -967,9 +968,11 @@ def ac_eksik_dus_geri_al(b: AcEksikBody, x_evvel_oturum: Optional[str] = Header(
             raise HTTPException(400, f"Hangi düzeltme geri alınıyor? (kusak — şu an etkin: {bd['iptal_ac']})")
         if bd["aktif"] and int(b.kusak) != bd["iptal_ac"]:   # eski istek, sonradan yazılmış YENİ kuşağı iptal etmesin
             raise HTTPException(409, f"Bu düzeltme değişti (etkin kuşak {bd['iptal_ac']}) — sayfayı yenile")
-        r = hareket_iptal(cur, bag=f"ac_eksik:{an}", sebep=f"ürün aç düzeltmesi geri alındı · {kim} · {sebep}"[:200], hepsi_ya_hic=True)
+        r = hareket_iptal(cur, bag=f"ac_eksik:{an}", sebep=f"ürün aç düzeltmesi geri alındı · {kim} · {sebep}"[:200], hepsi_ya_hic=True,
+                          net_konum=True)   # bar'da net 0 (+N −eksik −satış): günlük tezgâh sayımı engel değil; depo sayıldıysa 409
         if r.get("sayimli"):
-            raise HTTPException(409, "Ürün düzeltmeden sonra sayıldı — stok o sayımla kesinleşti; geri alınamaz (gerekirse yeniden sayım yapın)")
+            raise HTTPException(409, "Ürün düzeltmeden sonra sayıldı (stoğu değişen konumda) — stok o sayımla kesinleşti; geri alınamaz "
+                                     "(gerekirse yeniden sayım yapın)")
         if not r.get("iptal"):
             raise HTTPException(409, "Bu gün / ürün için geri alınacak düzeltme yok — sayfayı yenile")
     return {"ok": True, "iptal": r["iptal"], "kalan": [], "mesaj": f"{r['iptal']} hareket geri alındı"}
