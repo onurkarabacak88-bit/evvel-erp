@@ -553,8 +553,9 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
 
 // 📈 FİYAT İZİ (adım 169 · sahip 14 Ara "ürüne tıkladığımda iz mantığında göreyim tarihleriyle, ne kadarlık artış"):
 // sunucu her günün geçerli fiyatını TEK kuralla (fiyat_bilgi) hesaplar; ekran yalnız gösterir. Artış kırmızı, düşüş yeşil.
-function FiyatIzi({ uid, birim }) {
+export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _inceleme_adim182/t2_js testi için
   const [v, setV] = useState(null);
+  const [fatura, setFatura] = useState(null);   // adım 182: {tid, baslik} — fiyatın geldiği teslimin faturası
   const [hata, setHata] = useState('');
   const [ham, setHam] = useState(false);
   useEffect(() => {
@@ -584,7 +585,9 @@ function FiyatIzi({ uid, birim }) {
               {x.yuzde != null
                 ? <span style={{ ...num, color: renk, fontWeight: 800 }}>{x.yuzde > 0 ? '▲ +' : x.yuzde < 0 ? '▼ ' : '= '}{x.yuzde}% <span style={{ fontWeight: 400 }}>({x.fark > 0 ? '+' : ''}{fmt(x.fark)} ₺)</span></span>
                 : <span style={{ color: R.not }}>ilk fiyat</span>}
-              <span style={{ color: R.not, fontSize: 11.5, flex: 1, textAlign: 'right' }}>{x.seri}{String(x.kaynak || '').startsWith('fatura') ? ' · 🧾 fatura' : x.kaynak && x.kaynak !== 'elle' ? ' · tutardan' : ''}</span>
+              <span style={{ color: R.not, fontSize: 11.5, flex: 1, textAlign: 'right' }}>{x.seri}{String(x.kaynak || '').startsWith('fatura') ? ' · ' : x.kaynak && x.kaynak !== 'elle' ? ' · tutardan' : ''}
+                {String(x.kaynak || '').startsWith('fatura') && !(x.belge_sayi > 0) && '🧾 fatura'}</span>
+              {x.belge_sayi > 0 && <Dugme kucuk title="Faturayı göster" onClick={() => setFatura({ tid: x.teslim_id, baslik: `${x.seri} · ${tKisa(x.tarih)}` })}>🧾 faturayı gör</Dugme>}
             </div>);
         })}
       </div>
@@ -593,8 +596,12 @@ function FiyatIzi({ uid, birim }) {
       {(v.satirlar || []).length > 0 && <div><Dugme kucuk onClick={() => setHam((x) => !x)}>{ham ? 'Kayıtları gizle' : `Bütün kayıtlar (${v.satirlar.length}${iptal ? ` · ${iptal} iptal` : ''})`}</Dugme></div>}
       {ham && <div style={{ display: 'grid', gap: 2, fontSize: 11.5, color: R.metin2, maxHeight: 180, overflowY: 'auto' }}>
         {v.satirlar.map((s, i) => <div key={i} style={{ textDecoration: s.iptal ? 'line-through' : 'none', opacity: s.iptal ? 0.6 : 1 }}>
-          {tKisa(s.tarih)} · {s.birim != null ? `${fmt(s.birim)} ₺ / ${birim || 'adet'}` : 'elle fiyat kaldırıldı'} · {s.toptanci || s.tur}{s.kaynak ? ` · ${s.kaynak}` : ''}{s.girilen ? ` · ${s.girilen}` : ''} · yazıldı {s.zaman}{s.iptal ? ` · İPTAL: ${s.iptal}` : ''}</div>)}
+          {tKisa(s.tarih)} · {s.birim != null ? `${fmt(s.birim)} ₺ / ${birim || 'adet'}` : 'elle fiyat kaldırıldı'} · {s.toptanci || s.tur}{s.kaynak ? ` · ${s.kaynak}` : ''}{s.girilen ? ` · ${s.girilen}` : ''} · yazıldı {s.zaman}{s.iptal ? ` · İPTAL: ${s.iptal}` : ''}
+          {s.belge_sayi > 0 && <> · <a href="#fatura" onClick={(e) => { e.preventDefault(); setFatura({ tid: s.teslim_id, baslik: `${s.toptanci || s.tur} · ${tKisa(s.tarih)}` }); }}>🧾 faturayı gör</a></>}</div>)}
       </div>}
+      {fatura && <Pencere baslik={<>🧾 Fatura · {fatura.baslik}</>} onKapat={() => setFatura(null)} genislik={1000} kapatDugmesi>
+        <FaturaGorsel tid={fatura.tid} onToast={onToast} />
+      </Pencere>}
     </div>
   );
 }
@@ -718,7 +725,7 @@ export function UrunFiyatlari({ onToast }) {
       </div>
       {duz && (
         <Pencere baslik={<>🏷️ {duz.u.ad}</>} onKapat={() => setDuz(null)} genislik={520} kapatDugmesi={false} mesgul={mesgul} aralik={10}>   {/* ortak Pencere (T4-06) */}
-            {v.evren === 'yeni' && <FiyatIzi uid={duz.u.id} birim={duz.u.birim} />}
+            {v.evren === 'yeni' && <FiyatIzi uid={duz.u.id} birim={duz.u.birim} onToast={onToast} />}
             <div style={{ fontSize: 13, color: R.not, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <span>Son alış: {duz.u.son_alis ? `${fmt(duz.u.son_alis.birim)} ₺${duz.u.son_alis.tarih ? ` (${tKisa(duz.u.son_alis.tarih)})` : ''}` : 'yok'}</span>
               <span>Katalog: {duz.u.katalog != null ? `${fmt(duz.u.katalog)} ₺` : 'yok'}</span>

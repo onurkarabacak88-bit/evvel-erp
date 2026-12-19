@@ -91,14 +91,16 @@ export function AyIzgara({ satirlar, onHucre, ilkBaslik = '' }) {
 // arka plana tıklayınca kimi kapanıyor kimi kapanmıyordu). Kural: işlem sürerken (mesgul) KAPANMAZ · Esc ile kapanır.
 export function Pencere({ baslik, children, onKapat, mesgul = false, genislik = 460, maxYukseklik = '94vh', kapatDugmesi = true, aralik = 10 }) {
   const kapat = () => { if (!mesgul) onKapat?.(); };
+  const kutu = React.useRef(null);
   React.useEffect(() => {
-    const t = (e) => { if (e.key === 'Escape') kapat(); };
+    // adım 182: iç içe pencerede Esc yalnız EN ÜSTTEKİNİ kapatır (fiyat izi → fatura; eskiden ikisi birden kapanıyordu)
+    const t = (e) => { if (e.key === 'Escape' && kutu.current && [...document.querySelectorAll('[role="dialog"]')].pop() === kutu.current) kapat(); };
     window.addEventListener('keydown', t);
     return () => window.removeEventListener('keydown', t);
   });
   return (
     <div onClick={kapat} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
-      <div role="dialog" aria-modal="true" style={{ ...kart, padding: 18, width: `min(${genislik}px, 100%)`, maxHeight: maxYukseklik, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: aralik }}
+      <div ref={kutu} role="dialog" aria-modal="true" style={{ ...kart, padding: 18, width: `min(${genislik}px, 100%)`, maxHeight: maxYukseklik, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: aralik }}
         onClick={(e) => e.stopPropagation()}>
         {baslik && <b style={{ fontSize: 17 }}>{baslik}</b>}
         {children}

@@ -354,6 +354,16 @@ def fiyat_bilgi(cur, urun_id: str, gun: Optional[date] = None, toptanci_id: Opti
     return {"kurus": int(dict(r)["birim"]), "kdv_dahil": True, "birim": "sayim", "kaynak": "elle", "tarih": None} if r else None
 
 
+_TESLIM_KAYNAK = __import__("re").compile(r"^(?:fatura|kesin tutar) · teslim ([^\s·]+)")
+
+
+def _kaynak_teslim(kaynak) -> Optional[str]:
+    """adım 182 (sahip 19 Ara "fatura işaretine tıklayınca faturayı göstermeli"): fiyat satırının geldiği teslim — kaynak metni bu
+    biçimi TEK yerde yazıyor (_fiyat_gecmis_yaz 'kesin tutar · teslim …' · kalem fiyatı 'fatura · teslim …'); başka kaynak → None."""
+    m = _TESLIM_KAYNAK.match(str(kaynak or ""))
+    return m.group(1) if m else None
+
+
 def fiyat_izi(cur, urun_id: str) -> dict:
     """📈 adım 169 (sahip 14 Ara "ürüne tıkladığımda iz mantığında göreyim tarihleriyle, ne kadarlık artış"): ürünün fiyat geçmişi.
     YALNIZ OKUR. Artış/azalış TOPTANCI BAŞINA hesaplanır (bağımsız denetim C: toptancılar dönüşümlü gelince "genel geçerli fiyat"
@@ -384,18 +394,27 @@ def fiyat_izi(cur, urun_id: str) -> dict:
                             "onceki": _tl_sayi(onceki) if onceki is not None else None, "yeni": _tl_sayi(b),
                             "fark": _tl_sayi(fark) if fark is not None else None,
                             "yuzde": round(fark * 100 / onceki, 1) if fark is not None and onceki else None, "kiyas": kiyas,
-                            "kaynak": r.get("kaynak") or r["tur"], "girilen": r.get("girilen")})
+                            "kaynak": r.get("kaynak") or r["tur"], "girilen": r.get("girilen"), "teslim_id": _kaynak_teslim(r.get("kaynak"))})
         seri[anahtar] = b
     son = {}
     for r in rs:
         if r["tur"] == "toptanci" and r["birim"] is not None and not r["iptal_sebep"]:
             son[r["toptanci_id"]] = r
     g = fiyat_bilgi(cur, uid)
+    # adım 182: her teslimin (iptal edilmemiş) fatura sayfası sayısı — ekran yalnız faturası olan satırı tıklanır yapar
+    tidler = sorted({t for t in (_kaynak_teslim(r.get("kaynak")) for r in rs) if t})
+    belge = {}
+    if tidler:
+        cur.execute("SELECT teslim_id, COUNT(*) AS n FROM ey_toptanci_belge WHERE teslim_id = ANY(%s) AND NOT iptal GROUP BY teslim_id", (tidler,))
+        belge = {dict(x)["teslim_id"]: int(dict(x)["n"]) for x in cur.fetchall() or []}
+    for x in degisim:
+        x["belge_sayi"] = belge.get(x["teslim_id"], 0) if x["teslim_id"] else 0
     return {"urun_id": uid, "guncel": _tl_sayi(g["kurus"]) if g else None, "guncel_kaynak": g["kaynak"] if g else None,
             "guncel_tarih": g.get("tarih") if g else None, "degisimler": degisim,
             "satirlar": [{"tarih": r["tarih"].isoformat(), "birim": _tl_sayi(int(r["birim"])) if r["birim"] is not None else None,
                           "tur": r["tur"], "kaynak": r.get("kaynak"), "toptanci": r.get("toptanci"), "girilen": r.get("girilen"),
-                          "zaman": str(r["zaman"])[:16], "iptal": r.get("iptal_sebep")} for r in reversed(rs)],
+                          "zaman": str(r["zaman"])[:16], "iptal": r.get("iptal_sebep"), "teslim_id": _kaynak_teslim(r.get("kaynak")),
+                          "belge_sayi": belge.get(_kaynak_teslim(r.get("kaynak")), 0)} for r in reversed(rs)],
             "toptancilar": sorted([{"toptanci": r.get("toptanci") or r["toptanci_id"], "birim": _tl_sayi(int(r["birim"])),
                                     "tarih": r["tarih"].isoformat()} for r in son.values()], key=lambda x: x["tarih"], reverse=True)}
 
