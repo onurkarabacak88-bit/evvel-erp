@@ -749,6 +749,7 @@ function Cekmece({ v, onKapat }) {
               </div>
             )}
             {v.not && <div style={{ fontSize: 12.5, color: R.metin2, padding: '9px 12px', borderRadius: 9, background: 'var(--pi-bg)' }}>{v.not}</div>}
+            {v.eylem || null}
             {!!(v.satirlar && v.satirlar.length) && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {v.listeBaslik && <div style={etiketStil}>{v.listeBaslik}</div>}

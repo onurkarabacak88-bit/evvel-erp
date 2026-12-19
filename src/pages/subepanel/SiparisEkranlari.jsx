@@ -73,7 +73,8 @@ export function SiparisVer({ d, subeId, adaylar, kapali, bitti }) {
     try {
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/siparis`, { method: 'POST', body: {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, notu: not.trim() || null,
-        kalemler: [...secili.map(([urun_id, n]) => ({ urun_id, adet: n })), ...oneri.map((o) => ({ ad: o.ad, adet: o.adet }))], emin } });
+        // adım 181: katalog kalemi BİRİMİYLE (sayım birimi) — sunucu TEK çevrimden geçirir
+        kalemler: [...secili.map(([urun_id, n]) => ({ urun_id, miktar: [{ birim: urunMap[urun_id]?.birim || 'adet', adet: n }] })), ...oneri.map((o) => ({ ad: o.ad, adet: o.adet }))], emin } });
       setOnay(0); setPin(''); setKisi(''); temizle(); yukle();
       bitti(r.mesaj || 'Sipariş gönderildi', false);
     } catch (e) {
@@ -128,7 +129,7 @@ export function SiparisVer({ d, subeId, adaylar, kapali, bitti }) {
                     yaz={(v) => degis(u.id, v)} />   {/* ortak − adet + (F#51) */}
                 </div>
                 {ki > 1 && <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                  {[1, 2, 3].map((x) => <button key={x} type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }} onClick={() => degis(u.id, n + x * ki)}>+{x} koli ({x * ki})</button>)}
+                  {[1, 2, 3].map((x) => <button key={x} type="button" className="sp-btn sp-orta" style={{ padding: '0 10px', fontSize: 13 }} onClick={() => degis(u.id, n + x * ki)}>+{x} {u.koli_ad || 'koli'} ({x * ki})</button>)}
                 </div>}
               </div>
             );

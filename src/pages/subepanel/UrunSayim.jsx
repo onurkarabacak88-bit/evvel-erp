@@ -4,6 +4,11 @@
 // Süre YOK (sayılana kadar); merkez isteği iptal edebilir. Sunucu: evvel_yeni_panel_api urun_sayim_* · kilit _sayim_kilidi (409).
 import React, { useEffect, useState } from 'react';
 import { BirimCipi, C, olagandisiSor, panelHata, panelYaz, qrBoyut, TabletQR, taslakOku, taslakYaz } from './ortak';
+import MiktarGir from '../../components/MiktarGir';
+import { parcalar, toplamGoster, gecersizMi } from '../../utils/miktar';
+// adım 181: değer = {birim_kodu: '3'} (birimli); eski taslak / sunucu sayısı (düz sayı) sayım biriminde açılır
+const birimliYap = (x, v) => (v != null && typeof v === 'object' && !Array.isArray(v) ? v
+  : v === '' || v == null ? {} : { [x?.birim || 'adet']: String(v) });
 
 // 📋 BÜTÜN ÜRÜNLER (adım 156 · Codex karar A): sayım personelin TELEFONUNDA — panel yalnız kilit perdesi + ilerleme (form yok, rakam yok).
 function TamSayimPerde({ u }) {
@@ -36,30 +41,37 @@ export default function UrunSayim(props) {
 
 function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
   const anahtar = `sp_taslak:${subeId}:urun_sayim:${u.onay_id}`;
-  const [say, setSay] = useState(() => ({ ...(taslakOku(anahtar) || {}), ...(u.sayilan || {}) }));   // 'hata'da sunucudaki sayılar geri gelir
+  const [say, setSay] = useState(() => {   // 'hata'da sunucudaki sayılar geri gelir
+    const ham = { ...(taslakOku(anahtar) || {}), ...(u.sayilan || {}) };
+    return Object.fromEntries(Object.entries(ham).map(([k, v]) => [k, birimliYap((u.urunler || []).find((x) => x.id === k), v)]));
+  });
   const [gonderildi, setGonderildi] = useState(!!u.gonderildi && u.durum !== 'hata');
   const [mesgul, setMesgul] = useState(false);
   const [hata, setHata] = useState('');
   useEffect(() => { taslakYaz(anahtar, say); }, [say, anahtar]);
   useEffect(() => {   // Codex L6: telefon onayı olmadıysa form sunucudaki sayılarla açılır (hata mesajı formda görünür)
     if (u.durum !== 'hata') return;
-    if (u.sayilan) setSay((o) => ({ ...o, ...Object.fromEntries(Object.entries(u.sayilan).map(([k, v]) => [k, String(v)])) }));
+    if (u.sayilan) setSay((o) => ({ ...o, ...Object.fromEntries(Object.entries(u.sayilan).map(([k, v]) => [k, birimliYap((u.urunler || []).find((x) => x.id === k), v)])) }));
   }, [u.durum, u.mesaj]);   // eslint-disable-line react-hooks/exhaustive-deps
   const formAcik = !gonderildi || u.durum === 'hata';   // Codex L6 2. tur: görünürlük DURUMDAN (hata → bekliyor → hata yarışı kaçmasın)
   const urunler = u.urunler || [];
-  const dolu = urunler.filter((x) => (say[x.id] ?? '') !== '').length;
-  const yaz = (id, v) => setSay((o) => ({ ...o, [id]: v === '' ? '' : String(Math.min(99999, Number(v) || 0)) }));
+  const dolu = urunler.filter((x) => parcalar(x, say[x.id])).length;
 
   const gonder = async () => {
     if (mesgul) return;
     if (dolu < urunler.length) { setHata(`${urunler.length - dolu} ürün boş — elde yoksa 0 yaz`); return; }
     // adım 167: paket birimli üründe TANE yazılmış olabilir (Depodan Gelen ile aynı soru, eşik sunucudan)
-    const supheli = urunler.filter((x) => x.paket_esik && Number(say[x.id]) >= x.paket_esik).map((x) => [x, Number(say[x.id])]);
+    const bozuk = urunler.filter((x) => gecersizMi(x, say[x.id]));
+    if (bozuk.length) { setHata(`${bozuk.map((x) => x.ad).join(', ')}: yalnız tam sayı yaz`); return; }
+    const tamDegil = urunler.filter((x) => !toplamGoster(x, say[x.id])?.tam);
+    if (tamDegil.length) { setHata(`${tamDegil.map((x) => x.ad).join(', ')}: tam ${tamDegil[0].birim} etmiyor — ${tamDegil[0].birim} sayısını yaz`); return; }
+    // yalnız SAYIM BİRİMİ kutusuna yazılan sayı tane olabilir (tane kutusu varsa o zaten çevrilir)
+    const supheli = urunler.filter((x) => x.paket_esik && Number(say[x.id]?.[x.birim || 'adet'] || 0) >= x.paket_esik).map((x) => [x, Number(say[x.id][x.birim || 'adet'])]);
     if (supheli.length && !(await olagandisiSor(supheli, 'saydın', false))) return;
     setMesgul(true); setHata('');
     try {
       await panelYaz(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/urun-sayim`, 'POST',
-        { sayilan: Object.fromEntries(urunler.map((x) => [x.id, Number(say[x.id])])) });
+        { sayilan: Object.fromEntries(urunler.map((x) => [x.id, parcalar(x, say[x.id])])) });   // adım 181: birimli, sunucu çevirir
       setGonderildi(true);
       yenile?.();   // durum hemen 'bekliyor'a döner (hata ekranı beklemesin)
     } catch (e) { panelHata(e, { setHata: (m) => setHata(m || 'Gönderilemedi — tekrar dene') }); }
@@ -90,10 +102,10 @@ function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
           {u.durum === 'hata' && u.mesaj && <div style={{ color: C.kirmizi, fontWeight: 700, textAlign: 'center' }}>Telefon onayı olmadı: {u.mesaj} — kontrol et, yeniden gönder</div>}
           <div style={{ color: C.soluk, fontSize: 13, textAlign: 'center' }}>{dolu} / {urunler.length} ürün yazıldı</div>
           {urunler.map((x) => (
-            <div key={x.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 8, borderRadius: 10, background: (say[x.id] ?? '') !== '' ? 'rgba(34,197,94,.1)' : C.bg2 }}>
+            <div key={x.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 8, borderRadius: 10, flexWrap: 'wrap', background: parcalar(x, say[x.id]) ? 'rgba(34,197,94,.1)' : C.bg2 }}>
               <span style={{ flex: 1, minWidth: 140, fontWeight: 700, fontSize: 16 }}>{x.ad} <BirimCipi u={x} /></span>
-              <input className="sp-in" style={{ width: 110, textAlign: 'center', fontSize: 30, fontWeight: 800, padding: '4px 6px' }} inputMode="numeric"
-                autoComplete="off" placeholder="?" value={say[x.id] ?? ''} onChange={(e) => yaz(x.id, e.target.value.replace(/\D/g, ''))} />
+              <MiktarGir u={x} deger={say[x.id]} degis={(d) => setSay((o) => ({ ...o, [x.id]: d }))} sinif="sp-in" yer="?"
+                stil={{ width: 90, textAlign: 'center', fontSize: 26, fontWeight: 800, padding: '4px 6px' }} />
             </div>
           ))}
           {hata && <div style={{ color: C.kirmizi, fontWeight: 700, textAlign: 'center' }}>{hata}</div>}

@@ -91,7 +91,12 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
     try {
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/teslim-al`, { method: 'POST', body: {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, toptanci_id: toptanci,
-        kalemler: secili.map(([urun_id, n]) => ({ urun_id, adet: n })), fatura_geldi: fatura,
+        // adım 181: kalem BİRİMİYLE — koli yazıldıysa "N koli + M adet", çevrimi sunucu yapar (TEK yer); yoksa sayım biriminde
+        kalemler: secili.map(([urun_id, n]) => {
+          const u = urunMap[urun_id]; const x = koli[urun_id];
+          return x?.koli ? { urun_id, miktar: [{ birim: u?.koli_ad || 'koli', adet: Number(x.koli) }, { birim: u?.birim || 'adet', adet: Number(x.tek || 0) }] }
+            : { urun_id, miktar: [{ birim: u?.birim || 'adet', adet: n }] };
+        }), fatura_geldi: fatura,
         tutar: ftTutar ? tutarNum(ftTutar) : null, fatura_no: fatura ? (ftNo.trim() || null) : null, aciklama: not.trim() || null,
         siparis_yon: secYon.length ? secYon : null,   // S5d: işaretli beklenen sipariş kartları bu teslime bağlanır
         siparis_disi: disi,
@@ -250,7 +255,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
                 {ki > 1 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: C.soluk, justifyContent: 'flex-end' }}>
                     🧮 <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" value={koli[u.id]?.koli || ''} placeholder="0" onChange={(e) => koliYaz(u, 'koli', e.target.value)} />
-                    koli × {ki} +
+                    {u.koli_ad || 'koli'} × {ki} +
                     <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" value={koli[u.id]?.tek || ''} placeholder="0" onChange={(e) => koliYaz(u, 'tek', e.target.value)} />
                     tek = <b style={{ color: C.yazi }}>{n}</b>
                   </div>

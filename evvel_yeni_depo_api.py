@@ -633,6 +633,22 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
         sid = "ss-" + uuid.uuid4().hex[:12]
     B = _bakiyeler(cur, yeni=not eski_evren)
     gun = gun or _is_gunu()
+    if not eski_evren and any(isinstance(x, dict) and x.get("miktar") is not None for x in satirlar):
+        # adım 181 — BİRİMLİ SAYIM: her sayım yolu (merkez · şube · telefon) buradan geçer → çevrim TEK yer (urun_api.miktar_cevir).
+        # Sayılan sayım biriminde saklanır; personelin yazdığı hâli 'giris' iz olarak satırda kalır.
+        from evvel_yeni_urun_api import urun_bilgi as _ub, satir_miktari as _sm
+        _bil = _ub(cur, [x.get("urun_id") for x in satirlar if x.get("miktar") is not None], kilit=True)   # Codex P1-3
+        yeni_s = []
+        for x in satirlar:
+            if x.get("miktar") is None:
+                yeni_s.append(x)
+                continue
+            u_ = _bil.get(str(x.get("urun_id")))
+            if not u_:
+                raise HTTPException(400, "Sayılan ürün katalogda yok — sayfayı yenile")
+            yeni_s.append({**{k: v for k, v in x.items() if k != "miktar"}, "sayilan": _sm(u_, x, "sayilan"),
+                           "giris": x.get("miktar")})
+        satirlar = yeni_s
     if not eski_evren:
         _b = _ey_urun_dogrula(cur, [x.get("urun_id") for x in satirlar if x.get("sayilan") not in (None, "")])
         _p = [v["ad"] for v in _b.values() if __import__("evvel_yeni_urun_api").gununde_tuketilir(v)]
@@ -660,7 +676,8 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
         onceki = B.get((uid, konum), 0)
         f_ = say - onceki
         kayit.append({"urun_id": uid, "sayilan": say, "defter": onceki, "fark": f_,
-                      **({"koli_ici": _koli_an.get(uid)} if _koli_an.get(uid) else {})})   # Codex P1.7: koli içi sayım anında sabit
+                      **({"koli_ici": _koli_an.get(uid)} if _koli_an.get(uid) else {}),   # Codex P1.7: koli içi sayım anında sabit
+                      **({"giris": s.get("giris")} if s.get("giris") else {})})   # adım 181: personelin yazdığı birimli hâl (iz)
         if f_:
             uad = ad_coz(uid) if ad_coz else s.get("urun_ad")
             if tur == "gunluk" and f_ < 0:
@@ -958,7 +975,8 @@ def depo_ozet(evren: Optional[str] = None):
         if yeni:
             from evvel_yeni_urun_api import katalog as _ey_katalog
             katalog = [{"kid": str(k["id"]), "kat": k["ad"], "emoji": k.get("emoji"), "id": str(u["id"]), "ad": u["ad"],
-                        "takip": u.get("takip"), "koli_ici": u.get("koli_ici"), "birim": u.get("birim"), "sayim_ici": u.get("sayim_ici")}   # Sevk et: pasta süzgeci + koli + paket içi
+                        "takip": u.get("takip"), "koli_ici": u.get("koli_ici"), "birim": u.get("birim"), "sayim_ici": u.get("sayim_ici"),
+                        "koli_ad": u.get("koli_ad"), "girisler": u.get("girisler"), "birim_teyit": u.get("birim_teyit")}   # adım 181: birimli giriş
                        for k in _ey_katalog(cur) for u in k["urunler"]]
             # F2 R4-9 (sim 26 Eki): pasif ürün (Süt 1L) stokta "Katalogda eşleşmeyen" görünüyordu — katalogda VAR, yalnız pasif
             pasif = {str(u["id"]): u["ad"] for k in _ey_katalog(cur, hepsi=True) for u in k["urunler"]
@@ -993,7 +1011,8 @@ def depo_ozet(evren: Optional[str] = None):
         goruldu.add(u["id"])
         kat_ad[u["kid"]] = f"{u['emoji'] or ''} {u['kat']}".strip()
         satirlar.append({"urun_id": u["id"], "ad": u["ad"], "kategori": kat_ad[u["kid"]], "takip": u.get("takip"), "koli_ici": u.get("koli_ici"),
-                         "birim": u.get("birim"), "sayim_ici": u.get("sayim_ici")})   # adım 149: "3 paket (300 tane)"
+                         "birim": u.get("birim"), "sayim_ici": u.get("sayim_ici"), "koli_ad": u.get("koli_ad"), "girisler": u.get("girisler"),
+                         "birim_teyit": u.get("birim_teyit")})   # adım 149 / 181
     ek = [{"urun_id": uid, "ad": pasif.get(uid) or uad or uid, "kategori": PASIF_GRUP if uid in pasif else ESLESMEYEN_GRUP,
            "katalog_disi": "pasif" if uid in pasif else "eslesmeyen"}   # Codex: ekran süzgeci kategori METNİNE değil bu alana bakar
           for uid, uad in hareketli.items() if uid not in goruldu]   # katalogda olmayan ama hareketi olan (eski kod) — kaybolmasın
@@ -1601,6 +1620,15 @@ def sevk_yaz(cur, *, kaynak_sube: str, hedef_sube: str, kalemler: List[dict], ki
         raise HTTPException(400, "Kaynak ile hedef aynı şube olamaz")
     _not_denetle(notu)
     istek_id = __import__("evvel_yeni_cekirdek").istek_dogrula(istek_id)   # TEK kural (F#15)
+    if any(isinstance(k, dict) and k.get("miktar") is not None for k in kalemler or []):
+        # adım 181: birimli sevk ("3 koli + 4 adet") → sayım birimi TEK çevrimde (urun_api.miktar_cevir); ekran hesaplamaz
+        from evvel_yeni_urun_api import urun_bilgi as _ub, satir_miktari as _sm
+        _bil = _ub(cur, [k.get("urun_id") for k in kalemler if k.get("miktar") is not None], kilit=True)   # Codex P1-3
+        # Codex P2-1: orijinal satır gider — eski 'adet' ile birimli miktar çelişirse 400 (eskiden adet silinip yok sayılıyordu)
+        kalemler = [({k_: v for k_, v in k.items() if k_ != "miktar"} | {"adet": _sm(_bil[str(k["urun_id"])], k, "adet")})
+                    if k.get("miktar") is not None and str(k.get("urun_id")) in _bil else k for k in kalemler]
+        if any(isinstance(k, dict) and k.get("miktar") is not None for k in kalemler):
+            raise HTTPException(400, "Sevk edilen ürün katalogda yok — sayfayı yenile")
     top, _ = kalem_topla(kalemler, birim="pakette")   # Sipariş ile TEK kalem kuralı (F#22) — adet kabul üst sınırıyla aynı
     b = _ey_urun_dogrula(cur, list(top))
     pasta = [b[u]["ad"] for u in top if __import__("evvel_yeni_urun_api").gununde_tuketilir(b[u])]
@@ -1639,6 +1667,10 @@ def _giris_izi_yaz(izi: Optional[dict]) -> str:
     try:
         if not isinstance(izi, dict):
             return ""
+        if isinstance(izi.get("giris"), list):   # adım 181: birimli giriş [{birim, adet}] — "2 koli + 3 adet"
+            p_ = [f"{int(x['adet'])} {str(x['birim'])[:12]}" for x in izi["giris"][:4]
+                  if isinstance(x, dict) and isinstance(x.get("adet"), int) and not isinstance(x.get("adet"), bool) and x["adet"] >= 0]
+            return f" · giriş: {' + '.join(p_)}" if p_ else ""
         ham = [izi.get("koli"), izi.get("koli_ici"), izi.get("tek") or 0]
         # L6 P2 (Codex): eksi / kesirli / metin değer "geçerli iz" gibi yazılmasın — incelemenin kanıtı bozulur
         if any(isinstance(x, bool) or not isinstance(x, (int, float)) or float(x) != int(x) or int(x) < 0 for x in ham):

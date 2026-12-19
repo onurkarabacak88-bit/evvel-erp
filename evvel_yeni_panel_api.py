@@ -451,7 +451,8 @@ def panel_durum(sube_id: str):
                         for _k in _p.get("kalemler") or []:
                             _u = _bk.get(str(_k.get("urun_id"))) or {}
                             _k.update(birim=_u.get("birim"), sayim_ici=_u.get("sayim_ici"), koli_ici=_u.get("koli_ici"),   # adım 177: koli / fişek yardımcısı
-                                      paket_esik=paket_tane_esik(_u.get("birim"), _u.get("sayim_ici")))
+                                      paket_esik=paket_tane_esik(_u.get("birim"), _u.get("sayim_ici")),
+                                      koli_ad=_u.get("koli_ad"), girisler=_u.get("girisler"))   # adım 181: birimli giriş (TEK tanım)
                     depo_mu = depo_sube_id(cur) == str(sube_id)
             except Exception:  # noqa: BLE001
                 log.warning("panel durum: depo okunamadı", exc_info=True)
@@ -500,6 +501,7 @@ def panel_durum(sube_id: str):
                 log.warning("panel durum: teslimler okunamadı", exc_info=True)
     def _u(x):
         return {"id": x["id"], "ad": x["ad"], "birim": x["birim"], "koli_ici": x.get("koli_ici"), "sayim_ici": x.get("sayim_ici"),
+                "koli_ad": x.get("koli_ad"), "girisler": x.get("girisler"), "birim_teyit": x.get("birim_teyit"),
                 "bardak": __import__("evvel_yeni_urun_api").bardak_mi(x["ad"])}   # TEK bardak kuralı (F#9) — ekran tahmin etmez
     return {"sube": {"id": s["id"], "ad": s["ad"], "depo": depo_mu}, "depo_acik": depo_acik, "depo_yolda": depo_yolda, "gonderilecek_sayi": gonderilecek_sayi, "avans_elden": avans_elden, "gun": gun.isoformat(), "kuru": gun < bas, "panel_baslangic": bas.isoformat(),
             "personel": per, "teslim_alanlar": [{"id": c, "ad": a} for a, c in _TH.items()],
@@ -553,6 +555,7 @@ def _merkezde_mi(sube_id: str, gun) -> Optional[str]:
 class SayimSatir(BaseModel):
     urun_id: str
     sayilan: Optional[Decimal] = None
+    miktar: Optional[List[dict]] = None   # adım 181: [{birim, adet}] — sunucu TEK çevrimle sayım birimine çevirir (urun_api.miktar_cevir)
 
 
 class AcilisBody(BaseModel):
@@ -594,7 +597,9 @@ def _degirmen(d: Optional[dict]) -> Optional[dict]:
 
 
 def _sayim_satirlari(cur, sayim: List[SayimSatir]) -> list:
-    satir = [{"urun_id": x.urun_id, "sayilan": _tam(x.sayilan, "Sayım")} for x in sayim if x.sayilan is not None]
+    ham = [{"urun_id": x.urun_id, "sayilan": x.sayilan, "miktar": x.miktar} for x in sayim if x.sayilan is not None or x.miktar is not None]
+    _birimli(cur, ham, "sayilan")
+    satir = [{"urun_id": x["urun_id"], "sayilan": _tam(x["sayilan"], "Sayım"), **({"giris": x["giris"]} if x.get("giris") else {})} for x in ham]
     if satir:
         _urunler(cur, [x["urun_id"] for x in satir], takip="sayim")
     return satir
@@ -609,7 +614,7 @@ def _sayim_tam(cur, sayim, pasta_toplam) -> None:
     for x in sayim:
         if x.urun_id in gelen:
             raise HTTPException(400, "Aynı ürün iki kez sayılmış — formu yenile")
-        gelen[x.urun_id] = x.sayilan
+        gelen[x.urun_id] = x.sayilan if x.sayilan is not None else (x.miktar or None)
     for uid, ad in gerek.items():
         if gelen.get(uid) is None:
             raise HTTPException(400, f"{ad} adedini girin")
@@ -1023,7 +1028,8 @@ def ara_teslim(sube_id: str, b: AraTeslimBody):
 
 class Kalem(BaseModel):
     urun_id: str
-    adet: Decimal
+    adet: Optional[Decimal] = None
+    miktar: Optional[List[dict]] = None   # adım 181: [{birim, adet}] — birimiyle; adet yalnız eski istemci (sayım birimi)
 
 
 class UrunAcBody(BaseModel):
@@ -1160,8 +1166,30 @@ def _supheli_kapi(supheli: list, emin: bool) -> None:
                             + ") — sayfayı yenileyip ekranda onaylayın")
 
 
+def _birimli(cur, satirlar: list, alan: str) -> None:
+    """adım 181 — TEK çevrim (urun_api.satir_miktari): 'miktar' [{birim, adet}] gelen satırın `alan`ını sayım biriminde doldurur;
+    girişin kendisi 'giris'te iz kalır. Eski istemci (yalnız sayı) = sayım birimi."""
+    from evvel_yeni_urun_api import urun_bilgi, satir_miktari
+    ids = [str(x.get("urun_id")) for x in satirlar if x.get("miktar") is not None and x.get("urun_id")]
+    if not ids:
+        return
+    bil = urun_bilgi(cur, ids, kilit=True)   # Codex P1-3: çevrilen katsayı ile yazılan stok aynı katalogdan
+    for x in satirlar:
+        if x.get("miktar") is None:
+            continue
+        u = bil.get(str(x.get("urun_id")))
+        if not u:
+            raise HTTPException(400, "Ürün bulunamadı — formu yenile")
+        x[alan] = satir_miktari(u, x, alan)   # ikisi birden gelir ve tutmazsa 400
+        x["giris"] = x.pop("miktar")
+
+
 def _kalemler(cur, kalemler: List[Kalem], takip: Optional[str] = None, pasif_olur: bool = False) -> list:
-    k = [{"urun_id": x.urun_id, "adet": _tam(x.adet, "Adet")} for x in kalemler]
+    ham = [{"urun_id": x.urun_id, "adet": x.adet, "miktar": x.miktar} for x in kalemler]
+    if any(x["adet"] is None and x["miktar"] is None for x in ham):
+        raise HTTPException(400, "Adet yaz")
+    _birimli(cur, ham, "adet")
+    k = [{"urun_id": x["urun_id"], "adet": _tam(x["adet"], "Adet"), **({"giris": x["giris"]} if x.get("giris") else {})} for x in ham]
     k = [x for x in k if x["adet"] > 0]
     if not k:
         raise HTTPException(400, "En az bir ürün seç")
@@ -1185,8 +1213,9 @@ def _modul_acik(kod: str) -> bool:
 # Gün kapalıyken de AÇIK (D7: sevk kabulü kapanıştan sonra gelebilir). Paketin bekleyen BÜTÜN kalemleri tek seferde sayılır.
 class DepoKabulSatir(BaseModel):
     bag: str
-    sayilan: int
+    sayilan: Optional[int] = None
     hasarli: int = 0
+    miktar: Optional[List[dict]] = None   # adım 181: sayılan BİRİMİYLE [{birim, adet}] — sunucu çevirir (ekran koli×içi hesaplamaz)
     # adım 179: personelin yazdığı hâli {koli, koli_ici, tek} — YALNIZ İZ, adet 'sayilan'dan okunur.
     # L6 P2 (Codex): tip dict değilse 422 ile KABUL DURMASIN — iz sessizce atlanır (sözleşme: bozuk iz kabulü engellemez)
     koli: Optional[Any] = None
@@ -1224,8 +1253,15 @@ def depodan_kabul(sube_id: str, b: DepoKabulBody):
         gelen = {x.bag: x for x in b.satirlar}
         if set(gelen) != set(gerek) or len(gelen) != len(b.satirlar):
             raise HTTPException(400, "Paketin bütün ürünleri sayılmalı — sayfayı yenile")
-        for x in b.satirlar:
-            _tam(x.sayilan, "Sayılan")
+        uid_bag = {k["bag"]: k.get("urun_id") for k in bek["kalemler"]}
+        ham = [{"urun_id": uid_bag.get(x.bag), "sayilan": x.sayilan, "miktar": x.miktar} for x in b.satirlar]
+        _birimli(cur, ham, "sayilan")   # adım 181: TEK çevrim
+        for x, h in zip(b.satirlar, ham):
+            if h["sayilan"] is None:
+                raise HTTPException(400, f"{gerek[x.bag]}: sayılan yaz")
+            x.sayilan = _tam(h["sayilan"], "Sayılan")
+            if h.get("giris"):
+                x.koli = {"giris": h["giris"]}   # iz: personelin yazdığı birimli hâl
             _tam(x.hasarli, "Hasarlı")
         kim = f"{KIM} · {p['ad']}"
         oid = _olay(cur, sube_id=sube_id, tur="depo_kabul", is_gunu=c["gun"], kok=kok, kaynak_tablo="panel",
@@ -1331,7 +1367,8 @@ def _siparis():
 class SiparisKalem(BaseModel):
     urun_id: Optional[str] = None
     ad: Optional[str] = None       # katalog dışı öneri (D4)
-    adet: int
+    adet: Optional[int] = None
+    miktar: Optional[List[dict]] = None   # adım 181: birimiyle (katalog ürünü); sunucu çevirir
 
 
 class SiparisBody(BaseModel):
@@ -1353,9 +1390,15 @@ def siparis_ver(sube_id: str, b: SiparisBody):
         _gun_acik_mi(cur, c, sube_id)
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
-        supheli = supheli_kalemler(cur, sube_id, c["gun"], [x.model_dump() for x in b.kalemler if x.urun_id], yalniz_paket=True)
+        kal = [x.model_dump() for x in b.kalemler]
+        _birimli(cur, [x for x in kal if x.get("urun_id")], "adet")   # adım 181: birimli sipariş → sayım birimi (TEK çevrim)
+        if any(x.get("adet") is None for x in kal):
+            raise HTTPException(400, "Adet yaz")
+        for x in kal:
+            x.pop("miktar", None)
+        supheli = supheli_kalemler(cur, sube_id, c["gun"], [x for x in kal if x.get("urun_id")], yalniz_paket=True)
         _supheli_kapi(supheli, b.emin)
-        r = S.siparis_yaz(cur, sube_id=str(sube_id), kalemler=[x.model_dump() for x in b.kalemler], kim=f"{KIM} · {p['ad']}",
+        r = S.siparis_yaz(cur, sube_id=str(sube_id), kalemler=[{k: v for k, v in x.items() if k != "giris"} for x in kal], kim=f"{KIM} · {p['ad']}",
                           personel_id=p["id"], istek_id=b.istek_id, notu=b.notu, deneme=c["kuru"], gun=c["gun"])
         if not c["kuru"]:   # olay defteri yalnız gerçek dönemde (deneme siparişi okuyuculara karışmasın)
             _olay(cur, sube_id=sube_id, tur="siparis", is_gunu=c["gun"], kok=panel_kok("siparis", sube_id, b.istek_id), kaynak_tablo="panel",
@@ -1524,7 +1567,10 @@ def teslim_al(sube_id: str, b: TeslimAlBody):
                     personel_id=p["id"], personel_ad=p["ad"], tutar=(Decimal(tutar) / 100 if tutar else None),
                     veri={"toptanci_id": t["id"], "toptanci_ad": t["ad"], "kalemler": kalem_veri, "fatura_geldi": bool(b.fatura_geldi),
                           "tutar": tutar, "fatura_no": (b.fatura_no or "").strip()[:40] or None, "aciklama": (b.aciklama or "").strip()[:300] or None,
-                          "koli": b.koli or None, "ozet": ozet, "istek_id": b.istek_id})
+                          # Codex P3-1: iz SUNUCUNUN doğruladığı birimli girişten (stokla aynı); istemcinin ayrı koli izi yalnız birimsiz eski kalemde
+                          "koli": ({**{k_: v for k_, v in (b.koli or {}).items() if k_ not in {x["urun_id"] for x in k if x.get("giris")}},
+                                    **{x["urun_id"]: {"giris": x["giris"]} for x in k if x.get("giris")}} or None),
+                          "ozet": ozet, "istek_id": b.istek_id})
         tid = None
         if oid is not None:
             tid = teslim_yaz(cur, kaynak_ref=kok, toptanci_id=t["id"], toptanci_ad=t["ad"], sube_id=str(sube_id), gun=c["gun"],
@@ -2017,9 +2063,11 @@ def _urun_sayim_durum(cur, sube_id: str) -> Optional[dict]:
         return {"onay_id": r["id"], "konum": konum, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "kapsam": "tam",
                 "not": g.get("not"), "toplam": il["toplam"], "dolu": il["dolu"], "ustlenen": il["ustlenen"] if il["ustlenen_gecerli"] else None,
                 "dk": il["dk"], "durum": r["durum"], "mesaj": r.get("mesaj")}
+    _gb = __import__("evvel_yeni_urun_api").urun_bilgi(cur, [str(u.get("id")) for u in g.get("urunler") or [] if u.get("id")])
     return {"onay_id": r["id"], "konum": konum, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "kapsam": g.get("kapsam"),
-            "not": g.get("not"), "urunler": [{**{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici")},
-                                              "paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))} for u in g.get("urunler") or []],
+            # Codex 2. tur P2-2: görevde yalnız ürün kimliği / adı sabit — birim, tane içi, giriş birimleri ve eşik AYNI güncel katalog kaydından
+            "not": g.get("not"), "urunler": [{"id": u.get("id"), "ad": u.get("ad"), **_guncel_birim(cur, konum, _gb.get(str(u.get("id"))), u)}
+                                             for u in g.get("urunler") or []],
             "gonderildi": g.get("sayilan") is not None, "sayilan": g.get("sayilan") if r["durum"] == "hata" else None,
             "durum": r["durum"], "mesaj": r.get("mesaj")}
 
@@ -2165,7 +2213,7 @@ def urun_sayim_istekleri(x_evvel_oturum: Optional[str] = Header(default=None)):
 
 
 class UrunSayimGonderBody(BaseModel):
-    sayilan: dict                  # {urun_id: adet} — HEPSİ dolu (elde yoksa 0)
+    sayilan: dict                  # {urun_id: adet | [{birim, adet}]} — HEPSİ dolu (elde yoksa 0); adım 181: birimli değer sunucuda çevrilir
 
 
 @router.post("/{sube_id}/urun-sayim", dependencies=_IMZALI)
@@ -2181,14 +2229,22 @@ def urun_sayim_gonder(sube_id: str, b: UrunSayimGonderBody):
         g = __import__("evvel_yeni_cekirdek").json_ac(r["govde"], {})
         if g.get("kapsam") == "tam":
             raise HTTPException(409, "Bütün ürünlerin sayımı personelin telefonunda yapılır")
-        say = {}
+        say, giris = {}, {}
+        from evvel_yeni_urun_api import urun_bilgi as _ub, miktar_cevir as _mc
+        _bil = _ub(cur, [u["id"] for u in g.get("urunler") or []], kilit=True)
         for u in g.get("urunler") or []:
             v = (b.sayilan or {}).get(u["id"])
-            if v in (None, ""):
+            if v in (None, "", []):
                 raise HTTPException(400, f"{u.get('ad')}: sayıyı yaz (elde yoksa 0)")
-            say[u["id"]] = _tam(v, u.get("ad") or "Sayılan")
+            if isinstance(v, list):   # adım 181: birimli ("3 fişek + 20 tane") → TEK çevrim, QR'dan ÖNCE (tam değilse şimdi söylenir)
+                if u["id"] not in _bil:
+                    raise HTTPException(400, f"{u.get('ad')}: ürün katalogda yok — merkeze haber ver")
+                say[u["id"]] = _mc(_bil[u["id"]], v)
+                giris[u["id"]] = v
+            else:
+                say[u["id"]] = _tam(v, u.get("ad") or "Sayılan")
         cur.execute("""UPDATE ey_panel_onay SET govde = govde || %s::jsonb, durum='bekliyor' WHERE id=%s AND durum IN ('bekliyor','hata')
-                        RETURNING id""", (json.dumps({"sayilan": say}), r["id"]))
+                        RETURNING id""", (json.dumps({"sayilan": say, "giris": giris}), r["id"]))
         if not cur.fetchone():
             raise HTTPException(409, "Sayım şu an telefondan onaylanıyor — birkaç saniye bekle")
     return {"ok": True, "onay_id": r["id"], "mesaj": "Telefonunla QR'ı okut ve onayla"}
@@ -2212,6 +2268,7 @@ class UrunSayimBody(BaseModel):
     konum: str
     urunler: List[dict] = []
     sayilan: Optional[dict] = None
+    giris: Optional[dict] = None   # adım 181 · Codex P1-4: personelin birimli girişi — son yazımda GÜNCEL katalogla yeniden çevrilir
     kapsam: Optional[str] = None
     oid: Optional[str] = None
     isteyen: Optional[str] = None
@@ -2232,7 +2289,13 @@ def urun_sayim_yaz(sube_id: str, b: UrunSayimBody) -> dict:
         p = _personel(cur, sube_id, b.personel_id)
         if not b.konum.endswith(":" + str(sube_id)):
             raise HTTPException(409, "Bu sayım başka şubenin")
-        satir = [{"urun_id": u["id"], "sayilan": b.sayilan.get(u["id"])} for u in b.urunler if b.sayilan.get(u["id"]) is not None]
+        # adım 181: değer sayı (eski) ya da [{birim, adet}] (birimli) — çevrim Depo sayim_yaz'da TEK yerde
+        # Codex P1-4: birimli giriş varsa SON yazımda (sayim_yaz, kilitli katalog) yeniden çevrilir — ekranın gösterdiği ile merkeze giden aynı;
+        # arada katalog değiştiyse saklı eski toplam kullanılmaz. Giriş yoksa sayı (eski istemci / birimsiz) aynen.
+        gir = b.giris or {}
+        satir = [{"urun_id": u["id"], **({"miktar": gir[u["id"]]} if isinstance(gir.get(u["id"]), list)
+                                         else {"miktar": v} if isinstance(v, list) else {"sayilan": v})}
+                 for u in b.urunler for v in [b.sayilan.get(u["id"])] if v is not None]
         if len(satir) != len(b.urunler):
             raise HTTPException(400, "Bütün ürünler sayılmalı — eksikleri yaz")
         tam = b.kapsam == "tam"   # 📋 tam konum sayımı: kismi=False (konumun ilk sayımıysa açılış bayrağı doğru — Fable ek hüküm)
@@ -2599,15 +2662,26 @@ def _us_telefon(cur, oid: str, p: dict, kilit: bool = False) -> tuple:
     return r, g
 
 
+def _guncel_birim(cur, konum: str, gb: Optional[dict], u: dict) -> dict:
+    """adım 181 · Codex 2. tur P2-2 — açık sayım görevindeki ürünün birim bilgisi GÜNCEL katalogdan (yoksa görevdeki kopya)."""
+    k = gb or u
+    out = {"birim": k.get("birim"), "sayim_ici": k.get("sayim_ici"), "koli_ad": k.get("koli_ad"), "koli_ici": k.get("koli_ici"),
+           "girisler": (gb or {}).get("girisler"), "birim_teyit": (gb or {}).get("birim_teyit")}
+    out["paket_esik"] = konum_paket_esik(cur, konum, out["birim"], out["sayim_ici"]) if cur is not None else u.get("paket_esik")
+    return out
+
+
 def _us_gorunum(r: dict, g: dict, p: dict, sube_ad: Optional[str], cur=None) -> dict:
     il = _us_ilerleme(g)
     ben = il["ustlenen_id"] == p["id"]
     konum = g.get("konum") or ""
+    _gb = __import__("evvel_yeni_urun_api").urun_bilgi(cur, [str(u.get("id")) for u in g.get("urunler") or []]) if cur is not None else {}
     return {"oid": r["id"], "sube_ad": sube_ad, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "not": g.get("not"),
-            "urunler": [{**{k: u.get(k) for k in ("id", "ad", "birim", "sayim_ici", "kategori", "paket_esik")},
-                         **({"paket_esik": konum_paket_esik(cur, konum, u.get("birim"), u.get("sayim_ici"))} if cur is not None else {})}
+            # Codex 2. tur P2-2: birim / tane içi / giriş birimleri / eşik TEK güncel katalog kaydından (görevdeki eski kopya değil)
+            "urunler": [{"id": u.get("id"), "ad": u.get("ad"), "kategori": u.get("kategori"), **_guncel_birim(cur, konum, _gb.get(str(u.get("id"))), u)}
                         for u in g.get("urunler") or []],   # adım 175d: istek anındaki eşik değil GÜNCEL kural (açık sayım da düzelsin)
             "sayilan": (g.get("sayilan") or {}) if ben else {},   # yalnız üstlenene (devralan kaldığı yerden sürdürür) — başkasına rakam yok
+            "giris": (g.get("giris") or {}) if ben else {},   # adım 181: kutularda personelin yazdığı birimli hâl
             "toplam": il["toplam"], "dolu": il["dolu"], "ben": ben, "kisi": p["ad"],
             "ustlenen": il["ustlenen"] if (il["ustlenen_gecerli"] and not ben) else None,
             "devralinabilir": bool(il["ustlenen_id"]) and not il["ustlenen_gecerli"] and not ben,
@@ -2679,15 +2753,25 @@ async def us_telefon_satir(oid: str, request: Request):
         if not u:
             raise HTTPException(400, "Ürün bu sayımda yok — sayfayı yenile")
         say = dict(g.get("sayilan") or {})
-        if v.get("sayilan") in (None, ""):
+        giris = dict(g.get("giris") or {})
+        if v.get("miktar") not in (None, []):   # adım 181: birimli kutu ("2 fişek + 30 tane") → TEK çevrim, hemen (tam değilse kutuda söylenir)
+            from evvel_yeni_urun_api import urun_bilgi as _ub, satir_miktari as _sm
+            ub = _ub(cur, [uid], kilit=True).get(uid)
+            if not ub:
+                raise HTTPException(400, "Ürün katalogda yok — sayfayı yenile")
+            say[uid] = _sm(ub, {"miktar": v.get("miktar"), "sayilan": v.get("sayilan")}, "sayilan")   # Codex P2-1: ikisi çelişirse 400
+            giris[uid] = v.get("miktar")
+        elif v.get("sayilan") in (None, ""):
             say.pop(uid, None)
+            giris.pop(uid, None)
         else:
             say[uid] = _tam(v.get("sayilan"), u.get("ad") or "Sayılan")
+            giris.pop(uid, None)
         ts = __import__("evvel_yeni_cekirdek").simdi_tr().isoformat()
-        _us_yaz(cur, oid, {"sayilan": say, "ustlenme_ts": ts})
-        g.update(sayilan=say, ustlenme_ts=ts)
+        _us_yaz(cur, oid, {"sayilan": say, "giris": giris, "ustlenme_ts": ts})
+        g.update(sayilan=say, giris=giris, ustlenme_ts=ts)
         il = _us_ilerleme(g)
-        return {"ok": True, "dolu": il["dolu"], "toplam": il["toplam"]}
+        return {"ok": True, "dolu": il["dolu"], "toplam": il["toplam"], "sayilan": say.get(uid)}
     return await _us_telefon_is(request, oid, fn)
 
 

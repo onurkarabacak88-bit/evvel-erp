@@ -7,6 +7,11 @@ import tulipiLogo from '../../assets/tulipi-logo.jpg';
 import { cihazBagla, cihazId, imzaliJson, yeniIstekId } from '../../utils/cihazImza';
 import { paraGecerli, sayiTR, tlYaz } from '../../utils/trSayi';
 import { kalemYazi } from '../../utils/devirOzet';
+import MiktarGir from '../../components/MiktarGir';
+import { parcalar as miktarParca, gecersizMi as miktarBozuk } from '../../utils/miktar';
+// adım 181: kutu değeri {birim_kodu: '3'} — sunucudaki birimli giriş (giris) varsa o, yoksa sayım birimindeki sayı
+const kutuDegeri = (x, urunler) => Object.fromEntries((urunler || []).filter((u) => x.giris?.[u.id] || x.sayilan?.[u.id] != null).map((u) => [u.id,
+  Array.isArray(x.giris?.[u.id]) ? Object.fromEntries(x.giris[u.id].map((p) => [p.birim, String(p.adet)])) : { [u.birim || 'adet']: String(x.sayilan[u.id]) }]));
 
 const T = { zemin: '#F4EFE9', kart: '#FFFFFF', kenar: '#E6DED4', yuzey: '#F7F2EC', metin: '#2A241E', metin2: '#6B5E50', silik: '#9C8E7E',
   aksan: '#C8956A', aksanKoyu: '#94592C', silikOkunur: '#6E6152', yesil: '#25794F', kirmizi: '#C03A2B', golge: '0 8px 30px rgba(120,90,60,.10)' };
@@ -527,7 +532,7 @@ function UrunSayimIslem({ oid }) {
   const yukle = useCallback(() => {
     if (!bagli) return;
     setHata('');
-    imzaliJson('telefon', 'GET', yol).then((x) => { setB(x); setSay(Object.fromEntries(Object.entries(x.sayilan || {}).map(([k, v]) => [k, String(v)]))); })
+    imzaliJson('telefon', 'GET', yol).then((x) => { setB(x); setSay(kutuDegeri(x, x.urunler)); })
       .catch((e) => setHata(agMesaji(e, 'Okunamadı')));
   }, [bagli, yol]);
   useEffect(() => { yukle(); }, [yukle]);
@@ -536,13 +541,16 @@ function UrunSayimIslem({ oid }) {
   const ustlen = async () => {
     if (mesgul) return;
     setMesgul(true); setIsHata('');
-    try { const x = await imzaliJson('telefon', 'POST', `${yol}/ustlen`, {}); setB(x); setSay(Object.fromEntries(Object.entries(x.sayilan || {}).map(([k, v]) => [k, String(v)]))); }
+    try { const x = await imzaliJson('telefon', 'POST', `${yol}/ustlen`, {}); setB(x); setSay(kutuDegeri(x, x.urunler)); }
     catch (e) { setIsHata(agMesaji(e, 'Üstlenilemedi')); }
     setMesgul(false);
   };
   const gonderSatir = async (uid, v) => {
     try {
-      const x = await imzaliJson('telefon', 'POST', `${yol}/satir`, { urun_id: uid, sayilan: v === '' ? null : Number(v) });
+      const u = (b?.urunler || []).find((z) => z.id === uid);
+      if (miktarBozuk(u, v)) { setKayit((o) => ({ ...o, [uid]: 'hata' })); setIsHata(`${u?.ad}: yalnız tam sayı yaz`); return false; }
+      const p = miktarParca(u, v);   // adım 181: birimli; sunucu çevirir (tam değilse burada hata döner)
+      const x = await imzaliJson('telefon', 'POST', `${yol}/satir`, p ? { urun_id: uid, miktar: p } : { urun_id: uid, sayilan: null });
       setB((o) => (o ? { ...o, dolu: x.dolu } : o));
       if (sonDeger.current[uid] === v) setKayit((o) => { const n = { ...o }; delete n[uid]; return n; });   // yenisi bekliyorsa işaret kalır
       return true;
@@ -557,8 +565,8 @@ function UrunSayimIslem({ oid }) {
     zincir.current[uid] = (zincir.current[uid] || Promise.resolve()).then(() => gonderSatir(uid, v));
     return zincir.current[uid];
   };
-  const yaz = (uid, v) => {
-    const t = v.replace(/\D/g, '').slice(0, 5);
+  const yaz = (uid, d) => {
+    const t = d || {};   // Codex P2-3: ham yazım (kesme / ayıklama yok) — geçersizse sunucuya gönderilmez, kutu kırmızı
     setSay((o) => ({ ...o, [uid]: t }));
     sonDeger.current[uid] = t;
     setKayit((o) => ({ ...o, [uid]: 'bekliyor' }));   // Codex L6: yazar yazmaz "kaydedilmedi" sayılır — Bitir eski değerle gitmesin
@@ -572,15 +580,15 @@ function UrunSayimIslem({ oid }) {
   };
   const bitir = async () => {
     if (mesgul || bitiriliyor) return;
-    const bos = (b?.urunler || []).filter((u) => (say[u.id] ?? '') === '');
+    const bos = (b?.urunler || []).filter((u) => !miktarParca(u, say[u.id]));
     if (bos.length) { setIsHata(`${bos.length} ürün boş — elde yoksa 0 yaz`); return; }
     setBitiriliyor(true); setIsHata('');
     try {
       if (!(await hepsiniGonder())) { setIsHata('Bazı kutular kaydedilemedi — kırmızı kutuyu yeniden yaz'); return; }
       // adım 167 (Zafer 4 Ara · 8oz Kapak 12.000 TANE yazılmıştı, birim paket): paket içi tane kadar/fazla yazılan ürün varsa önce sor
-      const supheli = (b?.urunler || []).filter((u) => u.paket_esik && Number(say[u.id] || 0) >= u.paket_esik);
+      const supheli = (b?.urunler || []).filter((u) => u.paket_esik && Number(say[u.id]?.[u.birim || 'adet'] || 0) >= u.paket_esik);
       if (supheli.length && !(await sor({ soru: `⚠ ${supheli.length} üründe PAKET yerine TANE yazmış olabilirsin`,
-        alt: supheli.slice(0, 4).map((u) => `${u.ad}: ${say[u.id]} ${u.birim} (1 ${u.birim} = ${u.sayim_ici} tane)`).join(' · ') + ' — rakamlar paket sayısı mı?',
+        alt: supheli.slice(0, 4).map((u) => `${u.ad}: ${say[u.id]?.[u.birim]} ${u.birim} (1 ${u.birim} = ${u.sayim_ici} tane)`).join(' · ') + ' — tane saydıysan TANE kutusuna yaz',
         tamam: 'Evet, paket sayısı doğru', iptal: 'Düzelteceğim' }))) return;
       if (!(await sor({ soru: 'Sayımı bitir?', alt: `${b.toplam} ürünün hepsi sayıldı. Bitirince merkeze gider, değiştirilemez.`, tamam: '✅ Bitir', iptal: 'Kontrol edeceğim' }))) return;
       setMesgul(true);
@@ -590,13 +598,13 @@ function UrunSayimIslem({ oid }) {
     finally { setMesgul(false); setBitiriliyor(false); }
   };
   const ilkBos = () => {
-    const u = (b?.urunler || []).find((x) => (say[x.id] ?? '') === '');
+    const u = (b?.urunler || []).find((x) => !miktarParca(x, say[x.id]));
     if (u) { const el = document.getElementById(`us-${u.id}`); el?.scrollIntoView({ block: 'center' }); el?.focus(); }
   };
 
   const gruplar = [];
   (b?.urunler || []).forEach((u) => { const son = gruplar[gruplar.length - 1]; if (son && son.ad === (u.kategori || '')) son.u.push(u); else gruplar.push({ ad: u.kategori || '', u: [u] }); });
-  const dolu = (b?.urunler || []).filter((u) => (say[u.id] ?? '') !== '').length;
+  const dolu = (b?.urunler || []).filter((u) => miktarParca(u, say[u.id])).length;
   const toplam = b?.toplam || 0;
 
   return (
@@ -640,12 +648,13 @@ function UrunSayimIslem({ oid }) {
                 <div key={g.ad} style={{ display: 'grid', gap: 6 }}>
                   <div style={{ position: 'sticky', top: 52, zIndex: 1, background: T.zemin, padding: '6px 8px', borderRadius: 8, fontWeight: 800 }}>{g.ad || 'Diğer'}</div>
                   {g.u.map((u) => (
-                    <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 10, background: (say[u.id] ?? '') !== '' ? '#EEF7EE' : T.yuzey }}>
+                    <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 10, flexWrap: 'wrap', background: miktarParca(u, say[u.id]) ? '#EEF7EE' : T.yuzey }}>
                       <span style={{ flex: 1, fontWeight: 700 }}>{u.ad}<span className="tq-silik"> · {u.birim || 'adet'}{u.sayim_ici ? ` (1 = ${u.sayim_ici} tane)` : ''}</span>
-                        {u.paket_esik && Number(say[u.id] || 0) >= u.paket_esik
+                        {u.paket_esik && Number(say[u.id]?.[u.birim || 'adet'] || 0) >= u.paket_esik
                           ? <span style={{ display: 'block', color: T.kirmizi, fontSize: 12.5 }}>⚠ {u.birim} sayısını yaz, tane değil</span> : null}</span>
-                      <input id={`us-${u.id}`} inputMode="numeric" autoComplete="off" placeholder="?" value={say[u.id] ?? ''} onChange={(e) => yaz(u.id, e.target.value)} disabled={bitiriliyor || mesgul}
-                        style={{ ...GIRDI, width: 96, textAlign: 'center', fontSize: 24, fontWeight: 800, padding: '6px 8px', borderColor: kayit[u.id] === 'hata' ? T.kirmizi : T.kenar }} />
+                      {/* adım 181: birimli kutular (fişek + tane · koli + adet) — çevrim sunucuda */}
+                      <MiktarGir u={u} deger={say[u.id]} degis={(d) => (bitiriliyor || mesgul ? null : yaz(u.id, d))} kimlik={`us-${u.id}`} yer="?"
+                        stil={{ ...GIRDI, width: 76, textAlign: 'center', fontSize: 22, fontWeight: 800, padding: '6px 8px', borderColor: kayit[u.id] === 'hata' ? T.kirmizi : T.kenar }} />
                     </div>
                   ))}
                 </div>

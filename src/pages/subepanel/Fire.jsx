@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
-import { BirimCipi, olagandisiSor, adetAyarla, AdetGirdi, C, Hero, kalemGovde, KategoriKartlari, KisiPin, Modal, panelHata, taslakKaldir, taslakOku, taslakYaz, TONLAR, urunHaritasi, yeniIstek } from './ortak';
+import { BirimCipi, BirimSecici, birimKayip, sayimKarsiligi, secilenBirim, miktarYazi, olagandisiSor, adetAyarla, AdetGirdi, C, Hero, kalemGovde, KategoriKartlari, KisiPin, Modal, panelHata, taslakKaldir, taslakOku, taslakYaz, TONLAR, urunHaritasi, yeniIstek } from './ortak';
 
 const BARDAK = '__bardak__';   // sunucu oneri anahtarı: bardak işaretli ürünler
 const aktifSay = (k) => `${k.urunler.filter((u) => u.aktif).length} ürün`;   // pencere / arama pasifi gizler → sayı da aktif (D6-R)
@@ -31,6 +31,7 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
   const [hazirlik, setHazirlik] = useState(ilk?.hazirlik || '');
   const [iadeSebep, setIadeSebep] = useState(ilk?.iadeSebep || '');
   const [adet, setAdet] = useState(ilk?.adet || {});
+  const [bsec, setBsec] = useState(ilk?.bsec || {});   // adım 181: ürün → seçilen giriş birimi
   const [aciklama, setAciklama] = useState(ilk?.aciklama || '');
   const [fis, setFis] = useState(ilk?.fis || '');
   const [iadeSaat, setIadeSaat] = useState(ilk?.iadeSaat || '');
@@ -50,9 +51,9 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
   const [hata, setHata] = useState('');
   useEffect(() => {
     if (!sebep && !Object.values(adet).some((n) => n > 0) && !aciklama && !fis) { taslakKaldir(anahtar); return; }
-    taslakYaz(anahtar, { adim, sebep, hazirlik, iadeSebep, adet, aciklama, fis, iadeSaat, para, paraTutar, istek });
+    taslakYaz(anahtar, { adim, sebep, hazirlik, iadeSebep, adet, bsec, aciklama, fis, iadeSaat, para, paraTutar, istek });
   },
-    [adim, sebep, hazirlik, iadeSebep, adet, aciklama, fis, iadeSaat, para, paraTutar, istek, anahtar]);
+    [adim, sebep, hazirlik, iadeSebep, adet, bsec, aciklama, fis, iadeSaat, para, paraTutar, istek, anahtar]);
 
   const sebepler = d.fire_sebepleri || [];
   const sb = sebepler.find((x) => x.kod === sebep);
@@ -68,8 +69,12 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
 
   const secili = Object.entries(adet).filter(([id, n]) => n > 0 && urunMap[id]);
   const kalem = secili.length;
-  const toplam = secili.reduce((a, [, n]) => a + n, 0);
+  const say = (id, n) => sayimKarsiligi(urunMap[id], n, bsec[id]);   // adım 181: YALNIZ gösterim / eşik
+  const tamDegil = secili.filter(([id, n]) => say(id, n) === null);
+  const yazi = (id, n) => { const u = urunMap[id]; const k = secilenBirim(u, bsec[id]); const sv = say(id, n); if (!k) return `${n} — BİRİMİ YENİDEN SEÇ`;
+    return k === (u.birim || 'adet') ? miktarYazi(n, u) : sv === null ? `${n} ${k} — TAM ${(u.birim || 'adet').toLocaleUpperCase('tr')} DEĞİL` : `${n} ${k} = ${miktarYazi(sv, u)}`; };
   const { art, degis } = adetAyarla(setAdet);   // ortak adet kuralı (D6-R)
+  const birimSec = (id, k) => { setEmin(false); setBsec((o) => ({ ...o, [id]: k })); };
   // aynı kategori önerilende ve katalogda AYNI renk (D6-R)
   const ton = (k) => TONLAR[(k.id === BARDAK ? 0 : Math.max(0, katalog.findIndex((x) => x.id === k.id))) % 4];
 
@@ -90,12 +95,15 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
   const paraAd = { pos: 'POS iadesi', nakit: `çekmeceden nakit ${paraTutar} ₺`, yok: 'para iadesi yok' }[para];
 
   const temizle = () => {
-    setAdim(1); setSebep(''); setHazirlik(''); setIadeSebep(''); setAdet({}); setAciklama(''); setFis(''); setIadeSaat(''); setPara(''); setParaTutar('');
+    setAdim(1); setSebep(''); setHazirlik(''); setIadeSebep(''); setAdet({}); setBsec({}); setAciklama(''); setFis(''); setIadeSaat(''); setPara(''); setParaTutar('');
     setMAd(''); setMTel(''); setAra(''); setIstek(yeniIstek()); taslakKaldir(anahtar);
   };
   const onayAc = async () => {
     setHata('');
-    const supheli = secili.filter(([id, n]) => urunMap[id]?.supheli_esik && n >= urunMap[id].supheli_esik).map(([id, n]) => [urunMap[id], n]);
+    const kayip = secili.filter(([id]) => birimKayip(urunMap[id], bsec[id]));   // Codex P1-2: seçili birim katalogdan kalktı
+    if (kayip.length) { setHata(`${kayip.map(([id]) => urunMap[id].ad).join(', ')}: birimi değişti — birimi yeniden seç`); return; }
+    if (tamDegil.length) { setHata(`${tamDegil.map(([id]) => urunMap[id].ad).join(', ')}: tam ${urunMap[tamDegil[0][0]].birim} etmiyor — tane fire bu üründe girilmez, ${urunMap[tamDegil[0][0]].birim} sayısını yaz`); return; }
+    const supheli = secili.filter(([id, n]) => urunMap[id]?.supheli_esik && say(id, n) >= urunMap[id].supheli_esik).map(([id, n]) => [urunMap[id], say(id, n)]);
     if (supheli.length && !(await olagandisiSor(supheli, 'yazdın', false))) { setEmin(false); return; }
     setEmin(supheli.length > 0); setOnay(1);
   };
@@ -109,10 +117,10 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
         hazirlik_turu: sebep === 'hazirlik_deneme' ? hazirlik : null,
         iade: sebep === 'iade' ? { sebep: iadeSebep, fis_no: fis.trim(), iade_saat: iadeSaat, musteri_ad: mAd.trim() || null, musteri_tel: mTel.trim() || null,
           para, tutar: para === 'nakit' ? paraTutar.trim() : null } : null,
-        kalemler: kalemGovde(Object.fromEntries(secili)), emin } });
+        kalemler: kalemGovde(Object.fromEntries(secili), bsec, urunMap), emin } });
       setOnay(0); setPin(''); setKisi('');
       temizle();
-      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : `✅ Fire kaydedildi — ${kalem} kalem / ${toplam} adet`, !!r.kuru);
+      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : `✅ Fire kaydedildi — ${kalem} kalem`, !!r.kuru);
     } catch (e) {
       const t = panelHata(e, { setHata, pinSifirla: () => { setPin(''); setOnay(1); }, yeniIstekVer: () => setIstek(yeniIstek()) });
       if (t === 'farkli') { setOnay(0); setPin(''); }
@@ -164,7 +172,7 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
             <button className="sp-btn sp-ikincil" onClick={() => setAdim(1)}>« Sebebi değiştir</button>   {/* G22: Devam'dan küçük/soluk — telaşta yanlışlıkla geri dönülmesin */}
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <b style={{ flex: 1, color: kalem ? undefined : C.soluk }}>{kalem ? `🔥 ${kalem} çeşit · toplam ${toplam} adet seçildi` : '🔥 Henüz ürün seçilmedi'}</b>
+            <b style={{ flex: 1, color: kalem ? undefined : C.soluk }}>{kalem ? `🔥 ${kalem} çeşit seçildi` : '🔥 Henüz ürün seçilmedi'}</b>
             <button className="sp-btn sp-ana" disabled={!kalem || kapali} style={kalem ? undefined : { opacity: 0.35 }} onClick={() => setAdim(3)}>Devam → onay</button>
           </div>
         </div>
@@ -174,8 +182,9 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
           <div className="sp-kart" style={{ display: 'grid', gap: 6 }}>
             {aramaSonuc.map((u) => (
               <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ flex: 1, fontWeight: 700 }}>{u.ad} <span style={{ color: C.soluk, fontSize: 12 }}>{urunMap[u.id]?.kategori}</span></span>
+                <span style={{ flex: 1, fontWeight: 700 }}>{u.ad} <span style={{ color: C.soluk, fontSize: 12 }}>{urunMap[u.id]?.kategori}</span> <BirimCipi u={u} /></span>
                 <AdetGirdi n={adet[u.id] || 0} azalt={() => art(u.id, -1)} artir={() => art(u.id, 1)} yaz={(v) => degis(u.id, v)} genislik={90} font={28} kapali={kapali} />
+                <BirimSecici u={u} kod={bsec[u.id]} degis={(k) => birimSec(u.id, k)} kapali={kapali} />
               </div>))}
           </div>)}
         {oneri.length > 0 && <b style={{ color: C.soluk, fontSize: 12 }}>BU SEBEP İÇİN ÖNERİLEN</b>}
@@ -184,14 +193,14 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
         <KategoriKartlari katalog={katalog} adet={adet} kapali={kapali} onSec={setAcikGrup} enAz={150} yukseklik={80} alt={aktifSay} ton={ton} />
         <div className="sp-kart" style={{ display: 'grid', gap: 6 }}>
           {kalem === 0 ? <span style={{ color: C.soluk }}>Henüz ürün seçilmedi</span> : secili.map(([id, n]) => (
-            <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad} <span style={{ color: C.soluk }}>· {urunMap[id].kategori}</span></span><b>{n}</b></div>))}
+            <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad} <span style={{ color: C.soluk }}>· {urunMap[id].kategori}</span></span><b>{yazi(id, n)}</b></div>))}
         </div>
       </>)}
 
       {adim === 3 && (<>
         <div className="sp-kart" style={{ display: 'grid', gap: 6 }}>
           <b style={{ fontSize: 18 }}>{sb?.ikon} {sb?.ad}{hazirlikAd ? ` · ${hazirlikAd}` : ''}{iadeAd ? ` · ${iadeAd}` : ''}</b>
-          {secili.map(([id, n]) => <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad}</span><b>{n}</b></div>)}
+          {secili.map(([id, n]) => <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad}</span><b>{yazi(id, n)}</b></div>)}
           <div style={{ display: 'flex', gap: 8 }}><button className="sp-btn sp-orta" onClick={() => setAdim(2)}>« Ürünleri değiştir</button></div>
         </div>
         {sebep === 'iade' && (
@@ -230,6 +239,7 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
               <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 6, borderRadius: 10, background: n ? 'rgba(239,68,68,.12)' : C.bg2 }}>
                 <span style={{ flex: 1, fontWeight: 700, fontSize: 16 }}>{u.ad} <BirimCipi u={u} /></span>
                 <AdetGirdi n={n} azalt={() => art(u.id, -1)} artir={() => art(u.id, 1)} yaz={(v) => degis(u.id, v)} genislik={90} font={32} kapali={kapali} />
+                <BirimSecici u={u} kod={bsec[u.id]} degis={(k) => birimSec(u.id, k)} kapali={kapali} />
               </div>);
           })}
           <button className="sp-btn sp-yesil" onClick={() => setAcikGrup(null)}>Tamam</button>
@@ -238,10 +248,10 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
 
       {/* onay: TEK pencere — özet + kişi + PIN + kaydet (sahip 23 Eki, G13/G23: ikinci özet basamağı kalktı) */}
       {onay > 0 && (
-        <Modal baslik={`🔥 ${toplam} adet fire kaydedilecek`} kapat={() => { setOnay(0); setPin(''); }}>
+        <Modal baslik={`🔥 ${kalem} kalem fire kaydedilecek`} kapat={() => { setOnay(0); setPin(''); }}>
           <b>{sb?.ikon} {sb?.ad}{hazirlikAd ? ` · ${hazirlikAd}` : ''}{iadeAd ? ` · ${iadeAd}` : ''}</b>
           <div style={{ display: 'grid', gap: 4, maxHeight: '30vh', overflow: 'auto' }}>
-            {secili.map(([id, n]) => <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad}</span><b>{n}</b></div>)}
+            {secili.map(([id, n]) => <div key={id} style={{ display: 'flex', gap: 8 }}><span style={{ flex: 1 }}>{urunMap[id].ad}</span><b>{yazi(id, n)}</b></div>)}
           </div>
           {sebep === 'iade' && <div style={{ color: C.soluk }}>Fiş {fis} · {iadeSaat}{paraAd ? ` · ${paraAd}` : ''}</div>}
           <KisiPin adaylar={adaylar} kisi={kisi} setKisi={setKisi} pin={pin} setPin={setPin} hata={hata} soru="Kim bildiriyor?"

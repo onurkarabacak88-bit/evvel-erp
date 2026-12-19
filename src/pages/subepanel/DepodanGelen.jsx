@@ -71,8 +71,11 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
     try {
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/depodan-kabul`, { method: 'POST', body: {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, parti_id: p.parti_id,
-        satirlar: kalemler.map((k) => ({ bag: k.bag, sayilan: Number(say[k.bag]?.n || 0), hasarli: Number(say[k.bag]?.h || 0),
-          koli: koli[k.bag]?.koli ? { ...koli[k.bag], koli_ici: Number(k.koli_ici || 0) } : null })) } });
+        // adım 181: sayılan BİRİMİYLE gider ("3 koli + 2 adet"); çarpmayı sunucu yapar (TEK çevrim) — ekranın toplamı yalnız gösterim
+        satirlar: kalemler.map((k) => ({ bag: k.bag, hasarli: Number(say[k.bag]?.h || 0),
+          miktar: koli[k.bag]?.koli
+            ? [{ birim: k.koli_ad || 'koli', adet: Number(koli[k.bag].koli) }, { birim: k.birim || 'adet', adet: Number(koli[k.bag].tek || 0) }]
+            : [{ birim: k.birim || 'adet', adet: Number(say[k.bag]?.n || 0) }] })) } });
       taslakKaldir(anahtar);
       setOnay(0); setPin(''); setKisi(''); setSay({}); setKoli({}); setSecPid(null);
       // adım 179: depo notu artık KABULDEN SONRA sunucudan gelir (önce verilseydi "3 koli su" yazısı kör sayımı delerdi)
@@ -135,7 +138,7 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', fontSize: 14 }}>
                     🧮 <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" placeholder="0"
                       value={koli[k.bag]?.koli || ''} onChange={(e) => koliYaz(k, 'koli', e.target.value.replace(/\D/g, ''))} />
-                    <span>{acilisAd(k.koli_ici)} × {k.koli_ici} +</span>
+                    <span>{k.koli_ad || acilisAd(k.koli_ici)} × {k.koli_ici} +</span>
                     <input className="sp-in" style={{ width: 64, textAlign: 'center' }} inputMode="numeric" placeholder="0"
                       value={koli[k.bag]?.tek || ''} onChange={(e) => koliYaz(k, 'tek', e.target.value.replace(/\D/g, ''))} />
                     <span>tek</span>
@@ -148,8 +151,8 @@ export default function DepodanGelen({ d, subeId, adaylar, bitti }) {
                 </div>
                 {/* adım 179 (Codex uç durumu): "3 koli yazdım + 1 hasarlı" = 37 olur. Hasarlı o kolinin İÇİNDEYSE sağlam 35 olmalı. */}
                 {koli[k.bag]?.koli > 0 && Number(s.h || 0) > 0 && (
-                  <div style={{ color: C.sari, fontWeight: 700, fontSize: 13 }}>⚠ {koli[k.bag].koli} {acilisAd(k.koli_ici)} = {Number(s.n || 0)} {k.birim || 'adet'} sağlam
-                    + {s.h} hasarlı = {Number(s.n || 0) + Number(s.h || 0)}. Hasarlı o {acilisAd(k.koli_ici)}nin içinden çıktıysa sağlamı {Math.max(0, Number(s.n || 0) - Number(s.h || 0))} yap.</div>)}
+                  <div style={{ color: C.sari, fontWeight: 700, fontSize: 13 }}>⚠ {koli[k.bag].koli} {k.koli_ad || acilisAd(k.koli_ici)} = {Number(s.n || 0)} {k.birim || 'adet'} sağlam
+                    + {s.h} hasarlı = {Number(s.n || 0) + Number(s.h || 0)}. Hasarlı o {k.koli_ad || acilisAd(k.koli_ici)}nin içinden çıktıysa sağlamı {Math.max(0, Number(s.n || 0) - Number(s.h || 0))} yap.</div>)}
                 {k.paket_esik && Number(s.n || 0) >= k.paket_esik && (
                   <div style={{ color: C.kirmizi, fontWeight: 800, fontSize: 14 }}>⚠ {s.n} {k.birim} yazdın = {Number(s.n) * (k.sayim_ici || 1)} tane! Tane saydıysan {k.birim} sayısını yaz
                     ({Math.round(Number(s.n) / (k.sayim_ici || 1)) || 1} {k.birim}).</div>)}
