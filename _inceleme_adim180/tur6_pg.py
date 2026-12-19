@@ -108,6 +108,34 @@ tek = {u: (TP.fiyat_bilgi(k, u) or {}).get("kurus") for u in ("kapak", "yenisi",
 t("F5", "elle kaldırılınca toptancı fiyatı · gelecekte geçerli fiyat bugün yok (eski tablo devreye girmez)", f2 == {"kapak": 5000}, str(f2))
 t("F6", "toplu fiyat = tek fiyat kuralı (fiyat_bilgi) her üründe", all(TP.guncel_fiyatlar(k, [u]).get(u) == tek[u] for u in tek), str(tek))
 c.rollback()
+# 8. tur P1-1: rastgele fiyat geçmişleri (iptal, elle kaldırma, gelecek, AYNI zaman damgası, eski tablo) — toplu = tekil, her gün
+import random
+random.seed(180)
+k.execute("DELETE FROM ey_urun_fiyat_gecmis_iptal"); k.execute("DELETE FROM ey_urun_fiyat_gecmis"); k.execute("DELETE FROM ey_urun_fiyat"); c.commit()
+ayni = datetime(2026, 12, 1, 10, 0, 0)
+urunler = [f"r{i}" for i in range(300)]
+for u in urunler:
+    for _ in range(random.randint(0, 6)):
+        d = bugun + timedelta(days=random.randint(-40, 5))
+        z = ayni if random.random() < 0.3 else datetime.combine(d, datetime.min.time()) + timedelta(minutes=random.randint(0, 900))
+        tur_ = random.choice(["elle", "toptanci", "toptanci"])
+        bir = None if (tur_ == "elle" and random.random() < 0.25) else random.randint(100, 90000)
+        gid = gecmis(u, tur_, bir, d, z)
+        if random.random() < 0.1:
+            iv = {"gecmis_id": gid, **{col: ("test" if col != "id" else __import__("uuid").uuid4().hex) for col in ik if col not in ("gecmis_id", "zaman")}}
+            k.execute(f"INSERT INTO ey_urun_fiyat_gecmis_iptal ({', '.join(iv)}) VALUES ({', '.join(['%s'] * len(iv))})", tuple(iv.values()))
+    if random.random() < 0.3:
+        v3 = dict(e_vals); v3["urun_id"] = u; v3["birim"] = random.randint(100, 9000)
+        k.execute(f"INSERT INTO ey_urun_fiyat ({', '.join(v3)}) VALUES ({', '.join(['%s'] * len(v3))})", tuple(v3.values()))
+c.commit()
+farkli = []
+for gn in (bugun - timedelta(days=20), bugun - timedelta(days=1), bugun):
+    top = TP.guncel_fiyatlar(k, urunler, gn)
+    for u in urunler:
+        f1 = TP.fiyat_bilgi(k, u, gn)
+        if (f1 or {}).get("kurus") != top.get(u): farkli.append((gn.isoformat(), u, f1, top.get(u)))
+c.commit()
+t("F7", "rastgele 300 ürün × 3 gün (eşit zaman damgaları dahil): toplu = fiyat_bilgi", not farkli, f"fark {len(farkli)} · {farkli[:2]}")
 # Uçtan uca: gerçek gider/urun-ac-duzelt (yalnız Tema Eldiven satırları; kimlikli) — kuru, yaz, ikinci koşu
 import evvel_yeni_gider_api as G, evvel_yeni_cekirdek as CK
 from fastapi import HTTPException as _H

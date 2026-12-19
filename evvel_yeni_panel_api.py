@@ -406,7 +406,7 @@ def panel_durum(sube_id: str):
                 olagan = ac_olagan(cur, str(sube_id), gun)
         except Exception:  # noqa: BLE001 — okunamazsa yalnız paket / birim eşiği kalır
             log.warning("panel durum: olağan açış okunamadı", exc_info=True)
-        fiyatlar = _fiyatlar_guvenli(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]])   # adım 180: tutar eşiği
+        fiyatlar = _fiyatlar_guvenli(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]], gun)   # adım 180: tutar eşiği
         toptancilar = [{"id": str(t["id"]), "ad": t["ad"], "kategori": t.get("kategori")} for t in sl.get("toptancilar") or []]
         kat = [{**k, "urunler": [x for x in k["urunler"] if x.get("aktif", True)]} for k in kat_hepsi if k.get("aktif", True)]
         bugunku = [{"id": o["id"], "tur": o["tur"], "zaman": str(o.get("islem_zamani") or o["olay_zamani"])[11:16], "kim": o.get("personel_ad"),
@@ -1117,11 +1117,11 @@ def supheli_esik(birim: Optional[str], sayim_ici, olagan, kurus: Optional[int] =
     return min(adaylar) if adaylar else None
 
 
-def _fiyatlar_guvenli(cur, idler) -> dict:
+def _fiyatlar_guvenli(cur, idler, gun: Optional[date] = None) -> dict:
     """adım 180: tutar eşiği için toplu fiyat — savepoint içinde; okunamazsa {} (yalnız bu ek eşik düşer, öteki eşikler aynen)."""
     try:
         with savepoint(cur, "sp_panel_supheli_fiyat"):
-            return __import__("evvel_yeni_toptanci_api").guncel_fiyatlar(cur, [str(i) for i in idler])
+            return __import__("evvel_yeni_toptanci_api").guncel_fiyatlar(cur, [str(i) for i in idler], gun)
     except Exception:  # noqa: BLE001
         log.warning("panel: fiyatlar okunamadı (tutar eşiği)", exc_info=True)
         return {}
@@ -1141,7 +1141,7 @@ def supheli_kalemler(cur, sube_id: str, gun: date, k: list, yalniz_paket: bool =
                 olg = ac_olagan(ocur, sube_id, gun)
         except Exception:  # noqa: BLE001
             log.warning("panel: olağan açış okunamadı", exc_info=True)
-    fiy = {} if yalniz_paket else _fiyatlar_guvenli(cur, idler)   # adım 180: tutar eşiği (sipariş hariç)
+    fiy = {} if yalniz_paket else _fiyatlar_guvenli(cur, idler, gun)   # adım 180: tutar eşiği (sipariş hariç)
     out = []
     for x in k:
         u = bil.get(x.get("urun_id")) or {}

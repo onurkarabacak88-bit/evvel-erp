@@ -183,4 +183,11 @@ P2-1 planlama↔yazma arası değişiklik → depo konumları önce kilitlenir; 
 P2-2/P2-3 toplu fiyat = fiyat_bilgi kuralı (elle kaldırıldı → toptancı; geçmişi olan ürüne eski tablo karışmaz; TR iş günü). tur6_pg F5–F6 ✅
 P2-4/P2-5 boş metin → 503; bozuk JSON üstüne yazım → 503 (liste ezilmez). tur6b R11–R12 ✅
 P3-1 (fiyat değişince eski onay) kenar durum — sunucu her gönderimde güncel fiyatla yeniden sorar; dokunulmadı. P3-3 dokunulmadı.
-Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 8 · tur2_pg 13 · retler ✔ · tur6_pg 15 · tur6b_pg 18 · tur2_js 4 · ürün aç 13 yol ✔ — ❌ 0
+Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 8 · tur2_pg 12 · retler ✔ · tur6_pg 15 · tur6b_pg 18 · tur2_js 4 · ürün aç 13 yol ✔ — ❌ 0
+
+== 8. TUR — Codex 8. tur (d5726bd1): stok tarafı tümü 🟢; kalan fiyat seçimi ==
+P1-1 eşit zaman damgalı fiyatlar: tek ve toplu okumaya AYNI kesin sıra (_FIYAT_SIRA = tarih, zaman, id DESC; fiyat_bilgi de). tur6_pg F7: rastgele 300 ürün × 3 gün, eşit damgalar/iptal/kaldırma/gelecek/eski tablo — toplu = fiyat_bilgi, fark 0 ✅
+P2-1 fiyat günü = panelin iş günü (02:00 kuralı); panel durumu ve sunucu kontrolü aynı günü geçirir.
+P2-2/P3-1 toplu sorgu ürün başına tek satır (DISTINCT ON); eski tablo yedeği için yalnız varlık sorgusu.
+P3-4 SONUCLAR tur2_pg sayısı düzeltildi (12).
+Tüm takım: tam_sim 27 · tam_sim2 ✔ · tur2_sim 6 · tur5_sim 11 · tur5_pg 8 · tur2_pg 12 · retler ✔ · tur6_pg 16 · tur6b_pg 18 · tur2_js 4 · ürün aç 13 yol ✔ — ❌ 0
