@@ -26,9 +26,15 @@ export default function KazancModulu({ onToast }) {
   if (hata && !v) return <div className="pi"><style>{PI_CSS}</style><div style={{ ...kart, padding: 16, color: R.kirmizi }}>Kazanç okunamadı: {hata} <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div></div>;
   if (!v) return <div className="pi"><style>{PI_CSS}</style><div style={{ color: R.not }}>Kazanç hesaplanıyor…</div></div>;
 
-  const isaretle = async (x, nitelik) => {
-    try { await api('/evvel-yeni/gider/nitelik', { method: 'POST', body: { kaynak_ref: x.kaynak_ref, nitelik } }); onToast?.(`${x.aciklama}: ${ISARETLER.find(([k]) => k === nitelik)[1].toLowerCase()}`); yukle(); }
-    catch (e) { onToast?.(e.message); }
+  const [mesgul, setMesgul] = useState(false);
+  const isaretle = async (refler, ad, nitelik) => {
+    setMesgul(true);
+    try {
+      for (const ref of refler) await api('/evvel-yeni/gider/nitelik', { method: 'POST', body: { kaynak_ref: ref, nitelik } });
+      onToast?.(`${ad}: ${ISARETLER.find(([k]) => k === nitelik)[1].toLocaleLowerCase('tr')}`);
+    } catch (e) { onToast?.(e.message); }
+    try { const y = await api(`/evvel-yeni/kazanc/ozet?ay=${v.ay}`); setV((o) => (o && o.ay === y.ay ? y : o)); } catch { yukle(); }   // sayfa boşalmadan yenile
+    setMesgul(false);
   };
   const ayAd = tUzun(v.ay_basi).split(' ')[1];
   const renk = (x) => (x >= 0 ? R.yesil : R.kirmizi);
@@ -99,14 +105,21 @@ export default function KazancModulu({ onToast }) {
         {v.cekis_toplam > 0 && <div style={{ marginLeft: 'auto', fontSize: 12.5, color: R.not }}>Patron çekişi {fmt(v.cekis_toplam)} ₺ (kazançtan ayrı)</div>}
       </div>
 
-      {v.isaret_bekleyen?.length > 0 && (
+      {(v.isaret_bekleyen?.length > 0 || v.kucuk_dukkan?.length > 0) && (
         <div style={{ ...kart, padding: 14, borderLeft: '5px solid var(--pi-warn)' }}>
           <b>Bu giderler her ay olur mu?</b> <span style={{ color: R.not, fontSize: 12.5 }}>seçilene kadar bir kerelik sayılır · "İşletme gideri değil" (kredi masrafı, hisse alımı gibi) kazançtan tamamen çıkar</span>
           {v.isaret_bekleyen.map((x) => (
             <div key={x.kaynak_ref} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: '8px 0', borderBottom: '1px solid var(--pi-line)', fontSize: 13.5 }}>
               <span style={{ flex: '1 1 240px' }}><b>{x.sube}</b> · {x.gun.slice(8, 10)}.{x.gun.slice(5, 7)} · {x.aciklama}</span>
               <b style={num}>{tl(x.tutar)}</b>
-              <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{ISARETLER.map(([k, ad]) => <Dugme key={k} kucuk onClick={() => isaretle(x, k)}>{ad}</Dugme>)}</span>
+              <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{ISARETLER.map(([k, ad]) => <Dugme key={k} kucuk disabled={mesgul} onClick={() => isaretle([x.kaynak_ref], x.aciklama, k)}>{ad}</Dugme>)}</span>
+            </div>
+          ))}
+          {v.kucuk_dukkan.map((x) => (
+            <div key={x.sube} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: '8px 0', borderBottom: '1px solid var(--pi-line)', fontSize: 13.5 }}>
+              <span style={{ flex: '1 1 240px' }}><b>{x.sube}</b> · dükkân kasasından {x.adet} küçük gider</span>
+              <b style={num}>{tl(x.toplam)}</b>
+              <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{ISARETLER.slice(0, 2).map(([k, ad]) => <Dugme key={k} kucuk disabled={mesgul} onClick={() => isaretle(x.refler, `${x.sube} küçük giderler`, k)}>{k === 'tek' ? 'Hepsi bir kerelik' : 'Hepsi her ay olur'}</Dugme>)}</span>
             </div>
           ))}
         </div>

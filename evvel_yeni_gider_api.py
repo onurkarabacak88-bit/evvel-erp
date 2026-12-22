@@ -689,7 +689,7 @@ def gider_hesapla(ay: Optional[str] = None, evren: Optional[str] = None, kesim: 
         out.append({"sube_id": sid, "cep": sube_cep[sid], "ad": subeler[sid]["kisa"], "depo_mu": sid == depo,
                     "toplam": _tl_sayi(top), **{k: _tl_sayi(s[k]) for k in KALEMLER},
                     "mal_kdv": _tl_sayi(s["mal_kdv"]), "kdv_varsayilan": s["kdv_varsayilan"],
-                    "tek": _tl_sayi(s["tek"]), "fatura_kdvsiz": _tl_sayi(s["fatura_kdvsiz"]), "fatura_tek": _tl_sayi(s["fatura_tek"]), "personel_yedek": yedek_kisi if per.get(sid) else 0,
+                    "tek": _tl_sayi(s["tek"]), "fatura_kdvsiz": _tl_sayi(s["fatura_kdvsiz"]), "fatura_tek": _tl_sayi(s["fatura_tek"]), "personel_yedek": yedek_kisi if per.get(sid) and yeni else 0,
                     "depo_sayim_farki": _tl_sayi(sayim_farki.get(sid, 0)), "pasif": str(sid) in pasif_sube, "kapanis_var": sid in son_kap,
                     "fiyat_eksik": s["fiyat_eksik"], "katalog_fiyatli": s["katalog"], "kesin_olmayan_gun": sorted(s["kesin_degil"]),
                     "kira_durum": s.get("kira_durum"),

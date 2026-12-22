@@ -780,7 +780,7 @@ def personel_giderleri(cur, ay: str, kesim: Optional[date] = None) -> list:
     ay_gun = (_ay_sinir(ay)[1] - _ay_sinir(ay)[0]).days + 1
     for r in hesapla(cur, ay, kesim=kesim):
         h = _kurus(r["hak_edis"])
-        if kesim:   # aylık sabitler gelirle aynı paydada: maaş/30 değil maaş/ayın günü (31 çeken ayda ay sonuna doğru fazla yazılıyordu)
+        if kesim and not (r.get("cikis") and str(r["cikis"])[:10] <= kesim.isoformat()):   # ay içinde ayrılanın hak edişi kesindir (Fable) · aylık sabitler gelirle aynı paydada: maaş/30 değil maaş/ayın günü (31 çeken ayda ay sonuna doğru fazla yazılıyordu)
             h -= sum(int(_kurus(k["tutar"]) * (1 - Decimal(AY_GUN) / ay_gun)) for k in r.get("kalemler") or [] if k["kod"] in ("taban", "yol"))
         if h:
             out.append({"sube_id": r["sube_id"], "tutar": h, "ad": r["ad"], "tahmini": not r["onay"] and r["kaynak"] == "evvel_yeni",
