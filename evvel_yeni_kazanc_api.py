@@ -10,6 +10,7 @@ Sahip kararları:
 Hiçbir şey yazmaz; Gelir ve Gider modüllerinin hesabını yan yana koyar (iki taraf KDV dahil).
 """
 
+import logging
 from decimal import Decimal
 from typing import Optional
 
@@ -42,6 +43,7 @@ def _tek_kdv(gelir: float, d: dict) -> float:
     return _r(min(float(d.get("fatura_tek") or 0), max(0.0, float(d.get("fatura") or 0) - float(d.get("fatura_kdvsiz") or 0))) * float(FATURA_KDV / (1 + FATURA_KDV))) if gelir > 0 else 0.0
 
 
+log = logging.getLogger(__name__)
 ISARET_ESIK = 5000   # dükkân kasasından bu tutarın altındaki tek kalem sorulmaz (Fable: küçükleri tek tek onaya getirme)
 
 
@@ -95,6 +97,16 @@ def kazanc_ozet(ay: Optional[str] = None):
         sgk_pay = {k: t / 100 for k, t in dagit(_kurus(sgk_tahmin["tutar"]), gid.get("personel_anahtar") or {}).items()}
         if not sgk_pay:
             sgk_tahmin = None
+    sayim, sayim_bak = {}, False   # adım 184: ay sonu depo sayımı durumu (yumuşak bağ — modül kapalıysa hiç sorulmaz)
+    try:
+        from evvel_yeni_moduller import acik as _acik
+        if _acik("sayimplan") and gel["ay_bitti"] and str(gel["ay"]) >= "2026-12":
+            from database import db
+            from evvel_yeni_sayimplan_api import ay_sonu_durumu
+            with db() as (_c, cur):
+                sayim, sayim_bak = ay_sonu_durumu(cur, gel["ay"]), True
+    except Exception:  # noqa: BLE001 — sayım bilgisi okunamazsa kazanç yine hesaplanır
+        log.warning("kazanç: ay sonu sayımı okunamadı", exc_info=True)
     subeler, bugun_gelir = [], 0.0
     for g in gel["subeler"]:
         g = dict(g)
@@ -148,6 +160,9 @@ def kazanc_ozet(ay: Optional[str] = None):
             uyarilar.append("Bu ay hiç fatura girilmemiş — kazanç olduğundan YÜKSEK görünebilir")
         if d.get("pasif") and d.get("kira") and not d.get("kapanis_var"):
             uyarilar.append("Kapalı şubeye kira yazılıyor — kira bittiyse Tanımlar'da 0 yap")
+        if sayim_bak and d.get("sube_id") and gelir > 0 and sayim.get(d["sube_id"]) != "onaylandi":
+            uyarilar.append("Ay sonu depo sayımı merkez onayı bekliyor — onaylanınca gider değişebilir" if sayim.get(d["sube_id"])
+                            else "Ay sonu depo sayımı yapılmadı — girilmemiş tüketim olabilir")
         if (d.get("depo_sayim_farki") or 0) >= 1:
             uyarilar.append(f"Depo sayımında {_r(d['depo_sayim_farki']):.0f} ₺ mal eksik çıktı — gidere yazılmadı")
         if sgk_tahmin and d.get("sgk"):
@@ -162,6 +177,7 @@ def kazanc_ozet(ay: Optional[str] = None):
             "kazanc_kdvsiz": _r(gelir - gider - km["odenecek_kdv"]),
             # adım 183 (sahip 22 Ara): bir kerelik işler (yaptırılan iş, anlık, dükkân kasası) düşülmeden — "bu şube normalde ne kazandırıyor"
             "tek_gider": _r(d.get("tek")), "olagan": _r(gelir - gider - km["odenecek_kdv"] + _r(d.get("tek")) - _tek_kdv(gelir, d)), "sgk_tahmini": bool(sgk_tahmin and d.get("sgk")),
+            "depo_sayildi": sayim.get(d.get("sube_id")) == "onaylandi",
             "cep": g["cep"], "ad": g["ad"], "gelir": gelir, "gider": gider, "kazanc": _r(gelir - gider),
             "marj_yuzde": round((gelir - gider) * 100 / gelir, 1) if gelir else None,
             "gelir_kirilim": {"nakit": _r(g["nakit"]), "pos": _r(g["pos"]), "online": _r(g["online"])},

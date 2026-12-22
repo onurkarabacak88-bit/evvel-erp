@@ -158,7 +158,7 @@ _Y = [
     # avans
     ("GET", "/avans/talepler", "avans.liste|isler.personel"), ("POST", "/avans/{x}/{y}", "avans.islem"),
     ("GET", "/bar/ozet", "bar.sayim"),
-    ("GET", "/bar/ac-eksik/liste", "depo.sayim|depo.nerede"), ("POST", "/depo/sayim/{x}/tuketime-cevir", "depo.sayim.islem"),   # adım 176
+    ("GET", "/bar/ac-eksik/liste", "depo.sayim|depo.nerede"), ("POST", "/depo/sayim/{x}/tuketime-cevir", "depo.sayim.islem"), ("POST", "/depo/sayim/{x}/ikinci-kullan", "depo.sayim.islem"),   # adım 176
     ("POST", "/bar/ac-eksik/dus", "depo.sayim.islem"), ("POST", "/bar/ac-eksik/yoksay", "depo.sayim.islem"),   # adım 175
     ("POST", "/bar/ac-eksik/dus-geri-al", "depo.sayim.islem"),   # adım 180: merkezin ürün aç düzeltmesini geri al (sahip 18 Ara)
     # depo

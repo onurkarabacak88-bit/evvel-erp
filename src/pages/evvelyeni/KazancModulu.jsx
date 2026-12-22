@@ -157,6 +157,7 @@ export default function KazancModulu({ onToast }) {
             {s.tasidigi_yuk > 0 && <span style={{ fontSize: 12.5 }}>🏋️ Ortak pay <b style={num}>{fmt(s.tasidigi_yuk)}</b> → kalan olağan <b style={{ ...num, color: renk(s.olagan_sonra) }}>{fmt(s.olagan_sonra)}</b> · bu ay <b style={{ ...num, color: renk(s.katman ? s.katman.favok : s.yuk_sonrasi) }}>{fmt(s.katman ? s.katman.favok : s.yuk_sonrasi)}</b></span>}
             <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {mj(s) != null && <Cip>marj %{mj(s)}</Cip>}   {/* KDV düşülmüş kazanç ÷ KDV'siz net satış — büyük rakamla aynı dil */}
+              {s.depo_sayildi && <Cip tur="yesil">depo sayımı onaylandı</Cip>}
               {s.uyarilar.length > 0 && <Cip tur="sari">{s.uyarilar.length} uyarı</Cip>}
               <span style={{ marginLeft: 'auto', color: 'var(--pi-accent)', fontWeight: 700 }}>›</span>
             </span>

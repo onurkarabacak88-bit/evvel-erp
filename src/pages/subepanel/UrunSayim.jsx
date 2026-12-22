@@ -11,13 +11,13 @@ const birimliYap = (x, v) => (v != null && typeof v === 'object' && !Array.isArr
   : v === '' || v == null ? {} : { [x?.birim || 'adet']: String(v) });
 
 // 📋 BÜTÜN ÜRÜNLER (adım 156 · Codex karar A): sayım personelin TELEFONUNDA — panel yalnız kilit perdesi + ilerleme (form yok, rakam yok).
-function TamSayimPerde({ u }) {
+function TamSayimPerde({ u, kapat }) {
   const oran = u.toplam ? Math.round((u.dolu / u.toplam) * 100) : 0;
   return (
     <div className="sp-perde" style={{ position: 'fixed', inset: 0, zIndex: 75, background: 'rgba(5,8,15,.97)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
       <div className="sp-kart" style={{ width: 'min(600px,100%)', display: 'grid', gap: 14, textAlign: 'center', borderColor: C.sari }}>
         <div style={{ fontSize: 44 }}>📋</div>
-        <b style={{ fontSize: 24 }}>Merkez bütün ürünlerin sayımını istiyor · {u.yer}</b>
+        <b style={{ fontSize: 24 }}>{u.oto ? OTO_AD[u.oto] || 'Depo sayımı' : 'Merkez bütün ürünlerin sayımını istiyor'} · {u.yer}</b>
         {u.not && <div style={{ color: C.sari, fontWeight: 700 }}>📝 {u.not}</div>}
         <div style={{ color: C.soluk }}>Panel sayım bitene kadar kilitli. Sayım <b style={{ color: C.yazi }}>telefondan</b> yapılır: içerideki biri telefonunda <b style={{ color: C.yazi }}>“📋 SAY”</b> kartına dokunsun.</div>
         <div style={{ height: 14, borderRadius: 999, background: C.bg3, overflow: 'hidden' }}>
@@ -30,16 +30,35 @@ function TamSayimPerde({ u }) {
         {u.durum === 'isleniyor' && <div style={{ color: C.sari, fontWeight: 700 }}>Sayım kaydediliyor…</div>}
         {u.durum === 'hata' && u.mesaj && <div style={{ color: C.kirmizi, fontWeight: 700 }}>Kaydedilemedi: {u.mesaj} — telefondan yeniden “Bitir”</div>}
         <div style={{ color: C.soluk, fontSize: 12.5 }}>Telefonu olmayan: telefonu bağlı bir arkadaş saysın ya da merkeze haber ver — merkez isteği iptal edebilir.</div>
+        <Kucult u={u} kapat={kapat} />
       </div>
     </div>
   );
 }
 
+// 📋 adım 184 — OTOMATİK istek (ay sonu / haftalık / ikinci kontrol): perde küçültülebilir; kapanış ve (sayıma başlanmadıysa) teslim alma
+// serbesttir, kalan işlemleri sunucu 409 ile bekletir. Merkezin elle istediği sayımda perde eskisi gibi kapanmaz.
+const OTO_AD = { ay: 'Ay sonu depo sayımı', hafta: 'Haftalık depo kontrolü', ikinci: 'İkinci kontrol sayımı' };
+function OtoSerit({ u, ac }) {
+  return (
+    <button type="button" className="sp-btn sp-orta" onClick={ac} style={{ position: 'fixed', left: 12, bottom: 12, width: 'min(620px, calc(100% - 24px))', maxWidth: 'max(260px, calc(100% - 330px))', zIndex: 60, whiteSpace: 'normal', borderColor: C.sari }}>
+      📋 {OTO_AD[u.oto] || 'Depo sayımı'} bekliyor — saymak için dokun{u.oto === 'ikinci' ? '' : ' · kapanış ve teslim alma dışındaki işlemler sayımdan sonra'}
+    </button>);
+}
+const Kucult = ({ u, kapat }) => (u.oto && u.durum !== 'isleniyor'
+  ? <button type="button" className="sp-btn sp-orta" onClick={kapat}>Şimdi değil — panele dön{u.oto === 'ikinci' ? '' : ' (kapanış · teslim alma)'}</button> : null);
+
 export default function UrunSayim(props) {
-  return props.u?.kapsam === 'tam' ? <TamSayimPerde u={props.u} /> : <KirmiziSayim {...props} />;
+  const [kucuk, setKucuk] = useState(false);
+  if (props.u?.oto && kucuk) return <OtoSerit u={props.u} ac={() => setKucuk(false)} />;
+  return <Icerik {...props} kapat={() => setKucuk(true)} />;
 }
 
-function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
+function Icerik(props) {
+  return props.u?.kapsam === 'tam' ? <TamSayimPerde u={props.u} kapat={props.kapat} /> : <KirmiziSayim {...props} />;
+}
+
+function KirmiziSayim({ subeId, u, tabletVar, yenile, kapat }) {
   const anahtar = `sp_taslak:${subeId}:urun_sayim:${u.onay_id}`;
   const [say, setSay] = useState(() => {   // 'hata'da sunucudaki sayılar geri gelir
     const ham = { ...(taslakOku(anahtar) || {}), ...(u.sayilan || {}) };
@@ -94,7 +113,7 @@ function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
       <div className="sp-kart" style={{ width: 'min(640px,100%)', maxHeight: '94vh', overflowY: 'auto', display: 'grid', gap: 12, borderColor: C.sari }}>
         <div style={{ textAlign: 'center', display: 'grid', gap: 4 }}>
           <div style={{ fontSize: 40 }}>📦</div>
-          <b style={{ fontSize: 24 }}>Merkez ürün sayımı istiyor · {u.yer}</b>
+          <b style={{ fontSize: 24 }}>{u.oto ? OTO_AD[u.oto] || 'Depo sayımı' : 'Merkez ürün sayımı istiyor'} · {u.yer}</b>
           {u.not && <div style={{ color: C.sari, fontWeight: 700 }}>📝 {u.not}</div>}
           <div style={{ color: C.soluk }}>Panel sayım bitene kadar kilitli. Aşağıdaki ürünleri <b style={{ color: C.yazi }}>tek tek say</b> ve yaz — elde yoksa 0.</div>
         </div>
@@ -121,6 +140,7 @@ function KirmiziSayim({ subeId, u, tabletVar, yenile }) {
           <button className="sp-btn sp-orta" disabled={mesgul || u.durum === 'isleniyor'} onClick={duzelt}>« Düzelt (yeniden say)</button>
         </div>)}
         <div style={{ color: C.soluk, fontSize: 12.5, textAlign: 'center' }}>Telefonu olmayan: telefonu bağlı bir arkadaş onaylasın ya da merkeze haber ver — merkez isteği iptal edebilir.</div>
+        <Kucult u={u} kapat={kapat} />
       </div>
     </div>
   );

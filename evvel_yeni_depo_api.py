@@ -929,6 +929,49 @@ def sayim_onayla(cur, sayim_id: str, kim: str) -> dict:
             "mesaj": f"{len(rows)} üründe fark stoğa işlendi" if rows else "Fark yoktu — sayım onaylandı"}
 
 
+def sayim_ikinci(cur, sayim_id: str, satirlar: List[dict], kim: str, gun) -> dict:
+    """PUBLIC (adım 184): bekleyen sayımın büyük farklı ürünleri BAŞKA biri tarafından yeniden sayıldı → ilk sayımın satırına yazılır
+    (ikinci = sayılan, ikinci_fark = sayılan − O ANKİ defter). Stok ve ilk fark DEĞİŞMEZ; hangisinin geçerli olduğuna merkez karar verir."""
+    cur.execute("SELECT * FROM ey_stok_sayim WHERE id=%s FOR UPDATE", (sayim_id,))
+    r = cur.fetchone()
+    if not r or dict(r)["durum"] != "bekliyor":
+        return {"mesaj": "Bu sayım merkezde zaten sonuçlanmış — teşekkürler", "sayim_id": sayim_id}
+    r = dict(r)
+    _konum_kilidi(cur, r["konum"])
+    from evvel_yeni_urun_api import satir_miktari, urun_bilgi
+    bil = urun_bilgi(cur, [x["urun_id"] for x in satirlar], kilit=True)
+    B, say = _bakiyeler(cur, yeni=True), {}
+    for x in satirlar:
+        uid = str(x["urun_id"])
+        if uid not in bil:
+            raise HTTPException(400, "Sayılan ürün katalogda yok — sayfayı yenile")
+        say[uid] = satir_miktari(bil[uid], x, "sayilan") if x.get("miktar") is not None else adet_oku(x.get("sayilan"), "Sayılan")
+    kayit = __import__("evvel_yeni_cekirdek").json_ac(r["satirlar"], []) or []
+    for k in kayit:
+        uid = str(k["urun_id"])
+        if uid in say:
+            k.update(ikinci=say[uid], ikinci_fark=say[uid] - B.get((uid, r["konum"]), 0), ikinci_kim=kim, ikinci_gun=str(gun))
+    cur.execute("UPDATE ey_stok_sayim SET satirlar=%s::jsonb WHERE id=%s", (json.dumps(kayit, ensure_ascii=False), sayim_id))
+    return {"mesaj": f"{len(say)} ürünün ikinci sayımı merkeze gitti ✓", "sayim_id": sayim_id}
+
+
+def sayim_ikinci_kullan(cur, sayim_id: str, urun_id: str, ikinci: bool, kim: str) -> dict:
+    """PUBLIC: bekleyen sayımda bir ürün için ikinci (ya da yeniden ilk) sayımın farkı geçerli olsun. Stok onaya kadar DEĞİŞMEZ."""
+    cur.execute("SELECT * FROM ey_stok_sayim WHERE id=%s FOR UPDATE", (sayim_id,))
+    r = cur.fetchone()
+    if not r or dict(r)["durum"] != "bekliyor":
+        raise HTTPException(409, "Bu sayım artık onay beklemiyor — sayfayı yenile")
+    kayit = __import__("evvel_yeni_cekirdek").json_ac(dict(r)["satirlar"], []) or []
+    k = next((x for x in kayit if str(x["urun_id"]) == str(urun_id) and x.get("ikinci") is not None), None)
+    if not k:
+        raise HTTPException(404, "Bu ürünün ikinci sayımı yok")
+    k.setdefault("ilk", {"sayilan": k["sayilan"], "fark": k["fark"]})
+    k.update({"sayilan": k["ikinci"], "fark": k["ikinci_fark"]} if ikinci else k["ilk"])
+    k.update(ikinci_gecerli=ikinci, secen=kim)
+    cur.execute("UPDATE ey_stok_sayim SET satirlar=%s::jsonb WHERE id=%s", (json.dumps(kayit, ensure_ascii=False), sayim_id))
+    return {"ok": True, "mesaj": ("İkinci" if ikinci else "İlk") + " sayım geçerli"}
+
+
 def sayim_reddet(cur, sayim_id: str, kim: str, sebep: str) -> dict:
     """PUBLIC — merkez reddi: stok DEĞİŞMEZ, sayım kaydı iz olarak kalır (silinmez)."""
     cur.execute("SELECT durum FROM ey_stok_sayim WHERE id=%s FOR UPDATE", (sayim_id,))
@@ -1217,6 +1260,9 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
         _merkez_konum = f"depo:{_depo_sube(cur)}"   # adım 175: merkez depoda koli kuralı yok
     except HTTPException:
         _merkez_konum = None
+    _f = {}
+    if r.get("durum") == "bekliyor":   # adım 184: farkın ₺ karşılığı yalnız onay ekranında (uzun fark listesinde sorgu çoğalmasın)
+        _f = __import__("evvel_yeni_panel_api")._fiyatlar_guvenli(cur, [str(k["urun_id"]) for k in kayit if k.get("urun_id")], r.get("is_gunu"))
     for k in kayit:
         u = _b.get(str(k.get("urun_id"))) or {}
         esik = konum_paket_esik(cur, r.get("konum") or "", u.get("birim"), u.get("sayim_ici"))
@@ -1227,10 +1273,13 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
         satir.append({"urun_id": k.get("urun_id"), "ad": u.get("ad") or "❔ katalogda yok", "birim": u.get("birim"),
                       "sayim_ici": u.get("sayim_ici"), "defter": k.get("defter"), "sayilan": say, "fark": k.get("fark") or 0,
                       "kismi": bool(k.get("kismi")), "supheli": supheli,
+                      "tl": round((k.get("fark") or 0) * int(_f[str(k.get("urun_id"))]) / 100, 2) if _f.get(str(k.get("urun_id"))) else None,
+                      "ikinci": k.get("ikinci"), "ikinci_fark": k.get("ikinci_fark"), "ikinci_kim": k.get("ikinci_kim"), "ikinci_gecerli": bool(k.get("ikinci_gecerli")),
+                      "ilk": k.get("ilk"),
                       "koli_eksik": (koli_eksigi({"koli_ici": k.get("koli_ici", u.get("koli_ici"))}, r.get("konum") or "", int(k.get("fark") or 0))
                                      if not r.get("acilis") and r.get("konum") != _merkez_konum else 0),
                       "koli_ici": u.get("koli_ici")})
-    satir.sort(key=lambda x: (not x["supheli"], x["fark"] == 0, -abs(x["fark"]), x["ad"]))   # şüpheli en üstte, sonra büyük fark
+    satir.sort(key=lambda x: (not x["supheli"], x["fark"] == 0, -abs(x["tl"] or 0), -abs(x["fark"]), x["ad"]))   # şüpheli en üstte, sonra büyük fark
     try:
         cv = _cevrilebilir(cur, r)   # adım 176
     except Exception:  # noqa: BLE001
@@ -1242,7 +1291,8 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
             "kim": r.get("kim"), "acilis": bool(r.get("acilis")), "durum": r.get("durum"), "zaman": r.get("zaman"),
             "onaylayan": r.get("onaylayan"), "onay_zaman": r.get("onay_zaman"), "red_sebep": r.get("red_sebep"),
             "tur": r.get("tur"), "satirlar": satir, "fark_adet": sum(1 for x in satir if x["fark"]), "urun_adet": len(satir),
-            "supheli_adet": sum(1 for x in satir if x["supheli"])}
+            "supheli_adet": sum(1 for x in satir if x["supheli"]),
+            "net_tl": round(sum(x["tl"] or 0 for x in satir), 2) if _f else None, "fiyatsiz": sum(1 for x in satir if x["fark"] and x["tl"] is None) if _f else 0}
 
 
 def _sayim_engeli(cur, r: dict) -> Optional[str]:
@@ -1295,6 +1345,19 @@ def sayim_tuketime_cevir_uc(sid: str, body: CevirBody, x_evvel_oturum: Optional[
         depo_hazirla(cur)
         kim = merkez_aktor(cur, x_evvel_oturum)
         return sayim_tuketime_cevir(cur, sid, body.urun_id, kim)
+
+
+class IkinciBody(BaseModel):
+    urun_id: str
+    ikinci: bool = True
+
+
+@router.post("/sayim/{sid}/ikinci-kullan")
+def sayim_ikinci_kullan_uc(sid: str, body: IkinciBody, x_evvel_oturum: Optional[str] = Header(default=None)):
+    with db() as (conn, cur):
+        depo_hazirla(cur)
+        kim = merkez_aktor(cur, x_evvel_oturum)
+        return sayim_ikinci_kullan(cur, sid, body.urun_id, body.ikinci, kim)
 
 
 @router.post("/sayim/{sid}/reddet")

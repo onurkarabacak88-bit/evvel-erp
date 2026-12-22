@@ -290,6 +290,7 @@ export default function SubePaneli({ subeId }) {
       )}
       {hata && <div role="alert" style={{ background: '#b3261e', color: '#fff', padding: '10px 14px', fontWeight: 600, fontSize: 15 }}>
         ⚠ {hataAg ? 'Bağlantı yok' : 'Sistem şu an yanıt vermiyor'} — ekrandaki bilgi son alınan hâli. Kendiliğinden yeniden deneniyor… <button className="sp-btn sp-orta" style={{ marginLeft: 8 }} onClick={yukle}>Tekrar dene</button></div>}
+      {d.sayim_haber && <div style={{ background: 'rgba(245,158,11,.15)', color: C.sari, padding: '10px 14px', fontWeight: 700, textAlign: 'center' }}>{d.sayim_haber}</div>}
       {/* ÜST BAR (eski 52px): EVVEL · şube · tarih saat */}
       <div className="sp-ust">
         <span className="sp-logo">EVVEL</span>
@@ -456,7 +457,7 @@ export default function SubePaneli({ subeId }) {
         </div>
       )}
       {/* ── MODALLAR ── */}
-      {sihirbazAcik && (sihirbazBasari || !kapiAcik) && (sihirbazBasari || !d.urun_sayim) && (   /* 📦 merkez sayımı açılıştan ÖNCE (Fable L4b); başlamış açılış bozulmaz */
+      {sihirbazAcik && (sihirbazBasari || !kapiAcik) && (sihirbazBasari || !d.urun_sayim || d.urun_sayim.oto) && (   /* 📦 merkez sayımı açılıştan ÖNCE (Fable L4b); başlamış açılış bozulmaz */
         <AcilisSihirbazi key={d.gun} d={d} subeId={subeId} tabletVar={tabletVar} kapatilabilir={!!d.kuru}
           kapat={() => { setSihirbazElle(false); setDenemeKapandi(true); }}
           basladi={() => setSihirbazBasari(true)}
