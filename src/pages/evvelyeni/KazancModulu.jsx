@@ -21,12 +21,12 @@ export default function KazancModulu({ onToast }) {
   const [v, setV] = useState(null);
   const [hata, setHata] = useState(null);
   const [ck, setCk] = useState(null);
+  const [mesgul, setMesgul] = useState(false);
   const yukle = useSonIstek(`/evvel-yeni/kazanc/ozet?ay=${ay}`, setV, setHata, true);   // ay değişince eski ayın rakamı ekranda kalmasın (Codex) · ortak 'son istek kazanır' (T4-09)
 
   if (hata && !v) return <div className="pi"><style>{PI_CSS}</style><div style={{ ...kart, padding: 16, color: R.kirmizi }}>Kazanç okunamadı: {hata} <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div></div>;
   if (!v) return <div className="pi"><style>{PI_CSS}</style><div style={{ color: R.not }}>Kazanç hesaplanıyor…</div></div>;
 
-  const [mesgul, setMesgul] = useState(false);
   const isaretle = async (refler, ad, nitelik) => {
     setMesgul(true);
     try {

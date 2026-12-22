@@ -39,7 +39,7 @@ KATMAN_NOTU = ("KDV'siz katmanlar (tahmini): net satış = ciro ÷ 1,10 · brüt
 
 def _tek_kdv(gelir: float, d: dict) -> float:
     """Bir kerelik faturanın KDV indirimi olağan kazançta kalmasın (Fable)."""
-    return _r(float(d.get("fatura_tek") or 0) * float(FATURA_KDV / (1 + FATURA_KDV))) if gelir > 0 else 0.0
+    return _r(min(float(d.get("fatura_tek") or 0), max(0.0, float(d.get("fatura") or 0) - float(d.get("fatura_kdvsiz") or 0))) * float(FATURA_KDV / (1 + FATURA_KDV))) if gelir > 0 else 0.0
 
 
 ISARET_ESIK = 5000   # dükkân kasasından bu tutarın altındaki tek kalem sorulmaz (Fable: küçükleri tek tek onaya getirme)
