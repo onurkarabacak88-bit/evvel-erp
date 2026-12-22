@@ -888,7 +888,21 @@ def _sayim_gecerli_mi(cur, r: dict, kayit: list) -> Optional[str]:
     if cur.fetchone():
         return ("Bu sayımdan SONRA aynı yerde başka bir sayım işlendi (ör. kapanış sayımı) — eski fark ikinci kez "
                 "uygulanırsa stok yanlış olur. Bu sayımı reddet ve yeniden iste.")
-    # 2) sayım ANINA göre defteri yeniden hesapla (o andan önceki, iptal olmayan hareketler)
+    # 2) sayım ANINA göre defteri yeniden hesapla (o andan önceki, iptal olmayan hareketler). adım 184: ikinci sayımı geçerli satırın
+    #    dayanağı İKİNCİ sayım anıdır (Fable) — her satır kendi anına göre sınanır.
+    anlar = {}
+    for k in kayit:
+        anlar.setdefault(k.get("ikinci_zaman") if k.get("ikinci_gecerli") else r["zaman"], []).append(k)
+    for an, ks in anlar.items():
+        simdiki = _defter_ani(cur, r, [str(k.get("urun_id")) for k in ks], an)
+        if any(int(k.get("defter") or 0) != simdiki.get(str(k.get("urun_id")), 0) for k in ks):
+            return ("Sayım anındaki kayıtlar sonradan değişti (bir hareket iptal edilmiş ya da düzeltilmiş) — "
+                    "sabitlenen fark artık doğru tabana oturmuyor. Bu sayımı reddet ve yeniden iste.")
+    return None
+
+
+def _defter_ani(cur, r: dict, uidler: list, an) -> dict:
+    """{urun_id: adet} — konumun verilen ANDAKİ defteri (iptaller hariç)."""
     cur.execute("""SELECT urun_id, SUM(d) AS adet FROM (
                      SELECT urun_id, adet AS d FROM ey_stok_hareket
                       WHERE NOT iptal AND yeni = %s AND hedef = %s AND urun_id = ANY(%s) AND zaman <= %s
@@ -896,14 +910,8 @@ def _sayim_gecerli_mi(cur, r: dict, kayit: list) -> Optional[str]:
                      SELECT urun_id, -adet AS d FROM ey_stok_hareket
                       WHERE NOT iptal AND yeni = %s AND kaynak = %s AND urun_id = ANY(%s) AND zaman <= %s) x
                    GROUP BY urun_id""",
-                (bool(r["yeni"]), r["konum"], uidler, r["zaman"], bool(r["yeni"]), r["konum"], uidler, r["zaman"]))
-    simdiki = {dict(x)["urun_id"]: int(dict(x)["adet"] or 0) for x in cur.fetchall() or []}
-    for k in kayit:
-        uid = str(k.get("urun_id"))
-        if int(k.get("defter") or 0) != simdiki.get(uid, 0):
-            return ("Sayım anındaki kayıtlar sonradan değişti (bir hareket iptal edilmiş ya da düzeltilmiş) — "
-                    "sabitlenen fark artık doğru tabana oturmuyor. Bu sayımı reddet ve yeniden iste.")
-    return None
+                (bool(r["yeni"]), r["konum"], uidler, an, bool(r["yeni"]), r["konum"], uidler, an))
+    return {dict(x)["urun_id"]: int(dict(x)["adet"] or 0) for x in cur.fetchall() or []}
 
 
 def sayim_onayla(cur, sayim_id: str, kim: str) -> dict:
@@ -946,11 +954,14 @@ def sayim_ikinci(cur, sayim_id: str, satirlar: List[dict], kim: str, gun) -> dic
         if uid not in bil:
             raise HTTPException(400, "Sayılan ürün katalogda yok — sayfayı yenile")
         say[uid] = satir_miktari(bil[uid], x, "sayilan") if x.get("miktar") is not None else adet_oku(x.get("sayilan"), "Sayılan")
+    cur.execute("SELECT clock_timestamp()::text AS t")
+    an = dict(cur.fetchone())["t"]
     kayit = __import__("evvel_yeni_cekirdek").json_ac(r["satirlar"], []) or []
     for k in kayit:
         uid = str(k["urun_id"])
         if uid in say:
-            k.update(ikinci=say[uid], ikinci_fark=say[uid] - B.get((uid, r["konum"]), 0), ikinci_kim=kim, ikinci_gun=str(gun))
+            df = B.get((uid, r["konum"]), 0)
+            k.update(ikinci=say[uid], ikinci_defter=df, ikinci_fark=say[uid] - df, ikinci_kim=kim, ikinci_gun=str(gun), ikinci_zaman=an)
     cur.execute("UPDATE ey_stok_sayim SET satirlar=%s::jsonb WHERE id=%s", (json.dumps(kayit, ensure_ascii=False), sayim_id))
     return {"mesaj": f"{len(say)} ürünün ikinci sayımı merkeze gitti ✓", "sayim_id": sayim_id}
 
@@ -965,8 +976,8 @@ def sayim_ikinci_kullan(cur, sayim_id: str, urun_id: str, ikinci: bool, kim: str
     k = next((x for x in kayit if str(x["urun_id"]) == str(urun_id) and x.get("ikinci") is not None), None)
     if not k:
         raise HTTPException(404, "Bu ürünün ikinci sayımı yok")
-    k.setdefault("ilk", {"sayilan": k["sayilan"], "fark": k["fark"]})
-    k.update({"sayilan": k["ikinci"], "fark": k["ikinci_fark"]} if ikinci else k["ilk"])
+    k.setdefault("ilk", {"sayilan": k["sayilan"], "fark": k["fark"], "defter": k["defter"]})
+    k.update({"sayilan": k["ikinci"], "fark": k["ikinci_fark"], "defter": k["ikinci_defter"]} if ikinci else k["ilk"])
     k.update(ikinci_gecerli=ikinci, secen=kim)
     cur.execute("UPDATE ey_stok_sayim SET satirlar=%s::jsonb WHERE id=%s", (json.dumps(kayit, ensure_ascii=False), sayim_id))
     return {"ok": True, "mesaj": ("İkinci" if ikinci else "İlk") + " sayım geçerli"}

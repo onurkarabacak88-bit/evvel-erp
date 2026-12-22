@@ -343,12 +343,12 @@ function IstenenSayimlar({ istekler, adlar, yukle, onToast, bekleyenler, onOnay 
           </div>
           {acikId === b.konum && <SayimSonucu sayim={b} onToast={onToast} onSecim={() => onOnay?.()} onBitti={() => { setAcikId(''); onOnay?.(); }} />}
         </div>))}
-      {(istekler || []).map((x) => (
+      {(istekler || []).map((x, i, hepsi) => ({ ...x, ilk: hepsi.findIndex((y) => y.konum === x.konum) === i })).map((x) => (
         <div key={x.id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <Cip tur={x.kapsam === 'tam' ? undefined : 'kirmizi'}>{x.kapsam === 'tam' ? '📋 tam' : '🔴 kırmızı'}</Cip>
           {x.acik ? <Cip tur="sari">{x.durum === 'isleniyor' ? (x.kapsam === 'tam' ? 'kaydediliyor' : 'onaylanıyor')
             : x.kapsam === 'tam' ? (x.ilerleme?.ustlenen_gecerli ? `${x.ilerleme.ustlenen} sayıyor · ${x.ilerleme.dolu}/${x.ilerleme.toplam}` : `telefonda bekliyor · ${x.ilerleme?.dolu || 0}/${x.ilerleme?.toplam || x.urun_sayi}`)
-              : x.gonderildi ? 'sayıldı · onay bekliyor' : x.oto === 'ikinci' ? 'başka birini bekliyor' : 'bekliyor · panel kilitli'}</Cip>
+              : x.gonderildi ? 'sayıldı · onay bekliyor' : x.oto === 'ikinci' ? 'başka birini bekliyor' : x.oto ? 'bekliyor' : 'bekliyor · panel kilitli'}</Cip>
             : x.durum === 'onaylandi' ? <Cip tur={x.kuru ? undefined : 'yesil'}>{x.kuru ? 'deneme — stok yazılmadı' : 'sayıldı'}</Cip>
               : <Cip>{x.durum === 'iptal' ? 'iptal' : x.durum === 'sure_doldu' ? (x.oto ? 'yapılmadı' : 'süresi doldu (30 gün)') : x.durum === 'yapilmadi' ? 'yapılmadı' : x.durum}</Cip>}
           <span style={{ flex: 1, minWidth: 220 }}>
@@ -356,9 +356,9 @@ function IstenenSayimlar({ istekler, adlar, yukle, onToast, bekleyenler, onOnay 
             {x.durum === 'onaylandi' && <> · sayan <b>{x.sayan || '?'}</b> · {x.farklar.length ? x.farklar.map((f) => `${adlar[f.urun_id] || 'ürün'} ${f.fark > 0 ? '+' : ''}${f.fark}`).join(', ') : 'fark yok ✓'}</>}
             {x.durum === 'iptal' && x.mesaj ? <span style={{ color: R.not }}> · {x.mesaj}</span> : null}
           </span>
-          {bekleyen(x.konum) && <Dugme kucuk ana onClick={() => setAcikId(acikId === x.konum ? '' : x.konum)}>{acikId === x.konum ? 'Kapat' : '🔍 Sonucu incele'}</Dugme>}
+          {x.ilk && bekleyen(x.konum) && <Dugme kucuk ana onClick={() => setAcikId(acikId === x.konum ? '' : x.konum)}>{acikId === x.konum ? 'Kapat' : '🔍 Sonucu incele'}</Dugme>}
           {x.acik && x.durum !== 'isleniyor' && yapabilir('depo.sayim.islem') && <Dugme kucuk disabled={mesgul === x.id} onClick={() => iptal(x)}>İptal</Dugme>}
-          {acikId === x.konum && bekleyen(x.konum) && (
+          {x.ilk && acikId === x.konum && bekleyen(x.konum) && (
             <div style={{ flexBasis: '100%' }}><SayimSonucu sayim={bekleyen(x.konum)} onToast={onToast} onSecim={() => onOnay?.()} onBitti={() => { setAcikId(''); onOnay?.(); }} /></div>)}
         </div>
       ))}

@@ -1010,7 +1010,7 @@ def ara_teslim(sube_id: str, b: AraTeslimBody):
     _TUR = "ara_teslim"
     def is_(cur, c):
         from evvel_yeni_kasa_api import HareketBody, kasa_yaz
-        _gun_acik_mi(cur, c, sube_id)
+        _gun_acik_mi(cur, c, sube_id, "kasa")
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
         if b.alan not in TESLIM_ALANLAR:
@@ -1249,7 +1249,7 @@ def depodan_kabul(sube_id: str, b: DepoKabulBody):
         from evvel_yeni_depo_api import kabul_yaz, yoldakiler
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
-        _sayim_kilidi(cur, c, sube_id, "teslim")   # 📦 sayım sırasında stok değişmesin (Fable L4b)
+        _sayim_kilidi(cur, c, sube_id)   # 📦 sayım sırasında stok değişmesin (Fable L4b)
         bek = next((x for x in yoldakiler(cur, str(sube_id)) if x["parti_id"] == b.parti_id), None)
         kok = panel_kok("depo_kabul", sube_id, b.istek_id)
         if bek is None:   # tekrar gönderim (aynı istek) ya da başka yerden kabul edildi / merkez geri aldı
@@ -1310,7 +1310,7 @@ def avans_teslim(sube_id: str, b: AvansTeslimBody):
 
     def is_(cur, c):
         from evvel_yeni_avans_api import elden_teslim_yaz
-        _gun_acik_mi(cur, c, sube_id)
+        _gun_acik_mi(cur, c, sube_id, "kasa")
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
         kok = panel_kok("avans", sube_id, b.talep_id)
@@ -1342,7 +1342,7 @@ class GiderBody(BaseModel):
 def gider_gir(sube_id: str, b: GiderBody):
     def is_(cur, c):
         from evvel_yeni_kasa_api import dukkan_gideri_yaz
-        _gun_acik_mi(cur, c, sube_id)
+        _gun_acik_mi(cur, c, sube_id, "kasa")
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
         t = _tl(b.tutar, "Tutar")
@@ -1396,7 +1396,7 @@ def siparis_ver(sube_id: str, b: SiparisBody):
     S = _siparis()
 
     def is_(cur, c):
-        _gun_acik_mi(cur, c, sube_id)
+        _gun_acik_mi(cur, c, sube_id, "kasa")
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
         kal = [x.model_dump() for x in b.kalemler]
@@ -1539,7 +1539,7 @@ def teslim_al(sube_id: str, b: TeslimAlBody):
         import hashlib
         from evvel_yeni_depo_api import hareket_yaz
         from evvel_yeni_toptanci_api import teslim_yaz
-        _gun_acik_mi(cur, c, sube_id, "teslim")   # eski: gün kapalıyken teslim alınmaz (merkez girer)
+        _gun_acik_mi(cur, c, sube_id)   # eski: gün kapalıyken teslim alınmaz (merkez girer)
         p = _personel(cur, sube_id, b.personel_id)
         _pin(cur, p, b.pin)
         from evvel_yeni_tanim_api import tanim_oku   # toptancı tablosu Tanımlar'ın (F#27)
@@ -2031,8 +2031,8 @@ def _urun_sayim_satir(cur, sube_id: str) -> Optional[dict]:
 
 def _sayim_kilidi(cur, c: dict, sube_id: str, is_: str = "") -> None:
     """📦 Merkez ürün sayımı isterken panelin yazma işlemleri bekler (merkez geç kapanış hariç).
-    📋 adım 184 — OTOMATİK istek (govde.oto): açılış / kapanış ('gun') hiç beklemez, teslim alma ('teslim') sayıma BAŞLANANA kadar
-    serbest (önce gelen mal kabul edilsin). Merkezin elle istediği sayım eskisi gibi hepsini kilitler."""
+    📋 adım 184 — OTOMATİK istek (govde.oto): açılış / kapanış ('gun') ve kasa işlemleri ('kasa') hiç beklemez; stok işlemleri yalnız
+    sayıma BAŞLANINCA bekler (önce gelen mal kabul edilsin). Merkezin elle istediği sayım eskisi gibi hepsini kilitler."""
     if c.get("merkez"):
         return
     r = _urun_sayim_satir(cur, sube_id)
@@ -2043,13 +2043,19 @@ def _sayim_kilidi(cur, c: dict, sube_id: str, is_: str = "") -> None:
         return
     if g.get("oto"):
         if is_ == "gun":
-            if r["durum"] == "isleniyor":
+            if r["durum"] == "isleniyor" and not _us_takildi(r):   # takılı kayıt (süreç öldü) günü kapattırmazlık etmesin (Fable)
                 raise HTTPException(409, "📋 Sayım kaydediliyor — birkaç saniye bekle")
             return
-        if is_ == "teslim" and not _oto_basladi(g):
+        if is_ == "kasa" or not _oto_basladi(g):   # Fable: stok yalnız SAYIM SÜRERKEN durur; ürün aç / gider gün boyu girilemezse tüketim kayıtsız kalır
             return
-        raise HTTPException(409, "📋 Depo sayımı bekliyor — önce say (kapanış" + (" serbest)" if _oto_basladi(g) else " ve teslim alma serbest)"))
+        raise HTTPException(409, "📋 Depo sayımı sürüyor — stok işlemi sayım bitince (kapanış ve kasa işlemleri serbest)")
     raise HTTPException(409, "📦 Merkez ürün sayımı istedi — önce ekrandaki ürünleri say ve telefonla onayla")
+
+
+def _us_takildi(r: dict) -> bool:
+    """'isleniyor' 2 dakikadan uzun sürdüyse işlem ölmüştür (telefon uçlarındaki aynı süre)."""
+    t = r.get("islenme")
+    return t is None or (__import__("evvel_yeni_cekirdek").simdi_tr() - t).total_seconds() > 120
 
 
 def _oto_basladi(g: dict) -> bool:
@@ -2060,7 +2066,16 @@ def _oto_sayim_kapat(cur, sube_id: str, gun) -> None:
     """Gün kapanırken sayılmamış otomatik istek 'yapilmadi' olur (merkeze iş düşer). Yalnız O GÜNÜN isteği — merkezin elle isteği durur."""
     if __import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_panel_onay"):
         cur.execute("""UPDATE ey_panel_onay SET durum='yapilmadi', mesaj='sayılmadan gün kapandı' WHERE sube_id=%s AND tur='urun_sayim'
-                        AND durum IN ('bekliyor','hata') AND govde ? 'oto' AND govde->>'gun' <= %s""", (str(sube_id), gun.isoformat()))
+                        AND (durum IN ('bekliyor','hata') OR (durum='isleniyor' AND islenme < NOW() - INTERVAL '2 minutes'))
+                        AND govde ? 'oto' AND govde->>'gun' <= %s""", (str(sube_id), gun.isoformat()))
+
+
+def _ikinci_yer_ac(cur, r: Optional[dict]) -> Optional[dict]:
+    """Merkez elle sayım isterken bekleyen otomatik İKİNCİ KONTROL yolu tıkamaz — iptal olur (Fable)."""
+    if r and r["durum"] in ("bekliyor", "hata") and __import__("evvel_yeni_cekirdek").json_ac(r["govde"], {}).get("oto") == "ikinci":
+        cur.execute("UPDATE ey_panel_onay SET durum='iptal', mesaj='merkez yeni sayım istedi' WHERE id=%s", (r["id"],))
+        return None
+    return r
 
 
 def sayim_urunleri(cur, konum: str) -> list:
@@ -2173,7 +2188,7 @@ def urun_sayim_istek(body: UrunSayimIstekBody, x_evvel_oturum: Optional[str] = H
         if not urunler:
             raise HTTPException(400, "Sayılacak ürün kalmadı" + (" (pasta sayılmaz)" if pasta else "") + (f" ({yok} ürün katalogda yok)" if yok else ""))
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ey_panel_onay:{sid}:urun_sayim",))
-        r = _urun_sayim_satir(cur, sid)
+        r = _ikinci_yer_ac(cur, _urun_sayim_satir(cur, sid))
         ek = ""
         if r:
             g = __import__("evvel_yeni_cekirdek").json_ac(r["govde"], {})
@@ -2207,7 +2222,7 @@ def _urun_sayim_tam_iste(konum: str, tur_: str, sid: str, body, jeton) -> dict:
         if not urunler:
             raise HTTPException(400, "Bu konumda sayılacak ürün yok")
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ey_panel_onay:{sid}:urun_sayim",))
-        r = _urun_sayim_satir(cur, sid)
+        r = _ikinci_yer_ac(cur, _urun_sayim_satir(cur, sid))
         if r:
             g0 = __import__("evvel_yeni_cekirdek").json_ac(r["govde"], {})
             raise HTTPException(409, f"Bu şubede açık bir sayım isteği var ({g0.get('konum')}) — önce o sayılsın ya da iptal et")
@@ -2233,7 +2248,8 @@ def urun_sayim_iptal(body: UrunSayimIptalBody, x_evvel_oturum: Optional[str] = H
     _onay_hazirla()
     with db() as (conn, cur):
         kim = merkez_aktor(cur, x_evvel_oturum)
-        cur.execute("""UPDATE ey_panel_onay SET durum='iptal', mesaj=%s WHERE id=%s AND tur='urun_sayim' AND durum IN ('bekliyor','hata')
+        cur.execute("""UPDATE ey_panel_onay SET durum='iptal', mesaj=%s WHERE id=%s AND tur='urun_sayim'
+                        AND (durum IN ('bekliyor','hata') OR (durum='isleniyor' AND islenme < NOW() - INTERVAL '2 minutes'))
                         RETURNING id""", (f"merkez iptal · {kim}" + (f" · {body.sebep.strip()[:120]}" if (body.sebep or "").strip() else ""), body.onay_id))
         if not cur.fetchone():
             raise HTTPException(409, "Bu istek iptal edilemez (sayılmış, onaylanıyor ya da yok)")
@@ -2331,6 +2347,8 @@ class UrunSayimBody(BaseModel):
     istenme: Optional[str] = None
     tekrar_sid: Optional[str] = None   # adım 184: ikinci sayım — hangi bekleyen sayımın kontrolü
     haric_id: Optional[str] = None     # ilk sayan (ikinciyi o yapamaz)
+    oto: Optional[str] = None
+    gun: Optional[str] = None          # otomatik isteğin iş günü (02:00–05:00 arası bitirilirse sayım yine o güne)
 
     model_config = {"populate_by_name": True, "extra": "ignore"}
 
@@ -2364,8 +2382,9 @@ def urun_sayim_yaz(sube_id: str, b: UrunSayimBody) -> dict:
         # 📋 8 Ara (sahip "toplu olarak onaylayarak sayıma güncellense" · Codex L4b B): MERKEZİN İSTEDİĞİ sayım stoğa ANINDA
         # işlenmez — defter + fark sayım anında sabitlenir, merkez Depo'da yan yana görüp onaylayınca işlenir.
         # Panelin kendi kapanış / açılış sayımı DEĞİŞMEDİ (onlar yine anında yazılır).
-        d = sayim_yaz(cur, konum=b.konum, satirlar=satir, kim=f"{KIM} · {p['ad']} (merkez istedi{' · bütün ürünler' if tam else ''})",
-                      tur="sayim", kaynak_ref=f"panel:urun_sayim:{b.konum}:{b.oid}", gun=c["gun"], kismi=not tam, onay_bekle=True)
+        isteyen = {"ay": "ay sonu sayımı", "hafta": "haftalık kontrol"}.get(b.oto or "", "merkez istedi")
+        d = sayim_yaz(cur, konum=b.konum, satirlar=satir, kim=f"{KIM} · {p['ad']} ({isteyen}{' · bütün ürünler' if tam else ''})",
+                      tur="sayim", kaynak_ref=f"panel:urun_sayim:{b.konum}:{b.oid}", gun=date.fromisoformat(b.gun) if b.oto and b.gun else c["gun"], kismi=not tam, onay_bekle=True)
         return {"mesaj": f"{len(satir)} ürün sayıldı ✓ — merkez onayına gitti", "kayit": d.get("kayit"), "farklar": d.get("farklar"), "sayim_id": d.get("sayim_id"),
                 "onay_bekliyor": True}
     return _calistir(sube_id, "us-" + str(b.oid).replace("-", "")[:40], is_, tur="urun_sayim", govde=b.model_dump(mode="json"))

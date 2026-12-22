@@ -4,7 +4,8 @@ edilmesi iyi olacak" · Fable + Codex tasarım görüşü).
   · HAFTALIK  : salı, 10 ürün (panelde) — farkı çıkanlar · değerli · eksi · uzun süredir sayılmayan · 1 RASTGELE. Ayın son 7 günü atlanır.
   · İKİNCİ SAYIM: otomatik sayımda farkı BUYUK_FARK_TL'yi geçen ürünler, BAŞKA biri tarafından yeniden saydırılır (merkez ikisini yan yana görür).
 Yeni sayım ekranı / tablosu YOK: görev = panelin 'urun_sayim' satırı (govde.oto), kayıt = Depo sayim_yaz(onay_bekle) → merkez onayı olmadan
-stok DEĞİŞMEZ. Otomatik istek GÜN KAPANIŞINI durdurmaz (sayılmazsa kapanışta 'yapilmadi' → merkeze iş). Bar burada YOK (kapanış sayıyor).
+stok DEĞİŞMEZ. Otomatik istek kapanışı ve kasa işlemlerini HİÇ, stok işlemlerini yalnız sayım SÜRERKEN durdurur;
+sayılmazsa kapanışta 'yapilmadi' (ay sonu sayımı Bekleyen işler'e düşer, diğerleri Depo › Nerede? şeridinde görünür). Bar burada YOK (kapanış sayıyor).
 """
 import json
 import logging
@@ -110,6 +111,9 @@ def _ikinci_adaylar(cur, sid: str, bugun: date) -> Optional[dict]:
     cur.execute("""SELECT personel_id FROM ey_panel_onay WHERE sube_id=%s AND tur='urun_sayim' AND durum='onaylandi'
                      AND sonuc->>'sayim_id' = %s AND govde ? 'oto' LIMIT 1""", (sid, s["id"]))
     r = cur.fetchone()
+    cur.execute("SELECT 1 FROM ey_panel_onay WHERE govde->>'tekrar_sid' = %s AND durum='iptal' LIMIT 1", (s["id"],))
+    if cur.fetchone():   # merkez ikinci kontrolü iptal etti → yeniden açma
+        return None
     satir = [x for x in json_ac(s["satirlar"], []) or [] if x.get("fark") and x.get("ikinci") is None]
     if not r or not satir:
         return None
@@ -238,8 +242,10 @@ def _isler(cur, baglam: dict) -> list:
         cur.execute("""SELECT konum FROM ey_stok_sayim WHERE yeni AND konum LIKE 'depo:%%' AND is_gunu > %s AND durum IN ('onaylandi','bekliyor')
                          AND COALESCE(tur,'sayim') IN ('sayim','acilis') AND NOT (satirlar @> '[{"kismi": true}]'::jsonb)""", (vade,))
         gec = {dict(x)["konum"].split(":", 1)[1] for x in cur.fetchall() or []}
+        cur.execute("SELECT DISTINCT sube_id FROM ey_panel_onay WHERE tur='urun_sayim' AND durum IN ('bekliyor','hata','isleniyor') AND son > NOW()")
+        suren = {str(dict(x)["sube_id"]) for x in cur.fetchall() or []}   # sayım isteği hâlâ açıksa "yapılmadı" deme
         for sid, a in ad.items():
-            if d.get(sid) or sid in gec or deneme_mi(cur, vade, sid):
+            if d.get(sid) or sid in gec or sid in suren or deneme_mi(cur, vade, sid):
                 continue
             out.append({"genel": True, "grup": "tedarik", "tur": "sayim_yapilmadi", "id": f"sy-{vade:%Y-%m}-{sid}", "tarih": vade.isoformat(), "etiket": "📋 Ay sonu sayımı yapılmadı",
                         "ad": a, "alt": "Depo › Nerede?'den 'Bütün ürünleri say' ile iste", "sayfa": "depo_nerede", "dugme": "Sayım iste"})
