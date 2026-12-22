@@ -69,6 +69,8 @@ def gelir_ozet(ay: Optional[str] = None):
     with db() as (conn, cur):
         cep_list, C, kayit, _ = _yukle(cur, tum_donemler=True)
         oranlar = _oranlar(cur)
+        from evvel_yeni_tanim_api import gunun_orani, sube_oran_gecmisi
+        oran_gec = sube_oran_gecmisi(cur)   # adım 183: geçmiş gün kendi oranıyla
         donem_bas = _baslangic(cur)
         from evvel_yeni_tanim_api import subeler as _sb_hepsi
         pasif = {str(x["id"]) for x in _sb_hepsi(cur, hepsi=True) if not x["aktif"]}   # B13
@@ -105,7 +107,8 @@ def gelir_ozet(ay: Optional[str] = None):
             "gecen_ay_ayni_gunler": _tl_sayi(gtop), "degisim_yuzde": round((top - gtop) * 100 / gtop, 1) if gtop else None,
             "eksik_gunler": eksik, "onaysiz": s["onaysiz"], "ayrimsiz": s["ayrimsiz"],
             # T1-12: aylık toplam × oran (float) değil — GÜNLÜK komisyonların toplamı (Gider raporuyla aynı rakam)
-            "tahmini_komisyon": _tl_sayi(sum(_komisyon(x["pos"], oran[0]) + _komisyon(x["online"], oran[1]) for x in s["gunler"].values())),
+            "tahmini_komisyon": _tl_sayi(sum(_komisyon(x["pos"], gunun_orani(oran_gec, c.get("sube_id"), "pos", d, oran[0]))
+                                                + _komisyon(x["online"], gunun_orani(oran_gec, c.get("sube_id"), "online", d, oran[1])) for d, x in s["gunler"].items())),
             "gunler": [{"gun": d, **{k: (_tl_sayi(v) if isinstance(v, int) and not isinstance(v, bool) else v) for k, v in x.items()},
                         "toplam": _tl_sayi(x["nakit"] + x["pos"] + x["online"])} for d, x in sorted(s["gunler"].items())],
         })

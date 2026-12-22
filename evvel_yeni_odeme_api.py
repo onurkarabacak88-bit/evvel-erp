@@ -336,6 +336,11 @@ def odeme_yaz(cur, body: OdemeBody, kim: str) -> dict:
                     aciklama=f"Eski sistemde ödenen · para hareketsiz · {etiket}"[:120])
     if kimin == "patron" and body.patron in PATRONLAR:
         veri["patron"] = body.patron
+    if not body.tekrar_onay and body.konu == "fatura" and konu.get("fatura_turu") == POS_CIHAZ:   # adım 183 (Codex): otomatik yazılmış ücret elle ikinci kez girilmesin
+        if any(h["tur"] == "odeme" and (h["veri"].get("konu") or {}).get("fatura_turu") == POS_CIHAZ and h["veri"].get("kimin_kod") == kimin
+               and h["veri"].get("ait_ay") == ait_ay for h in kayit):
+            raise HTTPException(409, f"BENZER KAYIT: bu şubenin {ait_ay} POS cihaz ücreti zaten yazılmış (banka kesintisi otomatik girer). "
+                                     "İkinci bir cihaz değilse kaydetme.")
     if not body.tekrar_onay:
         for h in kayit:
             if h["tur"] != "odeme" or h["is_gunu"] != gun:

@@ -16,7 +16,8 @@ from typing import Optional
 from fastapi import APIRouter
 
 from evvel_yeni_gelir_api import gelir_ozet
-from evvel_yeni_gider_api import KALEMLER, TURLER, gider_ozet
+from evvel_yeni_cekirdek import kurus as _kurus
+from evvel_yeni_gider_api import KALEMLER, TURLER, dagit, gider_hesapla
 
 router = APIRouter(prefix="/api/evvel-yeni/kazanc", tags=["evvel-yeni-kazanc"])
 
@@ -36,6 +37,9 @@ KATMAN_NOTU = ("KDV'siz katmanlar (tahmini): net satış = ciro ÷ 1,10 · brüt
                "Vergi, amortisman ve kredi faizi bu katmanlarda YOK.")
 
 
+ISARET_ESIK = 5000   # dükkân kasasından bu tutarın altındaki tek kalem sorulmaz (Fable: küçükleri tek tek onaya getirme)
+
+
 def _yuzde(a, b):
     return round(a * 100 / b, 1) if b else None
 
@@ -46,7 +50,7 @@ def _katman(gelir: float, d: dict) -> dict:
     net = g / (1 + SATIS_KDV)
     mal_kdv = Decimal(str(d.get("mal_kdv") or 0))
     fat = Decimal(str(d.get("fatura") or 0))
-    fat_kdv = fat * FATURA_KDV / (1 + FATURA_KDV)
+    fat_kdv = (fat - Decimal(str(d.get("fatura_kdvsiz") or 0))) * FATURA_KDV / (1 + FATURA_KDV)   # POS cihaz ücretinde KDV ayrılmaz
     if g <= 0:   # Fable L6: satışı olmayan şubede KDV mahsubu yok — KDV düşülmüş kazanç = KDV dahil kazanç (kart ile üst rakam tutar)
         mal_kdv = fat_kdv = Decimal(0)
     brut = net - (Decimal(str(d.get("mal") or 0)) - mal_kdv)
@@ -62,21 +66,49 @@ def _katman(gelir: float, d: dict) -> dict:
 @router.get("/ozet")
 def kazanc_ozet(ay: Optional[str] = None):
     gel = gelir_ozet(ay)
-    gid = gider_ozet(ay)
+    # adım 183 (Fable + Codex P1): AY İÇİNDE HER KALEM DÜNE KADAR — gelir, mal, komisyon, dükkân, personel aynı gün; kira / fatura / SGK gün oranında
+    from datetime import date, timedelta
+    from evvel_yeni_cekirdek import bugun as _bugun
+    bugun = _bugun()
+    kesim = None if gel["ay_bitti"] else bugun - timedelta(days=1)
+    gid = gider_hesapla(ay, kesim=kesim)
     gider_by = {s["cep"]: s for s in gid["subeler"]}
     # B83 (Fable 22 Eki): ay içinde gelir 'düne kadar', kira TAM AY tahakkuk → aynı paydaya indir. Gider defteri tam ay kalır
     # (tek gerçek); yalnız bu ekranda kira gün oranında. Personel zaten gün oranlı, mal/komisyon gün gün. Ay bitince oran 1.
-    from datetime import date, timedelta
-    from evvel_yeni_cekirdek import bugun as _bugun
     oran, gecen, ay_gun = 1.0, None, None
     if not gel["ay_bitti"]:
         ab, as_ = date.fromisoformat(str(gel["ay_basi"])[:10]), date.fromisoformat(str(gel["ay_sonu"])[:10])
         ay_gun = (as_ - ab).days + 1
-        gecen = max(0, (min(_bugun() - timedelta(days=1), as_) - ab).days + 1)
+        gecen = max(0, (min(kesim, as_) - ab).days + 1)
         oran = gecen / ay_gun
-    subeler = []
+    # SGK: ödeme ertesi ay girilir → kaydı olmayan ay, en son kayıtlı ayın tutarıyla TAHMİN edilir (yoksa uyarı); kayıtlı ay içi tutar gün oranında
+    sgk_kayit = float((gid.get("sgk_kayitlar") or {}).get("toplam") or 0)
+    sgk_tahmin, son = None, gid.get("sgk_son")
+    sgk_pay = {}
+    if not sgk_kayit and son:
+        sgk_tahmin = {"ay": son["ay"], "tutar": _r(son["toplam"] * oran)}
+        sgk_pay = {k: t / 100 for k, t in dagit(_kurus(sgk_tahmin["tutar"]), gid.get("personel_anahtar") or {}).items()}
+        if not sgk_pay:
+            sgk_tahmin = None
+    subeler, bugun_gelir = [], 0.0
     for g in gel["subeler"]:
+        g = dict(g)
+        if kesim:   # bugünün kapanışı erken girildiyse yarın görünür (gideri de yarın)
+            for x in g["gunler"]:
+                if x["gun"] > kesim.isoformat():
+                    bugun_gelir += x["toplam"]
+                    for k in ("nakit", "pos", "online", "toplam"):
+                        g[k] = _r(g[k] - x[k])
         d = dict(gider_by.get(g["cep"]) or {})
+        fat_duz = _r(d.get("fatura")) - _r(d.get("fatura_tek"))
+        if oran < 1:
+            for k, tam in (("fatura", fat_duz), ("sgk", _r(d.get("sgk")))):
+                d[k] = _r(_r(d.get(k)) - tam * (1 - oran))
+                d["toplam"] = _r(_r(d.get("toplam")) - tam * (1 - oran))
+            d["fatura_kdvsiz"] = _r(_r(d.get("fatura_kdvsiz")) * oran)
+        if sgk_pay.get(d.get("sube_id")):
+            d["sgk"] = _r(sgk_pay[d["sube_id"]])
+            d["toplam"] = _r(d["toplam"] + d["sgk"])
         kira_tam = _r(d.get("kira"))
         if oran < 1 and kira_tam:
             d["kira"] = _r(kira_tam * oran)
@@ -87,7 +119,9 @@ def kazanc_ozet(ay: Optional[str] = None):
             continue   # adım 173 (sahip 14 Ara "Alsancak kapalı, artık hiçbir konuda yok"): geliri ve gideri olmayan PASİF şube satırı yok —
             # Gelir'in 'gizle'si geçen ayın karşılaştırması yüzünden düşmüyordu. B13: hareketsiz PASİF şube görünmez (gideri varsa görünür — gizli maliyet olmasın)
         uyarilar = []
-        if gelir > 0 and not d.get("mal"):
+        if gelir > 0 and not d.get("mal") and gid.get("depo_kapali"):
+            uyarilar.append("Depo modülü kapalı — mal gideri okunamıyor, kazanç olduğundan YÜKSEK görünür")
+        elif gelir > 0 and not d.get("mal") and not d.get("fiyat_eksik"):
             uyarilar.append("Mal tüketimi 0 (akşam bar sayımı yok) — kazanç ve ödenecek KDV olduğundan YÜKSEK görünür")
         if d.get("fiyat_eksik"):
             uyarilar.append(f"{d['fiyat_eksik']} ürünün fiyatı yok — gider eksik")
@@ -99,7 +133,21 @@ def kazanc_ozet(ay: Optional[str] = None):
             uyarilar.append("Kira tanımlı değil (Tanımlar → Şubeler)")
         if not d.get("personel"):
             uyarilar.append("Bu ay personel hak edişi yok (Personel › Maaşlar)")
-        if gid.get("ay_bitti") and d.get("personel") and not ((gid.get("sgk_kayitlar") or {}).get("toplam")):   # SGK ertesi ay ödenir — biten ay;
+        if d.get("kdv_varsayilan"):
+            uyarilar.append(f"{d['kdv_varsayilan']} mal satırında KDV oranı yok — %10 varsayıldı")
+        if g.get("onaysiz"):
+            uyarilar.append(f"{g['onaysiz']} kapanış henüz onaylanmadı")
+        if d.get("personel_yedek"):
+            uyarilar.append(f"{d['personel_yedek']} kişinin çalıştığı şube okunamadı (QR / plan yok) — kadro yedeğiyle bölündü")
+        if not d.get("fatura") and gid.get("ay_bitti") and gelir > 0:
+            uyarilar.append("Bu ay hiç fatura girilmemiş — kazanç olduğundan YÜKSEK görünebilir")
+        if d.get("pasif") and d.get("kira") and not d.get("kapanis_var"):
+            uyarilar.append("Kapalı şubeye kira yazılıyor — kira bittiyse Tanımlar'da 0 yap")
+        if (d.get("depo_sayim_farki") or 0) >= 1:
+            uyarilar.append(f"Depo sayımında {_r(d['depo_sayim_farki']):.0f} ₺ mal eksik çıktı — gidere yazılmadı")
+        if sgk_tahmin and d.get("sgk"):
+            uyarilar.append(f"SGK kaydı yok — {sgk_tahmin['ay']} tutarıyla tahmin edildi")
+        elif d.get("personel") and not sgk_kayit:   # SGK ertesi ay ödenir — biten ay;
             # o ay HİÇ SGK kaydı yoksa (norm tanımsızken ORTAK'a giden SGK yanlış alarm vermesin — Fable L6)
             uyarilar.append("Bu ay SGK kaydı yok (Ödeme › SGK) — kazanç olduğundan YÜKSEK görünür")
         km = _katman(gelir, d)
@@ -107,6 +155,8 @@ def kazanc_ozet(ay: Optional[str] = None):
             "katman": km,
             # sahip 2 Kas "KDV düşülmesi gerekiyor · bunu da göstermeli" · Fable L4b: kartın büyük rakamı (ortak pay öncesi, tahmini KDV düşülmüş)
             "kazanc_kdvsiz": _r(gelir - gider - km["odenecek_kdv"]),
+            # adım 183 (sahip 22 Ara): bir kerelik işler (yaptırılan iş, anlık, dükkân kasası) düşülmeden — "bu şube normalde ne kazandırıyor"
+            "tek_gider": _r(d.get("tek")), "olagan": _r(gelir - gider - km["odenecek_kdv"] + _r(d.get("tek"))), "sgk_tahmini": bool(sgk_tahmin and d.get("sgk")),
             "cep": g["cep"], "ad": g["ad"], "gelir": gelir, "gider": gider, "kazanc": _r(gelir - gider),
             "marj_yuzde": round((gelir - gider) * 100 / gelir, 1) if gelir else None,
             "gelir_kirilim": {"nakit": _r(g["nakit"]), "pos": _r(g["pos"]), "online": _r(g["online"])},
@@ -122,12 +172,15 @@ def kazanc_ozet(ay: Optional[str] = None):
     toplam_zarar = -sum(s["kazanc"] for s in zarar)
     # YÜK (IS 5db): ortak gider her şubeye CİRO payıyla; kâr / zarar devri YOK (zarar eden açığı yalnız bilgi)
     ciro_top = sum(s["gelir"] for s in subeler if s["gelir"] > 0)
+    agir = {s["cep"]: s["gelir"] for s in subeler}
+    yukler, yuk_tek = dagit(_kurus(ortak), agir), dagit(_kurus(_r(gid["ortak"].get("tek"))), agir)   # kuruş artığı en büyük paya
     for s in subeler:
         pay = (s["gelir"] / ciro_top) if (ciro_top and s["gelir"] > 0) else 0
         s["ciro_payi"] = round(pay * 100, 1)
-        s["tasidigi_yuk"] = _r(ortak * pay)
-        s["yuk_sonrasi"] = _r(s["kazanc"] - ortak * pay)
-        s["tasidiklari"] = [{"ad": f"Ortak giderler (ciro payı %{s['ciro_payi']})", "tutar": _r(ortak * pay)}] if (ortak and pay) else []
+        s["tasidigi_yuk"] = yuk = _r(yukler.get(s["cep"], 0) / 100)
+        s["olagan_sonra"] = _r(s["olagan"] - yuk + yuk_tek.get(s["cep"], 0) / 100)
+        s["yuk_sonrasi"] = _r(s["kazanc"] - yuk)
+        s["tasidiklari"] = [{"ad": f"Ortak giderler (ciro payı %{s['ciro_payi']})", "tutar": yuk}] if yuk else []
     isletme = _r(sum(s["kazanc"] for s in subeler) - ortak)
     for s in subeler:   # FAVÖK (yaklaşık) ortak pay SONRASI — katmanın son basamağı
         k = s["katman"]
@@ -140,12 +193,20 @@ def kazanc_ozet(ay: Optional[str] = None):
     kt["kdv_varsayilan"] = sum(s["katman"]["kdv_varsayilan"] for s in subeler)
     return {
         "ay": gel["ay"], "ay_basi": gel["ay_basi"], "ay_bitti": gel["ay_bitti"], "turler": TURLER,
-        "gelir": _r(gel["toplam"]), "sube_gideri": _r(sum(s["gider"] for s in subeler)), "ortak_gider": ortak,
+        "gelir": _r(gel["toplam"] - bugun_gelir), "sube_gideri": _r(sum(s["gider"] for s in subeler)), "ortak_gider": ortak,
         "ay_ici": {"gecen_gun": gecen, "ay_gun": ay_gun} if oran < 1 else None,
         "isletme_kazanci": isletme, "subeler": subeler, "katman": kt, "katman_notu": KATMAN_NOTU,
         "zarar_eden_acigi": _r(toplam_zarar), "kar_edenlerin_kari": _r(toplam_kar),
         "cekis_toplam": _r(gid["cekis_toplam"]),
+        "olagan": _r(sum(s["olagan"] for s in subeler) - ortak + _r(gid["ortak"].get("tek"))),
+        "tek_toplam": _r(sum(s["tek_gider"] for s in subeler) + _r(gid["ortak"].get("tek"))),
+        "sgk_tahmin": sgk_tahmin, "okunamadi": gid.get("okunamadi") or [], "yoklama_yok": bool(gid.get("yoklama_yok")),
+        "isletme_disi": gid.get("isletme_disi"), "para_cikisi": gid.get("para_cikisi"),
+        # işaretsiz bir kerelik adayları: sahibin "her ay olur / bir kerelik / işletme gideri değil" kararı
+        "isaret_bekleyen": [{"sube": ad, "gun": x["gun"], "aciklama": x["aciklama"], "tutar": x["tutar"], "kaynak_ref": x["kaynak_ref"], "tur": x["tur"]}
+                            for ad, sat in [(x["ad"], x["satirlar"]) for x in gid["subeler"]] + [("Ortak", gid["ortak"]["satirlar"])]
+                            for x in sat if x.get("nitelik") == "tek" and not x.get("nitelik_elle") and (x["tur"] != "dukkan" or x["tutar"] >= ISARET_ESIK)],
         "not": "Ana rakam KDV DÜŞÜLMÜŞ kazanç (≈, tahmini ödenecek KDV düşüldü; KDV dahil kazanç yanında). Kazanç = gelir (kapanış, KDV dahil) − şubenin kendi gideri (mal=sayımdan tüketim × fiyat, kira, personel, fatura, "
-               "dükkân, komisyon, SGK işveren primi; personel ve SGK kadro normu oranında). Kredi, ev taksiti ve patron şahsi DAHİL DEĞİL. Ortak giderler "
+               "dükkân, komisyon, SGK işveren primi; personel herkesin çalıştığı şubeye, SGK aynı oranda). Olağan kazanç = bir kerelik giderler düşülmeden. Ay içinde her kalem düne kadar. Kredi, ev taksiti ve patron şahsi DAHİL DEĞİL. Ortak giderler "
                "(ortak personel dahil) şubelere CİRO payıyla yük olarak gösterilir; zarar eden şubenin açığı kimseye devredilmez.",
     }

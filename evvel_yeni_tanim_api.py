@@ -437,6 +437,32 @@ def subeler(cur, hepsi: bool = False):
     return [dict(r) for r in cur.fetchall() or []]
 
 
+def _oran_gecmis_hazirla(cur) -> None:
+    """adım 183: şube POS / online oranının ESKİ değeri (degisim_gun'e kadar geçerliydi). Yalnız gerçek değişim yazılır; 0 → oran ilk tanımdır."""
+    from evvel_yeni_cekirdek import ddl_kur, tablo_var
+    if not tablo_var(cur, "ey_sube_oran_gecmis"):
+        ddl_kur(cur, "ey_sube_oran_gecmis", lambda c: c.execute(
+            """CREATE TABLE IF NOT EXISTS ey_sube_oran_gecmis (id BIGSERIAL PRIMARY KEY, sube_id TEXT NOT NULL, kanal TEXT NOT NULL,
+                 eski NUMERIC NOT NULL, degisim_gun DATE NOT NULL, degistiren TEXT, zaman TIMESTAMPTZ NOT NULL DEFAULT NOW())"""))
+
+
+def sube_oran_gecmisi(cur) -> dict:
+    """PUBLIC (Gelir · Gider): {(şube, 'pos'|'online'): [(degisim_gun iso, eski oran)]} — geçmiş ayın komisyonu bugünkü oranla değişmesin."""
+    from evvel_yeni_cekirdek import tablo_var
+    out = {}
+    if tablo_var(cur, "ey_sube_oran_gecmis"):
+        cur.execute("SELECT sube_id, kanal, eski, degisim_gun FROM ey_sube_oran_gecmis ORDER BY degisim_gun, id")
+        for r in cur.fetchall() or []:
+            r = dict(r)
+            out.setdefault((str(r["sube_id"]), r["kanal"]), []).append((r["degisim_gun"].isoformat(), float(r["eski"])))
+    return out
+
+
+def gunun_orani(gecmis: dict, sube_id: str, kanal: str, gun: str, bugunku) -> float:
+    """PUBLIC — o gün geçerli oran: günden SONRAKİ ilk değişimin eski değeri; yoksa bugünkü."""
+    return next((eski for d, eski in gecmis.get((str(sube_id), kanal), []) if d > gun), bugunku)
+
+
 def pos_cihaz_ucretleri(cur) -> dict:
     """PUBLIC (Ödeme aylık otomatik işi): şube → aylık POS cihaz ücreti (kuruş, > 0 olanlar). PASİF şube DAHİL (sahip 23 Kas:
     Alsancak kapandı ama banka POS cihazı hâlâ aktif — ücret cihaza bağlı, şubenin açık olmasına değil); cihaz iade edilince
@@ -705,6 +731,16 @@ def _yaz(tur: str, tid: Optional[str], b: TanimBody, jeton: Optional[str]):
                 cur.execute("""INSERT INTO ey_sube (id, ad, pos_oran, online_oran, degistiren) VALUES (%s,%s,%s,%s,%s)""",
                             (tid, ad, b.pos_oran or 0, b.online_oran or 0, kim))
             else:
+                if b.pos_oran is not None or b.online_oran is not None:   # adım 183: eski oran değişim gününe kadar geçerli kalır
+                    _oran_gecmis_hazirla(cur)
+                    cur.execute("SELECT pos_oran, online_oran FROM ey_sube WHERE id=%s FOR UPDATE", (tid,))
+                    _es = dict(cur.fetchone())
+                    from evvel_yeni_cekirdek import bugun as _bg
+                    for kanal, yeni_o in (("pos", b.pos_oran), ("online", b.online_oran)):
+                        eski_o = _es[kanal + "_oran"]
+                        if yeni_o is not None and eski_o and float(eski_o) != float(yeni_o):
+                            cur.execute("INSERT INTO ey_sube_oran_gecmis (sube_id, kanal, eski, degisim_gun, degistiren) VALUES (%s,%s,%s,%s,%s)",
+                                        (tid, kanal, eski_o, _bg(), kim))
                 cur.execute("""UPDATE ey_sube SET ad=COALESCE(%s,ad), pos_oran=COALESCE(%s,pos_oran), online_oran=COALESCE(%s,online_oran),
                                  aktif=COALESCE(%s,aktif), degistiren=%s, zaman=NOW() WHERE id=%s""",
                             (ad, b.pos_oran, b.online_oran, b.aktif, kim, tid))

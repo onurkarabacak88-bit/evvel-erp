@@ -35,7 +35,7 @@ export default function GiderModulu({ onToast }) {
 
   const subeAc = (s) => setCk({
     tip: 'ŞUBE GİDERİ', baslik: `${s.ad} · ${tUzun(v.ay_basi).split(' ')[1]}`,
-    alt: 'Mal = şubede ÜRÜN AÇ ile açılan × o günkü son alış fiyatı (KDV dahil). Depodan sevk ayrı satırda, gidere eklenmez.',
+    alt: 'Mal = bar sayımından çıkan kullanım + ÜRÜN AÇ ile açılan × o günkü son alış fiyatı (KDV dahil). Depodan sevk ayrı satırda, gidere eklenmez.',
     varsayilan: 'iz',
     kpi: [{ etiket: 'Toplam gider', deger: tl(s.toplam), renk: R.kirmizi }, ...KALEM.filter((k) => s[k]).map((k) => ({ etiket: TUR_AD[k], deger: tl(s[k]) })),
       ...(s.depo_mu ? [] : [{ etiket: 'Depodan gelen mal', deger: tl(s.sevk_bedeli) },
@@ -162,7 +162,7 @@ export default function GiderModulu({ onToast }) {
       })()}
 
       <div style={{ ...kart, padding: 14 }}>
-        <b>Ortak giderler</b> <span style={{ color: R.not, fontSize: 12.5 }}>tek şubeye ait değil — şubelere dağıtılmaz</span>
+        <b>Ortak giderler</b> <span style={{ color: R.not, fontSize: 12.5 }}>tek şubeye ait değil — Şube kazancı ekranında ciro payıyla gösterilir</span>
         {v.ortak.satirlar.length ? v.ortak.satirlar.map((x, i) => (
           <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '7px 0', borderBottom: '1px solid var(--pi-line)', fontSize: 13 }}>
             <span>{tKisa(x.gun)} · {TUR_AD[x.tur]} · {x.aciklama}</span><b style={num}>{fmt(x.tutar)}</b>
@@ -170,6 +170,19 @@ export default function GiderModulu({ onToast }) {
         )) : <div style={{ color: R.not, fontSize: 13, marginTop: 6 }}>Bu ay ortak gider yok. Ödeme bölümünden "Diğer → Ortak" ile girilir.</div>}
         {v.ortak.satirlar.length > 0 && <div style={{ textAlign: 'right', marginTop: 6 }}>Toplam <b style={num}>{fmt(v.ortak.toplam)}</b> ₺</div>}
       </div>
+
+      {v.isletme_disi?.toplam > 0 && (
+        <div style={{ ...kart, padding: 14 }}>
+          <b>İşletme gideri sayılmayanlar</b> <span style={{ color: R.not, fontSize: 12.5 }}>toplama ve kazanca girmez</span>
+          {v.isletme_disi.satirlar.map((x) => (
+            <div key={x.kaynak_ref} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '7px 0', borderBottom: '1px solid var(--pi-line)', fontSize: 13 }}>
+              <span>{tKisa(x.gun)} · {x.sube} · {x.aciklama}</span>
+              <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><b style={num}>{fmt(x.tutar)}</b>
+                <Dugme kucuk onClick={async () => { try { await api('/evvel-yeni/gider/nitelik', { method: 'POST', body: { kaynak_ref: x.kaynak_ref, nitelik: null } }); onToast?.('Gidere geri alındı'); yukle(); } catch (e) { onToast?.(e.message); } }}>Geri al</Dugme></span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Sahip (2026-10-16): "patron çekişlerini ilk yerinden kaldır; şube giderinde sadece patron harcaması sorusu sorsun"
           → ayrılanlar Ödeme → Patron harcamaları'nda (hangi patron + geri alma orada) */}

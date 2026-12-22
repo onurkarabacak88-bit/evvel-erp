@@ -14,16 +14,22 @@ export const KAZANC_SAYFALAR = [
   { id: 'kazanc', ad: 'Şube kazancı', alt: 'Gelir − gider · kim kimi taşıyor' },
 ];
 
-export default function KazancModulu() {
+const ISARETLER = [['tek', 'Bir kerelik'], ['olagan', 'Her ay olur'], ['disi', 'İşletme gideri değil']];
+
+export default function KazancModulu({ onToast }) {
   const [ay, setAy] = useState(ayTR);
   const [v, setV] = useState(null);
   const [hata, setHata] = useState(null);
   const [ck, setCk] = useState(null);
-  const yukle = useSonIstek(`/evvel-yeni/kazanc/ozet?ay=${ay}`, setV, setHata);   // ortak 'son istek kazanır' (T4-09)
+  const yukle = useSonIstek(`/evvel-yeni/kazanc/ozet?ay=${ay}`, setV, setHata, true);   // ay değişince eski ayın rakamı ekranda kalmasın (Codex) · ortak 'son istek kazanır' (T4-09)
 
   if (hata && !v) return <div className="pi"><style>{PI_CSS}</style><div style={{ ...kart, padding: 16, color: R.kirmizi }}>Kazanç okunamadı: {hata} <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div></div>;
   if (!v) return <div className="pi"><style>{PI_CSS}</style><div style={{ color: R.not }}>Kazanç hesaplanıyor…</div></div>;
 
+  const isaretle = async (x, nitelik) => {
+    try { await api('/evvel-yeni/gider/nitelik', { method: 'POST', body: { kaynak_ref: x.kaynak_ref, nitelik } }); onToast?.(`${x.aciklama}: ${ISARETLER.find(([k]) => k === nitelik)[1].toLowerCase()}`); yukle(); }
+    catch (e) { onToast?.(e.message); }
+  };
   const ayAd = tUzun(v.ay_basi).split(' ')[1];
   const renk = (x) => (x >= 0 ? R.yesil : R.kirmizi);
   const yz = (p) => (p == null ? '' : ` · %${p}`);
@@ -37,13 +43,14 @@ export default function KazancModulu() {
   const ac = (s) => setCk({
     tip: 'ŞUBE KAZANCI', baslik: `${s.ad} · ${ayAd}`,
     alt: 'Gelir − şubenin kendi gideri − tahmini ödenecek KDV. Kredi, ev taksiti, patron şahsi dahil değil.',
-    kpi: [{ etiket: 'Kazanç · KDV düşülmüş ≈', deger: tl(kk(s)), renk: renk(kk(s)) }, ...(kk(s) !== s.kazanc ? [{ etiket: 'KDV dahil', deger: tl(s.kazanc) }] : []), { etiket: 'Gelir', deger: tl(s.gelir) }, { etiket: 'Gider', deger: tl(s.gider) },
+    kpi: [{ etiket: 'Olağan kazanç ≈', deger: tl(s.olagan), renk: renk(s.olagan) }, { etiket: 'Bir kerelikler dahil ≈', deger: tl(kk(s)), renk: renk(kk(s)) }, ...(kk(s) !== s.kazanc ? [{ etiket: 'KDV dahil', deger: tl(s.kazanc) }] : []), { etiket: 'Gelir', deger: tl(s.gelir) }, { etiket: 'Gider', deger: tl(s.gider) },
       ...(s.tasidigi_yuk ? [{ etiket: 'Taşıdığı yük', deger: tl(s.tasidigi_yuk) }, { etiket: 'Yükten sonra', deger: tl(s.katman ? s.katman.favok : s.yuk_sonrasi), renk: renk(s.katman ? s.katman.favok : s.yuk_sonrasi) }] : [])],
     not: s.uyarilar.length ? '⚠ ' + s.uyarilar.join(' · ') : null,
     listeBaslik: 'Kalem kalem',
     satirlar: [
+      ...(s.tek_gider ? [{ ad: 'Bir kerelik giderler toplamı (aşağıdaki kalemlerin içinde)', tutar: tl(s.tek_gider), detay: 'yaptırılan iş, anlık, dükkân kasası — olağan kazançtan düşülmez' }] : []),
       { ad: 'Gelir · nakit', tutar: tl(s.gelir_kirilim.nakit) }, { ad: 'Gelir · POS', tutar: tl(s.gelir_kirilim.pos) }, { ad: 'Gelir · online', tutar: tl(s.gelir_kirilim.online) },
-      ...Object.entries(s.gider_kirilim).filter(([, t]) => t).map(([k, t]) => ({ ad: `Gider · ${v.turler[k] || k}${k === 'kira' && s.kira_tam_ay ? ` (ay içi: ${v.ay_ici.gecen_gun}/${v.ay_ici.ay_gun} gün · tam ay ${tl(s.kira_tam_ay)})` : ''}`, tutar: `− ${tl(t)}` })),
+      ...Object.entries(s.gider_kirilim).filter(([, t]) => t).map(([k, t]) => ({ ad: `Gider · ${v.turler[k] || k}${k === 'kira' && s.kira_tam_ay ? ` (ay içi: ${v.ay_ici.gecen_gun}/${v.ay_ici.ay_gun} gün · tam ay ${tl(s.kira_tam_ay)})` : ''}${k === 'sgk' && s.sgk_tahmini ? ' (TAHMİN — kayıt yok)' : ''}`, tutar: `− ${tl(t)}` })),
       ...s.tasidiklari.map((x) => ({ ad: `Taşıdığı · ${x.ad}`, tutar: `− ${tl(x.tutar)}`, detay: 'cirosu oranında payına düşen' })),
       // 📐 MARJ KATMANLARI (KDV'siz, tahmini — sahip 2 Kas · Fable + Codex): kazanç rakamını değiştirmez, yan bilgi
       ...(s.katman ? [
@@ -51,7 +58,7 @@ export default function KazancModulu() {
         { ad: `📐 Brüt marj${yz(s.katman.brut_yuzde)}`, tutar: tl(s.katman.brut), detay: 'net satış − mal (KDV hariç)' + (s.katman.kdv_varsayilan ? ` · ${s.katman.kdv_varsayilan} kalemde KDV oranı yok, %10 varsayıldı` : '') },
         { ad: `📐 Katkı payı${yz(s.katman.katki_yuzde)}`, tutar: tl(s.katman.katki), detay: 'brüt − komisyon − dükkân − anlık' },
         { ad: `📐 FAVÖK (yaklaşık)${yz(s.katman.favok_yuzde)}`, tutar: tl(s.katman.favok), detay: 'katkı − kira − personel − SGK − fatura − diğer − ortak pay (ortak pay KDV dahil)' },
-        { ad: '🧾 Ödenecek KDV (tahmini) — yukarıdaki KDV düşülmüş kazançtan düşüldü', tutar: tl(s.katman.odenecek_kdv), detay: 'satış KDV − mal KDV − fatura KDV · kesin rakam muhasebeciden' },
+        { ad: s.katman.odenecek_kdv < 0 ? '🧾 Devreden KDV (tahmini) — indirilecek KDV satıştan fazla, kazanca eklendi' : '🧾 Ödenecek KDV (tahmini) — yukarıdaki KDV düşülmüş kazançtan düşüldü', tutar: tl(Math.abs(s.katman.odenecek_kdv)), detay: 'satış KDV − mal KDV − fatura KDV · kesin rakam muhasebeciden' },
       ] : []),
     ],
   });
@@ -67,15 +74,23 @@ export default function KazancModulu() {
         </label>
       </div>
 
+      {v.okunamadi?.length > 0 && <div role="alert" style={{ ...kart, padding: 14, borderLeft: `5px solid ${R.kirmizi}`, color: R.kirmizi }}><b>Kazanç şu an güvenilir değil:</b> {v.okunamadi.join(', ')} okunamadı, 0 sayıldı. <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div>}
+      {v.yoklama_yok && <div style={{ fontSize: 12.5, color: R.not }}>⚠ QR yoklaması okunamadı — personel, sabit kadroyla bölündü.</div>}
+
       <div style={{ ...kart, padding: '16px 20px', background: 'var(--pi-accent-soft)', display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div>
-          <div style={etiketStil}>{ayAd} işletme kazancı{kdvli ? '' : ' · KDV düşülmüş ≈'}{v.ay_bitti ? '' : ` · bugüne kadar${v.ay_ici ? ` (kira ${v.ay_ici.gecen_gun}/${v.ay_ici.ay_gun} gün oranında)` : ''}`}</div>
-          <div title={v.katman_notu} style={{ ...num, fontSize: 40, fontWeight: 700, color: renk(ana), lineHeight: 1.05 }}>{tl(ana)}</div>
+          <div style={etiketStil}>{ayAd} olağan kazanç{v.ay_bitti ? '' : ` · düne kadar${v.ay_ici ? ` (${v.ay_ici.gecen_gun}/${v.ay_ici.ay_gun} gün)` : ''}`}</div>
+          <div title="Bir kerelik işler düşülmeden — işletme normalde ne kazandırıyor" style={{ ...num, fontSize: 40, fontWeight: 700, color: renk(v.olagan), lineHeight: 1.05 }}>{tl(v.olagan)}</div>
+          <div style={{ fontSize: 12.5, color: R.not, marginTop: 3 }}>bir kerelik işler hariç{v.sgk_tahmin ? ' · SGK tahmini' : ''}</div>
+        </div>
+        <div>
+          <div style={etiketStil}>Bu ayın kazancı · bir kerelikler dahil</div>
+          <div title={v.katman_notu} style={{ ...num, fontSize: 28, fontWeight: 700, color: renk(ana), lineHeight: 1.05 }}>{tl(ana)}</div>
           {!kdvli && <div style={{ fontSize: 12.5, color: R.not, marginTop: 3 }}>KDV dahil <b style={num}>{fmt(v.isletme_kazanci)}</b> · ödenecek KDV ≈ <b style={num}>{fmt(v.katman.odenecek_kdv)}</b> (tahmini — kesin rakam muhasebeciden)</div>}
         </div>
         <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
           {/* F3.13 (sim 26 Eki): rakamlar tıklanmıyordu (ölü sayı) → kaynağı olan ekran (o ekran kendi ay seçicisiyle açılır) */}
-          {[['Gelir', v.gelir, 'gelirler'], ['Şube giderleri', -v.sube_gideri, 'giderler'], ['Ortak giderler', -v.ortak_gider, 'giderler']].map(([a, t, s]) => (
+          {[['Gelir', v.gelir, 'gelirler'], ['Şube giderleri', -v.sube_gideri, 'giderler'], ['Ortak giderler', -v.ortak_gider, 'giderler'], ['Bir kerelik (bunların içinde)', -v.tek_toplam, 'giderler']].map(([a, t, s]) => (
             <button key={a} type="button" onClick={() => sayfayaGit(s)} title={s === 'gelirler' ? 'Gelirlerim' : 'Giderlerim'} style={dugmeSade}>
               <div style={etiketStil}>{a} ›</div><div style={{ ...num, fontSize: 17 }}>{fmt(t)}</div>
             </button>
@@ -83,6 +98,19 @@ export default function KazancModulu() {
         </div>
         {v.cekis_toplam > 0 && <div style={{ marginLeft: 'auto', fontSize: 12.5, color: R.not }}>Patron çekişi {fmt(v.cekis_toplam)} ₺ (kazançtan ayrı)</div>}
       </div>
+
+      {v.isaret_bekleyen?.length > 0 && (
+        <div style={{ ...kart, padding: 14, borderLeft: '5px solid var(--pi-warn)' }}>
+          <b>Bu giderler her ay olur mu?</b> <span style={{ color: R.not, fontSize: 12.5 }}>seçilene kadar bir kerelik sayılır · "İşletme gideri değil" (kredi masrafı, hisse alımı gibi) kazançtan tamamen çıkar</span>
+          {v.isaret_bekleyen.map((x) => (
+            <div key={x.kaynak_ref} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: '8px 0', borderBottom: '1px solid var(--pi-line)', fontSize: 13.5 }}>
+              <span style={{ flex: '1 1 240px' }}><b>{x.sube}</b> · {x.gun.slice(8, 10)}.{x.gun.slice(5, 7)} · {x.aciklama}</span>
+              <b style={num}>{tl(x.tutar)}</b>
+              <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{ISARETLER.map(([k, ad]) => <Dugme key={k} kucuk onClick={() => isaretle(x, k)}>{ad}</Dugme>)}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {v.katman && v.katman.net_satis > 0 && (   /* 📐 dünya usulü KDV'siz katmanlar — sahip 2 Kas · tahmini, açıklaması title'da */
         <div title={v.katman_notu} style={{ ...kart, padding: '10px 16px', display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline', fontSize: 13 }}>
@@ -98,12 +126,14 @@ export default function KazancModulu() {
         {v.subeler.map((s) => (
           <button key={s.cep} type="button" onClick={() => ac(s)} style={{
             ...kart, textAlign: 'left', cursor: 'pointer', font: 'inherit', color: R.krem, padding: '14px 16px',
-            borderLeft: `5px solid ${renk(kk(s))}`, display: 'flex', flexDirection: 'column', gap: 7,
+            borderLeft: `5px solid ${s.olagan_sonra < 0 ? R.kirmizi : s.katman && s.katman.favok < 0 ? 'var(--pi-warn)' : R.yesil}`, display: 'flex', flexDirection: 'column', gap: 7,
           }}>
-            <span style={etiketStil}>{!s.gelir && !s.gider ? 'Hareket yok' : kk(s) >= 0 ? 'Kâr ediyor' : 'Zarar ediyor'}</span>
+            <span style={etiketStil}>{!s.gelir && !s.gider ? 'Hareket yok' : s.olagan_sonra < 0 ? 'Normalde de zarar ediyor' : s.katman && s.katman.favok < 0 ? 'Normalde kârda · bu ay zararda' : 'Kâr ediyor'}</span>
             <b style={{ fontSize: 15 }}>{s.ad}</b>
-            <span style={{ ...num, fontSize: 26, fontWeight: 700, color: renk(kk(s)) }}>{tl(kk(s))}</span>
-            {s.kazanc_kdvsiz != null && s.gelir > 0 && <span style={{ fontSize: 11.5, color: R.not, marginTop: -5 }}>KDV düşülmüş ≈ · KDV dahil {fmt(s.kazanc)}</span>}
+            <span style={{ fontSize: 12, color: R.metin2 }}>Olağan kazanç</span>
+            <span style={{ ...num, fontSize: 26, fontWeight: 700, color: renk(s.olagan), marginTop: -6 }}>{tl(s.olagan)}</span>
+            <span style={{ fontSize: 12.5 }}>Bir kerelikler dahil <b style={{ ...num, color: renk(kk(s)) }}>{fmt(kk(s))}</b>{s.tek_gider > 0 && <span style={{ color: R.not }}> (− {fmt(s.tek_gider)})</span>}</span>
+            <span style={{ fontSize: 11.5, color: R.not, marginTop: -4 }}>ortak paydan önce · KDV düşülmüş ≈</span>
             {[['Gelir', s.gelir, 'var(--pi-good)'], ['Gider', s.gider, 'var(--pi-bad)']].map(([a, t, c]) => (
               <div key={a} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
                 <span style={{ width: 38, color: R.metin2 }}>{a}</span>
@@ -111,10 +141,10 @@ export default function KazancModulu() {
                 <span style={{ ...num, width: 70, textAlign: 'right' }}>{fmt(t)}</span>
               </div>
             ))}
-            {s.tasidigi_yuk > 0 && <span style={{ fontSize: 12.5 }}>🏋️ Taşıdığı yük <b style={num}>{fmt(s.tasidigi_yuk)}</b> → kalan <b style={{ ...num, color: renk(s.katman ? s.katman.favok : s.yuk_sonrasi) }}>{fmt(s.katman ? s.katman.favok : s.yuk_sonrasi)}</b></span>}
+            {s.tasidigi_yuk > 0 && <span style={{ fontSize: 12.5 }}>🏋️ Ortak pay <b style={num}>{fmt(s.tasidigi_yuk)}</b> → kalan olağan <b style={{ ...num, color: renk(s.olagan_sonra) }}>{fmt(s.olagan_sonra)}</b> · bu ay <b style={{ ...num, color: renk(s.katman ? s.katman.favok : s.yuk_sonrasi) }}>{fmt(s.katman ? s.katman.favok : s.yuk_sonrasi)}</b></span>}
             <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {mj(s) != null && <Cip>marj %{mj(s)}</Cip>}   {/* KDV düşülmüş kazanç ÷ KDV'siz net satış — büyük rakamla aynı dil */}
-              {s.uyarilar.length > 0 && <Cip tur="sari">{s.uyarilar.length} eksik</Cip>}
+              {s.uyarilar.length > 0 && <Cip tur="sari">{s.uyarilar.length} uyarı</Cip>}
               <span style={{ marginLeft: 'auto', color: 'var(--pi-accent)', fontWeight: 700 }}>›</span>
             </span>
           </button>
@@ -131,6 +161,13 @@ export default function KazancModulu() {
           ))}
         </div>
       )}
+      {[['Bu ay fiilen çıkan para', v.para_cikisi, 'kasa ve bankalardan çıkan — kazanç hesabı değildir: raftaki mal, geçen ayın maaşı, borç ödemesi de içindedir; kartla harcama kart borcu ödenince görünür'],
+        ['İşletme gideri sayılmayanlar', v.isletme_disi, 'kazanca girmez']].filter(([, x]) => x?.toplam > 0).map(([ad, x, alt]) => (
+        <div key={ad} style={{ ...kart, padding: 14, fontSize: 13.5 }}>
+          <b>{ad}: <span style={num}>{tl(x.toplam)}</span></b> <span style={{ color: R.not, fontSize: 12.5 }}>{alt}</span>
+          <div style={{ color: R.metin2, marginTop: 6 }}>{x.satirlar.map((y) => `${y.ad || y.aciklama} ${fmt(y.tutar)}`).join(' · ')}</div>
+        </div>
+      ))}
       <div style={{ fontSize: 12.5, color: R.not }}>{v.not}</div>
       <Cekmece v={ck} onKapat={() => setCk(null)} />
     </div>

@@ -170,7 +170,7 @@ _Y = [
     # fatura / fiş
     ("POST", "/fatura/oku", "fatura.islem"), ("POST", "/fatura/kaydet", "fatura.islem"), ("GET", "/fatura/kurallar", "fatura.dagit"),
     ("POST", "/fatura/kural-sil", "fatura.islem"), ("GET", "/fis/liste", "fis.kontrol"), ("POST", "/fis/isaretle", "fis.isaretle"),
-    ("GET", "/gelir/ozet", "gelir.liste"), ("GET", "/gider/ozet", "gider.liste"), ("POST", "/gider/siniflandir", "gider.siniflandir"),
+    ("GET", "/gelir/ozet", "gelir.liste"), ("GET", "/gider/ozet", "gider.liste"), ("POST", "/gider/siniflandir", "gider.siniflandir"), ("POST", "/gider/nitelik", "gider.siniflandir"),
     # kart
     ("GET", "/kart/takvim", "kart.takvim|isler.odeme"), ("GET", "/kart/ozet", "kart.liste|kart.takvim|tanim.kart"),
     ("POST", "/kart/{x}/teyit", "kart.islem"), ("POST", "/kart/teyit/{x}/sil", "kart.islem"),

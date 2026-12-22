@@ -189,7 +189,7 @@ def _plan_satirlari(cur, bas: date, son: date) -> tuple:
         return [], "hata"
 
 
-def _yeni_oneri(cur, ay: str) -> dict:
+def _yeni_oneri(cur, ay: str, kesim: Optional[date] = None) -> dict:
     """YENİ DÖNEM öneri (tekrar denetimi C-T3-13: eski vardiya_takip eski QR'ı okuyordu). Sahip (2026-10-20): saat ÖNCE vardiya
     PLANINDAN; o gün plan yoksa QR giriş–çıkışından; çıkışı okutulmamış / gece sistemin kapattığı gün GÜVENİLMEZ → sayılmaz, uyarı.
     {pid: {calisma_saat, planli_gun, mesai_saat, guvenilmez_gun}} · mesai = PLANLANAN saat − FM_GUNLUK_ESIK (30 Eki sahip kuralı / Codex: plansız geç çıkış mesai değil)."""
@@ -199,6 +199,8 @@ def _yeni_oneri(cur, ay: str) -> dict:
     plan = {}
     from evvel_yeni_cekirdek import is_gunu as _ig
     # Codex P1: yalnız BUGÜNE KADARKİ plan (gelecek vardiya hak edişe / avans tavanına girmesin); gece vardiyası saat tek kural (Vardiya)
+    if kesim:   # adım 183 (Şube kazancı): plan da QR da yalnız kesim gününe kadar
+        son = min(son, kesim)
     satirlar, durum = _plan_satirlari(cur, bas, min(son, _ig()))
     plan_yok = durum != "ok"   # B44: kapalı/okunamadı → uyarı (sessizce "yalnız QR"a düşmesin — Fable O-4)
     for x in satirlar:
@@ -365,11 +367,13 @@ def _gecen_gun(giris, cikis, ay_bas, ay_son, bugun):
     return min(AY_GUN, (son - bas).days + 1), acik
 
 
-def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict] = None, _devir_cache=None) -> list:
-    """Ayın bütün personel satırları. Avans devri için önceki ayları yeni hesap başlangıcından zincirler."""
+def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict] = None, _devir_cache=None,
+            kesim: Optional[date] = None) -> list:
+    """Ayın bütün personel satırları. Avans devri için önceki ayları yeni hesap başlangıcından zincirler.
+    kesim (adım 183, yalnız Şube kazancı): hak ediş bu GÜN dahil hesaplanır (gelir düne kadarken personel bugünü saymasın)."""
     from evvel_yeni_cekirdek import bugun as _bugun
     _hazirla(cur)
-    bugun = _bugun()
+    bugun = min(kesim, _bugun()) if kesim else _bugun()
     ay_bas, ay_son = _ay_sinir(ay)
     odemeler = odemeler if odemeler is not None else _odemeler(cur)
     from evvel_yeni_tanim_api import tanim_listesi   # personel tablosu Tanımlar'ın (C-T2-10)
@@ -383,7 +387,7 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
     eski_adlar = {_ad_anahtari(k["ad"]) for k in kisiler if k["id"] in eski} if eski_mod else set()
     eski_od = _eski_odenen(cur, ay) if eski_mod else {}
     ucret = _ucretler(cur, ay)
-    oneri = _yeni_oneri(cur, ay) if not eski_mod else {}   # C-T3-13: yeni dönem plan > QR (eski vardiya_takip değil)
+    oneri = _yeni_oneri(cur, ay, kesim) if not eski_mod else {}   # C-T3-13: yeni dönem plan > QR (eski vardiya_takip değil)
     yemek_k = _yemek_kaynagi(cur, ay, ay_bas, ay_son) if not eski_mod else None
     # ⏰ Geç kalma (sahip 28 Eki · Fable L4b A): uyarı + gün başına kes / tam kararı (ey_personel_yoklama_karar gec_kes | gec_tam)
     gec_map, gec_uyari, gec_karar, yok_r = {}, None, {}, {"gunler": []}
@@ -726,14 +730,61 @@ def kisi_ozet(cur, personel_id: str, gun: Optional[date] = None) -> dict:
             "avans_mahsup": r["avans_mahsup"], "odenen": r["odenen"], "kalan": r["kalan"]}
 
 
-def personel_giderleri(cur, ay: str) -> list:
-    """GİDER için: [(sube_id|None, hak kuruş, ad, tahmini)] — hak edişten, çalışma ayına, BİR KEZ."""
+def calisilan_subeler(cur, bas: date, son: date) -> dict:
+    """PUBLIC (adım 183 · sahip 22 Ara "qr girişin sayılması mantıklı" · Fable + Codex): {pid: {"gun": {şube: gün payı}, "saat": {şube: saat}}}.
+    Şube ÖNCE QR'dan; QR yoksa panel izi, o da yoksa vardiya planı (unutulan okutma). Aynı gün iki şube → saat oranında bölünür.
+    Çıkışı okutulmamış / gece kapatılmış QR'ın süresi güvenilmez → planın saati, o da yoksa 8 saat. Yeni panel başlangıcından (1 Kasım) önce boş.
+    Yoklama modülü kapalı / okunamadı → None (çağıran kadro yedeğine düşer ve bunu söyler)."""
+    from evvel_yeni_cekirdek import panel_baslangic
+    pb = panel_baslangic(cur)
+    bas = max(bas, pb)
+    if son < bas:
+        return {}
+    _, qr = _yeni_yoklama(cur, bas, son)
+    if qr is None:
+        return None
+    plan, _d = _plan_satirlari(cur, bas, son)
+    P, G = {}, {}
+    for x in plan:
+        if x.get("sid"):
+            k = (x["pid"], x["tarih"])
+            P.setdefault(k, {})
+            P[k][x["sid"]] = P[k].get(x["sid"], 0.0) + float(x.get("saat") or 0)
+    for x in qr:
+        k = (x["pid"], x["tarih"])
+        guvenilir = x.get("cikis_ts") and x.get("cikis_tur") != "gece_otomatik"
+        s = (x["cikis_ts"] - x["giris_ts"]).total_seconds() / 3600.0 if guvenilir else (P.get(k, {}).get(x["sid"]) or 8.0)
+        G.setdefault(k, {})
+        G[k][x["sid"]] = G[k].get(x["sid"], 0.0) + max(0.0, s)
+    for x in _yeni_panel_izi(cur, bas, son, pb):
+        k = (x["pid"], x["tarih"])
+        if k not in G:
+            G[k] = {x["sid"]: P.get(k, {}).get(x["sid"]) or 8.0}
+    for k, v in P.items():
+        G.setdefault(k, v)
+    out = {}
+    for (pid, _g), v in G.items():
+        top = sum(v.values())
+        if top <= 0:
+            continue
+        o = out.setdefault(pid, {"gun": {}, "saat": {}})
+        for sid, s in v.items():
+            o["gun"][sid] = o["gun"].get(sid, 0.0) + s / top
+            o["saat"][sid] = o["saat"].get(sid, 0.0) + s
+    return out
+
+
+def personel_giderleri(cur, ay: str, kesim: Optional[date] = None) -> list:
+    """GİDER için: [(sube_id|None, hak kuruş, ad, tahmini)] — hak edişten, çalışma ayına, BİR KEZ. kesim: hesapla ile aynı (Şube kazancı)."""
     out = []
-    for r in hesapla(cur, ay):
+    ay_gun = (_ay_sinir(ay)[1] - _ay_sinir(ay)[0]).days + 1
+    for r in hesapla(cur, ay, kesim=kesim):
         h = _kurus(r["hak_edis"])
+        if kesim:   # aylık sabitler gelirle aynı paydada: maaş/30 değil maaş/ayın günü (31 çeken ayda ay sonuna doğru fazla yazılıyordu)
+            h -= sum(int(_kurus(k["tutar"]) * (1 - Decimal(AY_GUN) / ay_gun)) for k in r.get("kalemler") or [] if k["kod"] in ("taban", "yol"))
         if h:
             out.append({"sube_id": r["sube_id"], "tutar": h, "ad": r["ad"], "tahmini": not r["onay"] and r["kaynak"] == "evvel_yeni",
-                        "kaynak": r["kaynak"]})
+                        "kaynak": r["kaynak"], "pid": r["personel_id"], "yari": (r.get("calisma_turu") == "yari")})
     return out
 
 
