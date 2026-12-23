@@ -21,7 +21,11 @@ export function useSiparisler(subeId) {
     try { setV(await panelOku(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/siparisler`)); setHata(''); }
     catch (e) { setHata(e?.message || 'Siparişler okunamadı'); }
   }, [subeId]);
-  useEffect(() => { yukle(); }, [yukle]);
+  useEffect(() => {   // merkez gün içinde yönlendirir / iptal eder: ekran açık kaldıkça tazelenir
+    yukle();
+    const t = window.setInterval(() => { if (!document.hidden) yukle(); }, 60000);
+    return () => window.clearInterval(t);
+  }, [yukle]);
   return [v, hata, yukle];
 }
 
@@ -246,8 +250,14 @@ export function Gonderilecek({ d, subeId, adaylar, bitti }) {
     setSec(Object.fromEntries(g.kalemler.map((k) => [k.yon_id, k.hazir == null ? {} : k.hazir >= k.adet ? { tur: 'var', n: k.adet } : k.hazir === 0 ? { tur: 'yok', n: 0 } : { tur: 'kismi', n: k.hazir }])));
     setIstek(yeniIstek());
   }, [g?.hedef]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // istenen adet merkezde değiştiyse 'VAR' yeni adede uyar; listeden çıkan kalem seçimde kalmaz
+  const kalemIzi = (g?.kalemler || []).map((k) => `${k.yon_id}:${k.adet}`).join(',');
+  useEffect(() => {
+    if (!g) return;
+    setSec((o) => Object.fromEntries(g.kalemler.map((k) => [k.yon_id, o[k.yon_id]?.tur === 'var' ? { tur: 'var', n: k.adet } : o[k.yon_id] || {}])));
+  }, [kalemIzi]);   // eslint-disable-line react-hooks/exhaustive-deps
   if (d.siparis_acik === false) return <Kapali />;
-  const adetOf = (k) => { const s = sec[k.yon_id] || {}; return s.tur === 'var' ? k.adet : s.tur === 'yok' ? 0 : s.tur === 'kismi' ? Number(s.n || 0) : null; };
+  const adetOf = (k) => { const s = sec[k.yon_id] || {}; return s.tur === 'var' ? k.adet : s.tur === 'yok' ? 0 : s.tur === 'kismi' ? ((s.n ?? '') === '' ? null : Number(s.n)) : null; };   // KISMİ seçip sayı yazmadan kaydedilince YOK (0) gidiyordu
   // Sahip 26 Eki: seçimsiz → ENGEL (sayı belirsiz, depodan düşüm bozulur) · istenenden FAZLA → ENGEL + açık bildirim · kısmi (az) SERBEST
   // (KISMİ 0 = YOK gibi, KISMİ = istenen = VAR gibi gider — eskiden "1 ile istenen arasında olmalı" diye kilitliyordu)
   const kismiBosMu = (k) => sec[k.yon_id]?.tur === 'kismi' && (sec[k.yon_id]?.n ?? '') === '';
@@ -261,7 +271,7 @@ export function Gonderilecek({ d, subeId, adaylar, bitti }) {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, hedef: g.hedef, yola_cik: onay === 'yola',
         satirlar: g.kalemler.map((k) => ({ yon_id: k.yon_id, siparis_id: k.siparis_id, surum: k.surum, hazir: adetOf(k), gonderilen: onay === 'yola' ? adetOf(k) : null })) } });
       setOnay(null); setPin(''); setKisi(''); if (onay === 'yola') setHedef(null); yukle();
-      bitti(r.kuru && onay === 'yola' ? `DENEME — ${r.mesaj}` : (r.mesaj || 'Kaydedildi'), !!(r.kuru && onay === 'yola'));
+      bitti(r.kuru && onay === 'yola' ? `DENEME — ${r.mesaj}` : (r.mesaj || 'Kaydedildi'), !!((r.kuru && onay === 'yola') || r.tekrar));
     } catch (e) {
       setHataG(e?.message || 'Kaydedilemedi');
       if (e?.status === 403 || e?.status === 429) setPin('');
@@ -293,6 +303,7 @@ export function Gonderilecek({ d, subeId, adaylar, bitti }) {
             <button type="button" className="sp-btn sp-orta" onClick={() => setHedef(null)}>« Şubeler</button>
             <b style={{ fontSize: 17 }}>🏪 {g.hedef_ad} — {g.kalemler.length} kalem</b>
           </div>
+          {hataG && !onay && <div role="alert" style={{ color: C.kirmizi, fontWeight: 700 }}>{hataG}</div>}
           {g.kalemler.map((k) => {
             const s = sec[k.yon_id] || {};
             const t = (tur, n) => setSec((o) => ({ ...o, [k.yon_id]: { tur, n } }));
@@ -321,7 +332,7 @@ export function Gonderilecek({ d, subeId, adaylar, bitti }) {
             return <div style={{ color: ipucu[1], fontSize: 13, fontWeight: fazla ? 700 : 400, minHeight: 20 }}>{ipucu[0]}</div>;
           })()}
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="sp-btn" style={{ flex: 1 }} disabled={g.kalemler.some(fazlaMi)} onClick={() => { setHataG(''); setOnay('hazirlik'); }}>💾 Hazırlığı kaydet</button>
+            <button className="sp-btn" style={{ flex: 1 }} disabled={g.kalemler.some((k) => fazlaMi(k) || kismiBosMu(k))} onClick={() => { setHataG(''); setOnay('hazirlik'); }}>💾 Hazırlığı kaydet</button>
             <button className="sp-btn sp-yesil" style={{ flex: 1 }} disabled={eksikSecim > 0} onClick={() => { setHataG(''); setOnay('yola'); }}>🚚 Yola çıkar</button>
           </div>
         </div>

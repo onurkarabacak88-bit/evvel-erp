@@ -28,7 +28,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from evvel_yeni_cekirdek import kurus_yuvarla as _kurus_yuvarla, tl_sayi as _tl_sayi
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/evvel-yeni/maas", tags=["evvel-yeni-maas"])
@@ -377,7 +377,10 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
     ay_bas, ay_son = _ay_sinir(ay)
     odemeler = odemeler if odemeler is not None else _odemeler(cur)
     from evvel_yeni_tanim_api import tanim_listesi   # personel tablosu Tanımlar'ın (C-T2-10)
-    kisiler = tanim_listesi(cur, "ey_personel", ("ad", "sube_id", "gorev", "giris", "cikis", "calisma_turu", "aktif", "kaynak"))
+    from evvel_yeni_tanim_api import calisma_turleri
+    turler = calisma_turleri(cur, ay)   # 23 Ara: tür sonradan değiştiyse o ayın kendi türü
+    kisiler = [{**k, "calisma_turu": turler.get(k["id"], k["calisma_turu"])} for k in
+               tanim_listesi(cur, "ey_personel", ("ad", "sube_id", "gorev", "giris", "cikis", "calisma_turu", "aktif", "kaynak"))]
     cur.execute("SELECT * FROM ey_maas_ay WHERE ay=%s", (ay,))
     elle = {dict(r)["personel_id"]: dict(r) for r in cur.fetchall() or []}
     yh = _yeni_hesap(cur)
@@ -437,12 +440,26 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
             continue
         if p.get("giris") and p["giris"] > ay_son:
             continue
-        if p.get("cikis") and p["cikis"] < ay_bas:
-            continue
         od = odemeler.get((pid, ay), {})
+        ayrildi = bool(p.get("cikis") and p["cikis"] < ay_bas)
+        if ayrildi and (eski_mod or not (devir_in.get(pid) or any(od.get(k) for k in ("Avans", "Avans (şube)") + ODENEN_KALEMLER))):
+            continue
         avans = od.get("Avans", 0) + (0 if eski_mod else od.get("Avans (şube)", 0))
         odenen = sum(od.get(k, 0) for k in ODENEN_KALEMLER)
         e = elle.get(pid) or {}
+        if ayrildi:   # 23 Ara: ayrılanın kapanmamış avansı / ayrıldıktan sonra yazılan ödeme listeden kayboluyordu
+            din, prim = devir_in.get(pid, 0), od.get("Prim", 0)
+            kalemler = _prim_kalemi(prim) + ([{"kod": "duzeltme", "ad": "Düzeltme" + (f" — {e['aciklama']}" if e.get("aciklama") else ""), "tutar": _tl(e["duzeltme"])}]
+                                             if e.get("duzeltme") else [])
+            hak = sum(_kurus(k["tutar"]) for k in kalemler)
+            mahsup = min(avans + din, max(hak - prim, 0))
+            borc = avans + din - mahsup
+            satir.append(_satir(p, ay, hak, kalemler, mahsup, avans, din, odenen, od, e, None, "evvel_yeni",
+                                {"gun": 0, "ay_acik": ay_bas <= bugun <= ay_son, "avans_devir_onceki": _tl(din), "ayrildi_once": True,
+                                 "uyari": [f"{p['cikis'].strftime('%d.%m')} ayrıldı — kapanmamış {_tl_tr(borc)} avansı var. Geri aldıysan ya da vazgeçtiysen "
+                                           "Düzeltme alanına bu tutarı gerekçesiyle yaz, kapanır"] if borc else []},
+                                (p.get("calisma_turu") or "tam") == "yari"))
+            continue
         if eski_mod:
             x = eski.get(pid)
             # 🟡 E2E E8 (Fable L4b A): eski bordroda OLMAYAN ama o ay çalışmış Evvel Yeni personeli — Ekim'in tek kaynağı eski bordro, bu kişinin
@@ -491,6 +508,8 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
         gun, acik = _gecen_gun(p.get("giris"), p.get("cikis"), ay_bas, ay_son, bugun)
         o = oneri.get(pid) or {}
         uyari = []
+        if not p.get("aktif", True) and not p.get("cikis"):
+            uyari.append("Pasif ama ayrılış günü yok — maaşı işlemeye devam ediyor; Tanımlar › Personel'de son çalıştığı günü yaz")
         if (o.get("plan_yok") or oneri.get(PLAN_YOK)) and e.get("calisma_saat") is None and (p.get("calisma_turu") or "tam") == "yari":
             uyari.append("Vardiya modülü kapalı — saat yalnız QR giriş–çıkışından, elle kontrol et" if oneri.get("_plan_durum") == "kapali"
                          else "Vardiya planı okunamadı — saat yalnız QR giriş–çıkışından, elle kontrol et")
@@ -500,6 +519,7 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
         maas = int(u["maas"] or 0)
         kalemler = []
         gel_gunler, gel_kararsiz, gel_kes_gun, gel_kes_saat = [], 0, 0, 0.0
+        kesilen = set()
         if gel_map and not (yari and e.get("calisma_saat") is not None) and not __import__("evvel_yeni_tanim_api").mudur_mu(p.get("gorev")):
             g_bas = date.fromisoformat(str(p["giris"])[:10]) if p.get("giris") else None
             g_son = date.fromisoformat(str(p["cikis"])[:10]) if p.get("cikis") else None
@@ -519,12 +539,16 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
                 gel_gunler.append({"gun": gg, "saat": round(gsaat, 2), "tutar": _tl(gt), "karar": gk})
                 if gk == "kes":
                     gel_kes_gun, gel_kes_saat = gel_kes_gun + 1, gel_kes_saat + gsaat
+                    kesilen.add(gg)
                 elif gk is None:
                     gel_kararsiz += 1
                     if not e.get("onay"):
                         uyari.append(f"{gg[8:10]}.{gg[5:7]} planlıydı, gelmedi — kes → {_tl_tr(gt)} ya da tam al (karar ver)")
         if gel_uyari and not e.get("onay"):
             uyari.append(gel_uyari)
+        if kesilen and (o.get("mesai_gun") or {}).keys() & kesilen:   # 23 Ara: gelmediği (kesilen) günün planlı fazla mesaisi ödeniyordu
+            mg = {g: s for g, s in o["mesai_gun"].items() if g not in kesilen}
+            o = {**o, "mesai_gun": mg, "mesai_saat": round(sum(mg.values()), 2)}
         if yari:
             saat = float(e["calisma_saat"]) if e.get("calisma_saat") is not None else o.get("calisma_saat", 0)
             sat = int(u.get("saatlik") or 0)
@@ -605,11 +629,15 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
         # Onaylı ay: kalemler dondurulur (sonradan değişen ücret/vardiya geçmişi bozmaz)
         if e.get("onay") and e.get("kalemler"):
             kalemler = __import__("evvel_yeni_cekirdek").json_ac(e["kalemler"], [])
+        # 23 Ara: verilen prim hak edişe de yazılır — önce yalnız 'ödenen'e giriyordu: kişinin maaşından düşüyor, gidere hiç girmiyordu.
+        # Onaydan sonra verilen prim de sayılsın diye dondurulmuş kalemde değil, ödemeden okunur.
+        prim = od.get("Prim", 0)
+        kalemler = [k for k in kalemler if k.get("kod") != "prim"] + _prim_kalemi(prim)
         hak = sum(_kurus(k["tutar"]) for k in kalemler)
         gunluk, yemek_kaybi = (_gunluk_dokum(p, ay_bas, ay_son, bugun, gun, yari, maas, u, o, e, kalemler, gec_gunler, gel_gunler, hak)
                                if sadece and not e.get("onay") else (None, 0))   # Codex L6: onaylı ay dondurulmuş kalemlerle gösterilir, canlı dağıtım yok
         din = devir_in.get(pid, 0)
-        mahsup = min(avans + din, max(hak, 0))
+        mahsup = min(avans + din, max(hak - prim, 0))   # prim elden verildi — avans ondan düşülmez
         ek = {"gun": gun, "ay_acik": acik, "uyari": uyari, "avans_devir_onceki": _tl(din),
               "hesap_saat": saat if yari else None,   # avans tavanı bunu okur (Fable O-3: _yeni_oneri ikinci kez çalışmasın)
               "yemek_hak": next((k["tutar"] for k in kalemler if k["kod"] == "yemek"), 0), "yemek_dusen": yemek_dusen,
@@ -618,6 +646,19 @@ def hesapla(cur, ay: str, sadece: Optional[str] = None, odemeler: Optional[dict]
         satir.append(_satir(p, ay, hak, kalemler, mahsup, avans, din, odenen, od, e, u, "evvel_yeni", ek, yari))
     satir.sort(key=lambda x: (not x["aktif"], x["ad"]))
     return satir
+
+
+def _prim_kalemi(prim: int) -> list:
+    return [{"kod": "prim", "ad": "Prim (verildi)", "tutar": _tl(prim)}] if prim else []
+
+
+def ucreti_isleyen_pasifler(cur) -> list:
+    """PUBLIC (Tanımlar › bekleyen iş) — pasif, ayrılış günü yok ama aylık / saatlik ücreti olan kişiler."""
+    from evvel_yeni_cekirdek import bugun as _bugun
+    from evvel_yeni_tanim_api import tanim_listesi
+    u = _ucretler(cur, _bugun().strftime("%Y-%m"))
+    return [p for p in tanim_listesi(cur, "ey_personel", ("ad", "aktif", "cikis")) if not p["aktif"] and not p.get("cikis")
+            and any(int((u.get(p["id"]) or {}).get(k) or 0) for k in ("maas", "yemek", "saatlik", "yol"))]
 
 
 def _satir(p, ay, hak, kalemler, mahsup, avans, din, odenen, od, e, u, kaynak, ek, yari, devir_eski=0):
@@ -651,7 +692,8 @@ def avans_tavani(cur, personel_id: str, gun: Optional[date] = None) -> dict:
     ay = (gun or _ig()).strftime("%Y-%m")
     _hazirla(cur)
     r = next(iter(hesapla(cur, ay, sadece=str(personel_id))), None)
-    hak = _kurus(r["hak_edis"]) if r else 0
+    prim = next((_kurus(k["tutar"]) for k in (r or {}).get("kalemler") or [] if k.get("kod") == "prim"), 0)
+    hak = _kurus(r["hak_edis"]) - prim if r else 0
     u = _ucretler(cur, ay).get(str(personel_id)) or {}
     if r and r.get("calisma_turu") == "yari":
         saat = r.get("hesap_saat")
@@ -661,7 +703,9 @@ def avans_tavani(cur, personel_id: str, gun: Optional[date] = None) -> dict:
     else:
         bek = int(u.get("maas") or 0) + int(u.get("yemek") or 0) + int(u.get("yol") or 0)
     aday = [AVANS_SABIT_TAVAN] + ([int(hak * AVANS_HAKEDIS_ORAN)] if hak > 0 else []) + ([int(bek * AVANS_NET_ORAN)] if bek > 0 else [])
-    return {"ay": ay, "tavan": 0 if (hak <= 0 and bek <= 0) else min(aday), "hakedis": hak, "beklenen": bek}
+    # 23 Ara: hak ediş oluşmadan avans açılmaz (hak 0 iken beklenen maaşın %30'u kadar tavan görünüyordu)
+    return {"ay": ay, "tavan": 0 if hak <= 0 else min(aday), "hakedis": hak, "beklenen": bek, "onay": bool(r and r.get("onay")),
+            "avans_toplam": _kurus(r["avans"]) if r else 0, "maas_odendi": bool(r and (r.get("odeme_kalemleri") or {}).get("Maaş"))}
 
 
 def _gunluk_dokum(p, ay_bas, ay_son, bugun, gun, yari, maas, u, o, e, kalemler, gec_gunler, gel_gunler, hak) -> tuple:
@@ -719,7 +763,7 @@ def kisi_ozet(cur, personel_id: str, gun: Optional[date] = None) -> dict:
     saat = r.get("hesap_saat")
     # sahip 30 Eki: "telefonlarında günlük hak ediş yazsın yeterli, saatlik ücretin yazmasına gerek yok" → ücret / formül dönmez, sade ad
     AD = {"taban": "Maaş", "saat": f"Çalışma ({saat:g} saat)" if saat else "Çalışma", "yemek": "Yemek", "yol": "Yol",
-          "mesai": "Fazla mesai", "bayram": "Bayram çalışması", "eksik": "Eksik gün", "gec": "Geç kalma kesintisi", "gelmedi": "Gelmediğin gün", "duzeltme": "Düzeltme"}
+          "mesai": "Fazla mesai", "bayram": "Bayram çalışması", "eksik": "Eksik gün", "gec": "Geç kalma kesintisi", "gelmedi": "Gelmediğin gün", "duzeltme": "Düzeltme", "prim": "Prim"}
     bugun_g = r.get("dokum_bugun") or (gun or _ig()).isoformat()   # döküm ile aynı gün (Codex L6)
     gl = r.get("gunluk") or []
     return {"ay": ay, "calisma_turu": r.get("calisma_turu"), "hak_edis": r["hak_edis"], "onay": bool(r.get("onay")),
@@ -801,7 +845,9 @@ def maas_liste(ay: Optional[str] = None):
         r["sube_ad"] = sube_ad.get(r["sube_id"]) or "Ortak"
     T = lambda k: round(sum(r[k] for r in rows), 2)  # noqa: E731
     return {"ay": a_, "eski_mod": a_ < yh, "personel": rows,
-            "toplam": {"hak_edis": T("hak_edis"), "avans_mahsup": T("avans_mahsup"), "odenen": T("odenen"), "kalan": T("kalan")},
+            # kalan = ödenecekler; fazla ödenen ayrı durur (biri fazla almışsa öbürünün alacağını küçültmesin)
+            "toplam": {"hak_edis": T("hak_edis"), "avans_mahsup": T("avans_mahsup"), "odenen": T("odenen"),
+                       "kalan": round(sum(max(0, r["kalan"]) for r in rows), 2), "fazla": round(sum(max(0, -r["kalan"]) for r in rows), 2)},
             "kapali": a_ <= KAPALI_SON_AY,
             "not": ("Evvel Yeni (1 Ekim) öncesi ay: maaşlar ödenmiş ve kapanmış sayılır. " if a_ <= KAPALI_SON_AY else "")
             + ("Ekim ve öncesi eski sistemin hesabıyla (avans düşülmüş net + mahsup). " if a_ < yh else "")
@@ -1149,7 +1195,34 @@ class YoklamaKararBody(BaseModel):
     karar: str                       # ayrildi | izin | devam
     tarih: Optional[str] = None      # sorunun başladığı gün
     izin_bitis: Optional[str] = None
+    cikis: Optional[str] = None      # ayrildi: son çalıştığı gün (boşsa sistem bulur)
+    vardiyalari_kaldir: bool = False
     aciklama: Optional[str] = None
+
+
+def _son_calistigi_gun(cur, pid: str, soru_gunu: date) -> date:
+    """Ayrılış önerisi: son QR girişi · son panel işi · biten izninin son günü — en geç olanı (soru gününden önce). Hiçbiri yoksa sorudan önceki gün."""
+    from evvel_yeni_cekirdek import panel_baslangic, tablo_var
+    dun = soru_gunu - timedelta(days=1)
+    aday = []
+    if tablo_var(cur, "gorev_yoklama"):
+        try:
+            with savepoint(cur, "sp_ey_son_qr"):
+                cur.execute("SELECT MAX(tarih) AS t FROM gorev_yoklama WHERE personel_id::text=%s", (pid,))
+                aday.append((dict(cur.fetchone() or {}) or {}).get("t"))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        with savepoint(cur, "sp_ey_son_qr_yeni"):   # yeni dönem QR'ı da (Y3) — Yoklama'nın kapısı (F#36)
+            from evvel_yeni_yoklama_api import son_yoklama_gunu
+            aday.append(son_yoklama_gunu(cur, pid))
+    except Exception:  # noqa: BLE001
+        pass
+    from evvel_yeni_cekirdek import is_gunu as _ig
+    pb = panel_baslangic(cur)
+    aday += [x["tarih"] for x in _yeni_panel_izi(cur, pb, _ig(), pb) if x["pid"] == pid]
+    aday += [z["bit"] for z in izin_araliklari(cur, dun - timedelta(days=62), dun, pid) if z["bit"] and z["bit"] <= dun]
+    return max([x for x in aday if x], default=None) or dun
 
 
 @router.post("/takvim-karar")   # ⚠ "/takvim/karar" → "/{pid}/{ay}" kalıbına takılıyordu (rota gölgelenmesi)
@@ -1169,6 +1242,12 @@ def takvim_karar(b: YoklamaKararBody, x_evvel_oturum: Optional[str] = Header(def
                 ibit = date.fromisoformat(str(b.izin_bitis)[:10]) if b.izin_bitis else None
             except ValueError:
                 raise HTTPException(400, "Tarih biçimi YYYY-AA-GG olmalı")
+            from evvel_yeni_moduller import acik as _acik
+            if _acik("vardiya"):
+                from evvel_yeni_vardiya_api import izin_icin_bosalt
+                s = izin_icin_bosalt(cur, b.personel_id, ibas, ibit, kim, b.vardiyalari_kaldir)
+                if s:
+                    return {"ok": False, "soru": s}
             izin_yaz(cur, personel_id=b.personel_id, bas=ibas, bit=ibit, kim=kim, aciklama=b.aciklama or "yoklama sorusu")
         else:
             cur.execute("""INSERT INTO ey_personel_yoklama_karar (id, personel_id, tarih, karar, izin_bitis, aciklama, degistiren)
@@ -1176,22 +1255,18 @@ def takvim_karar(b: YoklamaKararBody, x_evvel_oturum: Optional[str] = Header(def
                         (str(_uuid.uuid4()), b.personel_id, t, b.karar, None, (b.aciklama or None), kim))
         mesaj = {"izin": "Yıllık izin olarak işaretlendi", "devam": "Devam ediyor — soru kapandı"}.get(b.karar)
         if b.karar == "ayrildi":
-            son = None
             try:
-                with savepoint(cur, "sp_ey_son_qr"):
-                    cur.execute("SELECT MAX(tarih) AS t FROM gorev_yoklama WHERE personel_id::text=%s", (b.personel_id,))
-                    son = (dict(cur.fetchone() or {}) or {}).get("t")
-            except Exception:  # noqa: BLE001
-                son = None
-            try:
-                with savepoint(cur, "sp_ey_son_qr_yeni"):   # yeni dönem QR'ı da (Y3) — Yoklama'nın kapısı (F#36)
-                    from evvel_yeni_yoklama_api import son_yoklama_gunu
-                    son = max([x for x in (son, son_yoklama_gunu(cur, b.personel_id)) if x], default=None)
-            except Exception:  # noqa: BLE001
-                pass
-            cikis = son or (date.fromisoformat(t) - timedelta(days=1))
-            from evvel_yeni_tanim_api import tanim_guncelle
-            tanim_guncelle(cur, "ey_personel", b.personel_id, {"aktif": False}, bos_ise={"cikis": cikis}, kim=kim)   # Tanımlar'ın kapısı (C-T2-07)
+                cikis = date.fromisoformat(b.cikis[:10]) if b.cikis else _son_calistigi_gun(cur, b.personel_id, date.fromisoformat(t))
+            except ValueError:
+                raise HTTPException(400, "Tarih biçimi YYYY-AA-GG olmalı")
+            if cikis > _bugun():
+                raise HTTPException(400, "Ayrılış günü ileride olamaz")
+            from evvel_yeni_tanim_api import tanim_guncelle, tanim_oku
+            p_ = tanim_oku(cur, "ey_personel", b.personel_id, ("giris",)) or {}
+            if p_.get("giris") and cikis < p_["giris"]:
+                raise HTTPException(400, "Ayrılış günü işe girişten önce olamaz")
+            tanim_guncelle(cur, "ey_personel", b.personel_id, {"aktif": False, **({"cikis": cikis} if b.cikis else {})},
+                           bos_ise={} if b.cikis else {"cikis": cikis}, kim=kim)   # Tanımlar'ın kapısı (C-T2-07)
             mesaj = f"Ayrıldı olarak işaretlendi — ayrılış {cikis}"
     return {"ok": True, "mesaj": mesaj}
 
@@ -1269,7 +1344,10 @@ def izin_kaldir(cur, izin_id: str, kim: str) -> None:
         raise HTTPException(409, "İzin bulunamadı ya da kaldırılmış — sayfayı yenile")
 
 
-GEC_TOLERANS_DK = 5   # planlanan başlangıçtan bu kadar sonrasına kadar "zamanında"
+def _tolerans(cur) -> int:
+    """Planlanan başlangıçtan kaç dk sonrasına kadar 'zamanında' — TEK ayar Vardiya › Ayar'da (burada ayrıca sabit 5 yazılıydı)."""
+    from evvel_yeni_vardiya_api import gec_tolerans
+    return gec_tolerans(cur)
 
 
 @router.get("/yoklama")
@@ -1297,6 +1375,7 @@ def _yoklama_hesap(cur, bas: date, son: date) -> dict:
     aktif_sube = {s["id"] for s in _ey_subeler(cur)}
     from evvel_yeni_tanim_api import tanim_listesi
     pad = {r["id"]: r for r in tanim_listesi(cur, "ey_personel", ("ad", "gorev"))}
+    tol = _tolerans(cur)
     plan, qr = [], []
     plan, plan_durum = _plan_satirlari(cur, bas, son)   # B44: yeni Vardiya planı (Vardiya PUBLIC) — eski tablo yalnız 26 Eki öncesi
     pb, yeni_qr = _yeni_yoklama(cur, bas, son)   # 1 Kasım'dan itibaren YENİ QR (Y3)
@@ -1358,11 +1437,11 @@ def _yoklama_hesap(cur, bas: date, son: date) -> dict:
                 elif t and p.get("baslangic_saat"):
                     from datetime import datetime as _dt
                     dk = (t - _dt.combine(gi, p["baslangic_saat"])).total_seconds() / 60
-                    s["gec_dk"] = int(round(dk)) if dk > GEC_TOLERANS_DK else 0
-                    s["durum"] = "gec" if dk > GEC_TOLERANS_DK else "zamaninda"
+                    s["gec_dk"] = int(round(dk)) if dk > tol else 0
+                    s["durum"] = "gec" if dk > tol else "zamaninda"
                 else:
                     s["durum"] = "zamaninda"
-            elif gi == _bugun() and p.get("baslangic_saat"):
+            elif gi >= _bugun() and p.get("baslangic_saat"):   # 23 Ara: ileri günün planı 'okutmadı' görünüyordu
                 from datetime import datetime as _dt
                 if _dt.now(TR).replace(tzinfo=None) < _dt.combine(gi, p["baslangic_saat"]):
                     s["durum"] = "bekleniyor"
@@ -1384,12 +1463,12 @@ def _yoklama_hesap(cur, bas: date, son: date) -> dict:
                                 "ozet": {k: sum(1 for x in ss if x["durum"] == k) for k in ("zamaninda", "gec", "okutmadi", "plansiz", "bekleniyor", "sonradan")}})
         gunler.append({"gun": gi.isoformat(), "subeler": subeler_out, "plan_var": any(p["tarih"] == gi for p in plan)})
         g -= timedelta(days=1)
-    return {"son": son.isoformat(), "gunler": gunler, "tolerans_dk": GEC_TOLERANS_DK,
+    return {"son": son.isoformat(), "gunler": gunler, "tolerans_dk": tol,
             "uyari": " · ".join(x for x in (
                 "⚠ Yoklama modülü kapalı ya da okunamadı — 1 Kasım sonrası QR görünmüyor" if yoklama_kapali else None,
                 "⚠ Vardiya modülü kapalı — plan yok, yalnız QR görünüyor" if plan_durum == "kapali" else
                 ("⚠ Vardiya planı okunamadı — yalnız QR görünüyor" if plan_durum == "hata" else None)) if x) or None,
-            "not": f"Plan: Vardiya planı (Personel › Vardiya; yayınlanmış ya da günü gelmiş satırlar) · QR: panelde okutulan giriş (1 Kasım'dan itibaren telefon QR'ı). Çıkış yapılmayan gün gece sistem kapatır (çıkış '—'). Başlangıçtan {GEC_TOLERANS_DK} dk sonrasına kadar zamanında sayılır."}
+            "not": f"Plan: Vardiya planı (Personel › Vardiya; yayınlanmış ya da günü gelmiş satırlar) · QR: panelde okutulan giriş (1 Kasım'dan itibaren telefon QR'ı). Çıkış yapılmayan gün gece sistem kapatır (çıkış '—'). Başlangıçtan {tol} dk sonrasına kadar zamanında sayılır."}
 
 
 
@@ -1483,17 +1562,9 @@ def _ey_subeler_aktif():
 # ✂️ 1 KASIM SON AKTARIM (KESIM_1KASIM_ENVANTERI ⚖️ · manifest 'kesim') — çekirdek (evvel_yeni_moduller /kesim) çağırır, kendi
 # savepoint'inde; kuru denemede sonra geri alınır. Modül YALNIZ kendi arşiv anahtarını yazar. Kesim yayınında eski okuyucularla birlikte silinir.
 def kesim_dondur(cur, yazan: str, ay: str) -> dict:
-    """Maaş (Opus karar 1 + M3): Ekim bordrosu eski gece işiyle SON KEZ hesaplanır (31 Eki vardiyası 02:00'de kapandı), sonra eski
+    """Maaş: eski bordro YENİDEN HESAPLANMAZ (adım 185: eski servis kalktı; ödemeler bu rakamlara göre yapıldı) — eski
     sistemin bütün ay kayıtları (personel_aylik) ve ödenmiş maaşları (odeme_plani) dondurulur — EY Maaş eski ayları buradan okur."""
     from evvel_yeni_cekirdek import arsiv_yaz, ay_kaydir
-    from maas_service import aylik_vardiya_senkronize   # eski bordro servisi — yalnız bu son çalıştırma (kesim yayınında silinir)
-    y, a = int(ay[:4]), int(ay[5:7])
-    cur.execute("""SELECT * FROM personel WHERE aktif=TRUE OR (cikis_tarihi IS NOT NULL AND cikis_tarihi >= MAKE_DATE(%s,%s,1))
-                    ORDER BY ad_soyad""", (y, a))
-    senkron = 0
-    for p in cur.fetchall() or []:
-        r = aylik_vardiya_senkronize(cur, dict(p), y, a)
-        senkron += 0 if (r or {}).get("atlandi") else 1
     cur.execute("SELECT DISTINCT yil, ay FROM personel_aylik ORDER BY 1, 2")
     aylar = [f"{dict(r)['yil']:04d}-{dict(r)['ay']:02d}" for r in cur.fetchall() or []]
     kisi_ay, net_top, ekim_v = 0, 0, {}
@@ -1549,5 +1620,5 @@ def kesim_dondur(cur, yazan: str, ay: str) -> dict:
             "uyari": " · ".join(u for u in [
                 f"{len(ey_only)} kişi eski bordroda yok: {', '.join(ey_only[:8])}{' …' if len(ey_only) > 8 else ''} — Personel › Maaşlar › {ay} › kişi › 'Ekim hak edişi' kutusuna gir" if ey_only else "",
                 f"{len(cift)} kişinin aynı adlı eski kaydı bordroda: {', '.join(cift[:8])} — çift kayıt olabilir, hak edişi girme, Tanımlar'da birleştir" if cift else ""] if u) or None,
-            "ekim_senkron_kisi": senkron, "ay": len(aylar), "kisi_ay": kisi_ay, "net_toplam_tl": net_top / 100,
+            "ay": len(aylar), "kisi_ay": kisi_ay, "net_toplam_tl": net_top / 100,
             "odenen_ay": len(od_aylar), "odenen_toplam_tl": od_top / 100}

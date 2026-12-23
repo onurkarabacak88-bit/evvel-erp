@@ -101,7 +101,7 @@ def kazanc_ozet(ay: Optional[str] = None):
     try:
         from evvel_yeni_moduller import acik as _acik
         if _acik("sayimplan") and gel["ay_bitti"] and str(gel["ay"]) >= "2026-12":
-            from database import db
+            from evvel_yeni_vt import db
             from evvel_yeni_sayimplan_api import ay_sonu_durumu
             with db() as (_c, cur):
                 sayim, sayim_bak = ay_sonu_durumu(cur, gel["ay"]), True
@@ -164,7 +164,7 @@ def kazanc_ozet(ay: Optional[str] = None):
             uyarilar.append("Ay sonu depo sayımı merkez onayı bekliyor — onaylanınca gider değişebilir" if sayim.get(d["sube_id"])
                             else "Ay sonu depo sayımı yapılmadı — girilmemiş tüketim olabilir")
         if (d.get("depo_sayim_farki") or 0) >= 1:
-            uyarilar.append(f"Depo sayımında {_r(d['depo_sayim_farki']):.0f} ₺ mal eksik çıktı — gidere yazılmadı")
+            uyarilar.append(f"Depo sayımında / yolda {_r(d['depo_sayim_farki']):.0f} ₺ mal eksik çıktı — gidere yazılmadı")
         if sgk_tahmin and d.get("sgk"):
             uyarilar.append(f"SGK kaydı yok — {sgk_tahmin['ay']} tutarıyla tahmin edildi")
         elif d.get("personel") and not sgk_kayit:   # SGK ertesi ay ödenir — biten ay;

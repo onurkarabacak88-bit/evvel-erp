@@ -18,13 +18,13 @@ Eski sistem: kalıplar eski vardiya_slot'tan BİR KEZ kopyalanır; eski plan haf
 
 import logging
 import uuid
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import (ayar_oku, saat_oku, ayar_yaz, bekleyen_is_kaydet, bir_kez, ddl_kur, is_gunu, merkez_aktor, tablo_var,
                                  tr_gun)
 
@@ -153,6 +153,12 @@ def _gecerli(r: dict, yayin: Dict[tuple, dict], bugun: date) -> bool:
     return tr_gun(r["zaman"]) >= r["gun"]
 
 
+def _basladi(gun: date, bas: time) -> bool:
+    """Vardiyanın başlama saati geçti mi (Türkiye saati)."""
+    from evvel_yeni_cekirdek import simdi_tr
+    return datetime.combine(gun, bas) <= simdi_tr().replace(tzinfo=None)
+
+
 def _izinler(cur, bas: date, son: date, personel_id: Optional[str] = None) -> List[dict]:
     """İzin TEK gerçek Maaş'ta (sahip 20 Eki): Maaş PUBLIC izin_araliklari — Maaş kapalıysa izin yok (tak-çıkar yumuşak bağ)."""
     from evvel_yeni_moduller import acik
@@ -236,6 +242,32 @@ def kisi_gunleri(cur, personel_id: str, bas: date, son: date) -> List[dict]:
     rows += _izin_satirlari(cur, bas, son, personel_id)
     sad = adlar(cur, "ey_sube", {r["sube_id"] for r in rows if r.get("sube_id")})
     return [{**_disa(r), "sube": sad.get(str(r.get("sube_id")))} for r in rows]
+
+
+def gec_tolerans(cur) -> int:
+    """PUBLIC — planlanan başlangıçtan kaç dk sonrasına kadar 'zamanında' (Vardiya › Ayar; Günlük yoklama ve Maaş aynı sayıyı okur)."""
+    try:
+        return int(ayar_oku(cur, "vardiya_gec_tolerans_dk", "10") or 10)
+    except ValueError:
+        return 10
+
+
+def izin_icin_bosalt(cur, pid: str, bas: date, bit: Optional[date], kim: str, kaldir: bool) -> Optional[str]:
+    """PUBLIC — izin yazılacak günlerde vardiya varsa: kaldir=False → sorulacak cümle · kaldir=True → o vardiyalar iptal edilir (izi kalır)."""
+    vardiya_hazirla(cur)
+    son = bit or date(2999, 12, 31)
+    rows = _satirlar(cur, bas, son, personel_id=str(pid))
+    if not rows:
+        return None
+    gunler = sorted({r["gun"] for r in rows})
+    if not kaldir:
+        ek = f" ve {len(gunler) - 8} gün daha" if len(gunler) > 8 else ""
+        return f"{_kisi(cur, pid)['ad']} şu günlerde vardiyada: {', '.join(g.strftime('%d.%m') for g in gunler[:8])}{ek}. Bu vardiyalar kaldırılıp izin yazılsın mı?"
+    for h in sorted({_pazartesi(g) for g in gunler}):
+        _hafta_kilidi(cur, h)
+    for r in rows:
+        _iptal(cur, r["id"], kim, "izin yazıldı")
+    return None
 
 
 def hafta_yayinda(cur, sube_id: str, pazartesi: date) -> bool:
@@ -329,6 +361,8 @@ def _maas_kilidi(cur, p: dict, pid: str, gun: date) -> None:
 
 
 def _calisir_mi(p: dict, gun: date) -> None:
+    if not p.get("aktif", True) and not p.get("cikis"):
+        raise HTTPException(409, f"{p['ad']} pasif — vardiya yazılamaz")
     if p.get("giris") and gun < p["giris"]:
         raise HTTPException(409, f"{p['ad']} {p['giris'].strftime('%d.%m')} tarihinde işe başladı — bu güne yazılamaz")
     if p.get("cikis") and gun > p["cikis"]:
@@ -375,8 +409,15 @@ def _yaz(cur, *, pid: str, gun: date, tur: str, kim: str, sube_id: Optional[str]
         if sessiz:
             return None
         raise
-    if damga and tur == "calisma" and kaynak in ("elle", "kopya") and gun < is_gunu():
-        kaynak = "sonradan"   # Y5: geçmiş güne yazılan damgalı (maaşta uyarı, geç ölçülmez)
+    if damga and tur == "calisma" and kaynak in ("elle", "kopya") and _basladi(gun, bas):
+        # Y5: vardiya başladıktan sonra yazılan plan damgalı (geç ölçülmez). 23 Ara: önceden yazılmış, geçerli bir vardiyanın saati düzeltiliyorsa
+        # ölçüm SİLİNMEZ (düzeltince geç kalma kayboluyordu) — yalnız başlangıç geçmişe doğru öne çekildiyse kişi görmediği saatle ölçülmez.
+        o = {}
+        if onceki_id:
+            cur.execute("SELECT * FROM ey_vardiya_plan WHERE id=%s", (onceki_id,))
+            o = dict(cur.fetchone() or {})
+        olculur = o and o["kaynak"] != "sonradan" and bas >= o["bas"] and _gecerli(o, _yayin_haritasi(cur, o["gun"], o["gun"]), is_gunu())
+        kaynak = o["kaynak"] if olculur else "sonradan"
     vid = "vp-" + uuid.uuid4().hex[:12]
     cur.execute(f"""INSERT INTO ey_vardiya_plan (id, personel_id, gun, tur, sube_id, bas, bit, gece, kalip_id, kaynak, onceki_id, degistiren, zaman)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,{_an_sql()})""",
@@ -765,6 +806,7 @@ class IzinBody(BaseModel):
     personel_id: str
     bas: str
     bit: Optional[str] = None   # boş → tek gün
+    vardiyalari_kaldir: bool = False
 
 
 @router.post("/izin")
@@ -781,13 +823,15 @@ def izin_ekle(b: IzinBody, x_evvel_oturum: Optional[str] = Header(default=None))
         bit = _tarih(b.bit, "Bitiş") if b.bit else bas
         if (bit - bas).days > 62:
             raise HTTPException(400, "İzin en çok 2 ay — daha uzunsa Tanımlar'dan ayrılış/pasif")
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ey_vardiya:" + str(b.personel_id),))
         p = _kisi(cur, b.personel_id)
         _calisir_mi(p, bas)
         _calisir_mi(p, bit)
-        dolu = sorted({r["gun"] for r in _satirlar(cur, bas, bit, personel_id=b.personel_id)})
-        if dolu:
-            raise HTTPException(409, f"{p['ad']} şu günlerde planlı: {', '.join(g.strftime('%d.%m') for g in dolu)} — önce o vardiyaları kaldır")
+        soru = izin_icin_bosalt(cur, b.personel_id, bas, bit, kim, b.vardiyalari_kaldir)
+        if soru:
+            return {"ok": False, "soru": soru}
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ey_vardiya:" + str(b.personel_id),))   # sıra: hafta → kişi
+        if _satirlar(cur, bas, bit, personel_id=b.personel_id):
+            raise HTTPException(409, f"{p['ad']} için bu günlere az önce vardiya yazıldı — sayfayı yenile")
         izin_yaz(cur, personel_id=b.personel_id, bas=bas, bit=bit, kim=kim)
         n = (bit - bas).days + 1
         return {"ok": True, "mesaj": f"{p['ad']} {n} gün izinli ({bas.strftime('%d.%m')}–{bit.strftime('%d.%m')})"}
@@ -822,7 +866,8 @@ def taslak_temizle(b: TemizleBody, x_evvel_oturum: Optional[str] = Header(defaul
         if hafta_yayinda(cur, b.sube_id, pzt):
             raise HTTPException(409, "Bu hafta yayınlanmış — personel gördü; satırları tek tek kaldır")
         cur.execute("""SELECT id, personel_id, gun FROM ey_vardiya_plan WHERE NOT iptal AND tur='calisma' AND sube_id=%s
-                          AND gun BETWEEN %s AND %s AND gun > %s ORDER BY gun""", (str(b.sube_id), pzt, pzt + timedelta(days=6), is_gunu()))
+                          AND gun BETWEEN %s AND %s AND (gun > %s OR (zaman AT TIME ZONE 'Europe/Istanbul')::date < gun) ORDER BY gun""",
+                    (str(b.sube_id), pzt, pzt + timedelta(days=6), is_gunu()))   # geçmiş günün hiç geçerli olmamış taslağı da temizlenir
         rows = [dict(r) for r in cur.fetchall() or []]
         _kisi_kilitleri(cur, [r["personel_id"] for r in rows])
         n, kilit = 0, 0
@@ -834,7 +879,7 @@ def taslak_temizle(b: TemizleBody, x_evvel_oturum: Optional[str] = Header(defaul
             n += 1
         ek = f"{kilit} satır temizlenmedi: maaşı onaylı" if kilit else ""
         if not n:
-            return {"ok": True, "mesaj": ek or "Temizlenecek ileri gün taslağı yok"}
+            return {"ok": True, "mesaj": ek or "Temizlenecek taslak yok"}
         return {"ok": True, "mesaj": f"{n} taslak satır temizlendi" + (f" · {ek}" if ek else "")}
 
 
@@ -889,6 +934,8 @@ def hafta_kopyala(b: KopyaBody, x_evvel_oturum: Optional[str] = Header(default=N
         bugun = is_gunu()
         cur.execute("SELECT id FROM ey_vardiya_kalip WHERE aktif")
         aktif_kalip = {dict(r)["id"] for r in cur.fetchall() or []}
+        from evvel_yeni_tanim_api import subeler as _subeler
+        acik_sube = {str(s["id"]) for s in _subeler(cur)}   # kapanan şubenin planı yeni haftaya taşınmaz
         # not (Fable 3. tur): kaynak hafta kilitsiz okunur — iz bozulmaz, en kötü eşzamanlı değişiklik kopyaya girmez / girer
         kaynak = [r for r in _satirlar(cur, pzt - timedelta(days=7), pzt - timedelta(days=1), b.sube_id) if r["tur"] == "calisma"]
         _hafta_kilidi(cur, pzt)
@@ -896,7 +943,7 @@ def hafta_kopyala(b: KopyaBody, x_evvel_oturum: Optional[str] = Header(default=N
         n, atla = 0, 0
         for r in kaynak:
             g = r["gun"] + timedelta(days=7)
-            if g < bugun:
+            if g < bugun or str(r["sube_id"]) not in acik_sube:
                 atla += 1
                 continue
             vid = _yaz(cur, pid=r["personel_id"], gun=g, tur="calisma", kim=kim, sube_id=r["sube_id"], bas=r["bas"], bit=r["bit"],
@@ -905,7 +952,7 @@ def hafta_kopyala(b: KopyaBody, x_evvel_oturum: Optional[str] = Header(default=N
         if not kaynak:
             raise HTTPException(409, "Geçen haftada kopyalanacak plan yok")
         return {"ok": True, "kopyalanan": n, "atlanan": atla,
-                "mesaj": f"{n} satır kopyalandı" + (f", {atla} atlandı (dolu / izinli / geçmiş gün)" if atla else "") + " — taslak, yayınlamayı unutma"}
+                "mesaj": f"{n} satır kopyalandı" + (f", {atla} atlandı (dolu / izinli / ayrılmış / kapalı şube / geçmiş gün)" if atla else "") + " — taslak, yayınlamayı unutma"}
 
 
 class YayinBody(BaseModel):
@@ -932,14 +979,17 @@ def yayinla(b: YayinBody, x_evvel_oturum: Optional[str] = Header(default=None)):
         # Codex P1: İLK yayın, önceden yazılıp yayınlanmamış satırları geçerli yapar (_gecerli) → maaşı onaylı kişi-ayda yayınlanmaz
         yayinli = _yayin_haritasi(cur, pzt, pzt)
         _yayin_kilidi(cur, [s for s in sids if (s, pzt) not in yayinli], pzt)
+        # 23 Ara: hafta geçtikten sonra yayınlanırsa kişi görmediği planla geç / gelmedi sayılıyordu → başlamış vardiyalar 'sonradan' damgalanır
+        ilk = [s for s in sids if (s, pzt) not in yayinli]
+        cur.execute("""UPDATE ey_vardiya_plan SET kaynak='sonradan' WHERE NOT iptal AND tur='calisma' AND sube_id = ANY(%s) AND gun BETWEEN %s AND %s
+                          AND kaynak IN ('elle', 'kopya') AND (zaman AT TIME ZONE 'Europe/Istanbul')::date < gun
+                          AND (gun + bas) <= (clock_timestamp() AT TIME ZONE 'Europe/Istanbul') RETURNING id""", (ilk, pzt, pzt + timedelta(days=6)))
+        gec = len(cur.fetchall() or [])
         for s in sids:
             cur.execute(f"""INSERT INTO ey_vardiya_yayin (sube_id, pazartesi, yayinlayan, zaman) VALUES (%s,%s,%s,{_an_sql()})
                            ON CONFLICT (sube_id, pazartesi) DO UPDATE SET yayinlayan=EXCLUDED.yayinlayan, zaman=EXCLUDED.zaman""", (s, pzt, kim))
-        return {"ok": True, "mesaj": f"{len(sids)} şubenin haftası yayınlandı — personel görür"}
-
-
-class EskiBody(BaseModel):
-    pazartesi: str
+        return {"ok": True, "mesaj": f"{len(sids)} şubenin haftası yayınlandı — personel telefonunda görür"
+                + (f" · başlamış {gec} vardiyada geç kalma ölçülmez (plan sonradan yayınlandı)" if gec else "")}
 
 
 def _eski_hafta_al(cur, kim: str, pzt: date) -> tuple:
@@ -984,27 +1034,6 @@ def _eski_hafta_al(cur, kim: str, pzt: date) -> tuple:
         cur.execute(f"""INSERT INTO ey_vardiya_yayin (sube_id, pazartesi, yayinlayan, zaman) VALUES (%s,%s,%s,{_an_sql()})
                        ON CONFLICT (sube_id, pazartesi) DO NOTHING""", (s, pzt, f"{kim} (eski plan)"))
     return eski, n, atla, subeler_
-
-
-@router.post("/eski-kopya")
-def eski_kopya(b: EskiBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    """Y4/R6: eski ekranda yazılmış haftayı BİR KEZ al (en geç 9 Kasım haftası). Yeni planda o kişi-gün dolu ise atlar; alınan
-    hafta YAYIN sayılır (eski sistemde personel zaten görüyordu). Eski tablo yalnız bu düğmede okunur — köprü değil."""
-    with db() as (conn, cur):
-        vardiya_hazirla(cur)
-        kim = merkez_aktor(cur, x_evvel_oturum)
-        pzt = _pazartesi(_tarih(b.pazartesi))
-        if pzt > ESKI_KOPYA_SON:
-            raise HTTPException(409, "Eski plandan en geç 9 Kasım haftası alınır — sonrası yalnız burada yazılır")
-        if ayar_oku(cur, "kesim_son:vardiya"):
-            raise HTTPException(409, "Eski plan 1 Kasım son aktarımında alındı — düğme kapandı")
-        eski, n, atla, subeler_ = _eski_hafta_al(cur, kim, pzt)
-        if not eski:
-            raise HTTPException(409, "Eski ekranda bu hafta için plan yok")
-        if not n:
-            return {"ok": True, "mesaj": f"Yeni satır yok — {atla} satırın hepsi zaten var / çakışıyor / kişi Evvel Yeni'de yok"}
-        return {"ok": True, "mesaj": f"Eski plandan {n} satır alındı" + (f", {atla} atlandı (zaten var / çakışıyor / kişi yok)" if atla else "")
-                + f" — {len(subeler_)} şubenin haftası yayında sayıldı"}
 
 
 # ── Kalıplar ──
@@ -1084,7 +1113,7 @@ def kalip_degistir(kid: str, b: KalipBody, x_evvel_oturum: Optional[str] = Heade
 @router.get("/ayar")
 def ayar():
     with db() as (conn, cur):
-        return {"gec_tolerans_dk": int(ayar_oku(cur, "vardiya_gec_tolerans_dk", "10") or 10),
+        return {"gec_tolerans_dk": gec_tolerans(cur),
                 "gunluk_saat": float(ayar_oku(cur, "vardiya_gunluk_saat", GUNLUK_SAAT) or GUNLUK_SAAT)}
 
 
@@ -1127,6 +1156,23 @@ def _bekleyen(cur, baglam: dict) -> list:
                         "tarih": bugun.isoformat(), "etiket": "🗓 Vardiya planı yayınlanmadı", "ad": s["ad"],
                         "alt": f"{h.strftime('%d.%m')}–{(h + timedelta(days=6)).strftime('%d.%m')} haftası — "
                                + ("taslak hazır, yayınla" if (s["id"], h) in taslak else "planla ve yayınla"),
+                        "sayfa": "vardiya_plani", "dugme": "Vardiya planı"})
+    # 23 Ara: yayınlanmadan geçmiş hafta — plan yoklama ve maaşta hiç sayılmıyor, bunu söyleyen yoktu (son 5 hafta)
+    bas = max(ILK_HAFTA, haftalar[0] - timedelta(days=35))
+    if bas < haftalar[0]:
+        eski_yayin = _yayin_haritasi(cur, bas, haftalar[0] - timedelta(days=1))
+        cur.execute("""SELECT sube_id, gun, COUNT(*) AS n FROM ey_vardiya_plan WHERE NOT iptal AND tur='calisma' AND gun BETWEEN %s AND %s
+                          AND (zaman AT TIME ZONE 'Europe/Istanbul')::date < gun GROUP BY 1, 2""", (bas, haftalar[0] - timedelta(days=1)))
+        eksik: Dict[tuple, int] = {}
+        for r in [dict(x) for x in cur.fetchall() or []]:
+            k = (r["sube_id"], _pazartesi(r["gun"]))
+            if k not in eski_yayin:
+                eksik[k] = eksik.get(k, 0) + int(r["n"])
+        ad = {s["id"]: s["ad"] for s in subeler(cur, hepsi=True)}
+        for (sid, h), n in sorted(eksik.items(), key=lambda x: x[0][1]):
+            out.append({"tur": "vardiya_yayinsiz_gecti", "genel": True, "grup": "personel", "id": f"vardiya_eski:{sid}:{h.isoformat()}", "tarih": h.isoformat(),
+                        "etiket": "🗓 Plan yayınlanmadan geçti", "ad": ad.get(sid) or sid,
+                        "alt": f"{h.strftime('%d.%m')}–{(h + timedelta(days=6)).strftime('%d.%m')} · {n} vardiya yoklamada ve maaşta sayılmıyor. Doğruysa yayınla, değilse temizle",
                         "sayfa": "vardiya_plani", "dugme": "Vardiya planı"})
     return out
 

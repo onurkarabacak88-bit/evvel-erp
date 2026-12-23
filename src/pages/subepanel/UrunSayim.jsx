@@ -19,7 +19,7 @@ function TamSayimPerde({ u, kapat }) {
         <div style={{ fontSize: 44 }}>📋</div>
         <b style={{ fontSize: 24 }}>{u.oto ? OTO_AD[u.oto] || 'Depo sayımı' : 'Merkez bütün ürünlerin sayımını istiyor'} · {u.yer}</b>
         {u.not && <div style={{ color: C.sari, fontWeight: 700 }}>📝 {u.not}</div>}
-        <div style={{ color: C.soluk }}>{u.oto ? 'Sayım başlayınca stok işlemleri bitene kadar bekler.' : 'Panel sayım bitene kadar kilitli.'} Sayım <b style={{ color: C.yazi }}>telefondan</b> yapılır: içerideki biri telefonunda <b style={{ color: C.yazi }}>“📋 SAY”</b> kartına dokunsun.</div>
+        <div style={{ color: C.soluk }}>{u.oto ? 'Sayım sürerken panel normal çalışır.' : u.basladi ? 'Gelen malı ve açtığın ürünü yine panele yaz; açılış / kapanış sayım bitince.' : 'Sayım başlayana kadar panel kilitli.'} Sayım <b style={{ color: C.yazi }}>telefondan</b> yapılır: içerideki biri telefonunda <b style={{ color: C.yazi }}>“📋 SAY”</b> kartına dokunsun.</div>
         <div style={{ height: 14, borderRadius: 999, background: C.bg3, overflow: 'hidden' }}>
           <div style={{ width: `${oran}%`, height: '100%', background: C.yesil, transition: 'width .3s' }} />
         </div>
@@ -36,21 +36,21 @@ function TamSayimPerde({ u, kapat }) {
   );
 }
 
-// 📋 adım 184 — OTOMATİK istek (ay sonu / haftalık / ikinci kontrol): perde küçültülebilir; stok işlemleri
-// yalnız sayım sürerken bekler (sunucu 409), kapanış ve kasa işlemleri hep serbest. Merkezin elle istediği sayımda perde eskisi gibi kapanmaz.
+// 📋 OTOMATİK istek (ay sonu / haftalık / ikinci kontrol) hiçbir işlemi bekletmez, perde küçültülür. Merkezin elle istediği tam sayımda
+// perde, sayım başlayınca küçültülebilir (gelen mal / açılan ürün yazılsın).
 const OTO_AD = { ay: 'Ay sonu depo sayımı', hafta: 'Haftalık depo kontrolü', ikinci: 'İkinci kontrol sayımı' };
 function OtoSerit({ u, ac }) {
   return (
-    <button type="button" className="sp-btn sp-orta" onClick={ac} style={{ position: 'fixed', left: 12, bottom: 12, width: 'min(620px, calc(100% - 24px))', maxWidth: 'max(260px, calc(100% - 330px))', zIndex: 60, whiteSpace: 'normal', borderColor: C.sari }}>
-      📋 {OTO_AD[u.oto] || 'Depo sayımı'} bekliyor — saymak için dokun{u.oto === 'ikinci' ? '' : ' · sayım başlayınca stok işlemleri bekler'}
+    <button type="button" className="sp-btn sp-orta" onClick={ac} style={{ position: 'fixed', left: 12, bottom: 70, width: 'min(620px, calc(100% - 24px))', maxWidth: 'max(260px, calc(100% - 330px))', zIndex: 60, whiteSpace: 'normal', borderColor: C.sari }}>
+      📋 {OTO_AD[u.oto] || 'Depo sayımı'} bekliyor — saymak için dokun{u.dolu ? ` (${u.dolu}/${u.toplam})` : ''}
     </button>);
 }
-const Kucult = ({ u, kapat }) => (u.oto && u.durum !== 'isleniyor'
+const Kucult = ({ u, kapat }) => ((u.oto || (u.kapsam === 'tam' && u.basladi)) && u.durum !== 'isleniyor'
   ? <button type="button" className="sp-btn sp-orta" onClick={kapat}>Şimdi değil — panele dön</button> : null);
 
 export default function UrunSayim(props) {
   const [kucuk, setKucuk] = useState(false);
-  if (props.u?.oto && kucuk) return <OtoSerit u={props.u} ac={() => setKucuk(false)} />;
+  if (kucuk && (props.u?.oto || (props.u?.kapsam === 'tam' && props.u?.basladi))) return <OtoSerit u={props.u} ac={() => setKucuk(false)} />;
   return <Icerik {...props} kapat={() => setKucuk(true)} />;
 }
 

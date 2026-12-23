@@ -22,7 +22,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_kasa_api import kasa_hazirla as _hazirla, kasa_kayitlari as _yukle
 from evvel_yeni_cekirdek import aktor as _aktor, bugun as _bugun, kurus as _kurus, tl_sayi as _tl_sayi, bekleyen_is_kaydet
 from evvel_yeni_cekirdek import takvim_durumu
@@ -197,7 +197,7 @@ def kart_durumu(cur, bugun: Optional[date] = None, kayit=None) -> list:
     H = _hareketler(kayit)
     out = []
     for k in kartlar:
-        ty = teyitler.get(k["id"], [])
+        ty = [_gunu_doldur(k, t) for t in teyitler.get(k["id"], [])]
         cipa = ty[0] if ty else None
         hs = sorted(H.get(k["id"], []), key=lambda x: x["gun"])
         sonra = [x for x in hs if cipa and _teyitten_sonra(x, cipa["tarih"], cipa.get("zaman"))]
@@ -225,17 +225,22 @@ def kart_durumu(cur, bugun: Optional[date] = None, kayit=None) -> list:
                 asgari = int(ekstre_cipa["asgari"]) if ekstre_cipa.get("asgari") else None
                 odenen = sum(x["tutar"] for x in hs if x["tur"] == "borc_odeme" and _teyitten_sonra(x, ekstre_cipa["tarih"], ekstre_cipa.get("zaman")))
             son_tarih = ekstre_cipa.get("son_odeme")
-            kaydi = False
+            kaydi, gecen = False, None
             if son_tarih and son_tarih < bugun:
                 son_tarih = None   # o ekstrenin son günü geçti — sıradaki son ödeme günü
                 kaydi = True
+                vade_ = ekstre_cipa["son_odeme"]
+                sonradan = sum(x["tutar"] for x in hs if x["tur"] == "borc_odeme" and not x.get("donem") and x["gun"] > vade_.isoformat())
+                kl_ = int(ekstre_cipa["ekstre_borc"]) - odenen - sonradan   # son günden sonra yapılan (dönemi seçilmemiş) ödeme bu borcu kapatır
+                if kl_ >= 100 and not (asgari and odenen + sonradan >= asgari - 100):
+                    gecen = {"tarih": vade_.isoformat(), "gun": (bugun - vade_).days, "kalan": _tl_sayi(kl_), "ekstre": _tl_sayi(int(ekstre_cipa["ekstre_borc"]))}
             son_tarih = son_tarih or _sonraki_son_odeme(k.get("kesim_gunu"), k.get("son_odeme_gunu"), bugun)
             kalan = max(0, int(ekstre_cipa["ekstre_borc"]) - odenen)
             so = {"tarih": son_tarih.isoformat() if son_tarih else None, "gun_kaldi": (son_tarih - bugun).days if son_tarih else None,
                   "ekstre": _tl_sayi(int(ekstre_cipa["ekstre_borc"])), "odenen": _tl_sayi(odenen), "kalan": _tl_sayi(kalan),
                   "ekstre_tarihi": ekstre_cipa["tarih"].isoformat(), "eski": ekstre_cipa["kaynak"] == "eski_sistem",
                   # Fable: son günü geçen ekstrenin kalanı sıradaki aya taşınıyordu → yeni ekstre girilene kadar "teyit gerekli"
-                  "teyit_gerekli": kaydi,
+                  "teyit_gerekli": kaydi, "gecen": gecen,
                   # sahip 1 Kas: bankanın asgarisi ödendiyse vade karşılandı — kalan devreder (bir sonraki ekstreyle bankadan gelir)
                   "asgari": _tl_sayi(asgari) if asgari else None,
                   "asgari_odendi": bool(asgari and not kaydi and kalan > 0 and odenen >= asgari - 100),
@@ -277,7 +282,7 @@ def kart_durumu(cur, bugun: Optional[date] = None, kayit=None) -> list:
     for g, ks in gruplar.items():
         if len(ks) < 2:
             continue
-        en = max((k for k in ks if k["_cipa_tarih"]), key=lambda k: k["_cipa_tarih"], default=None)
+        en = max((k for k in ks if k["_cipa_tarih"]), key=lambda k: (k["_cipa_tarih"], str(k["_cipa_zaman"] or "")), default=None)   # aynı gün iki kart teyit edildiyse SON girilen
         lim = max((k["_limit"] or 0) for k in ks) or None
         kul = None
         if en:
@@ -296,14 +301,19 @@ def _borc_dagilim(kullanilan, bu_donem) -> Optional[dict]:
     if kullanilan is None:
         return None
     devreden = kullanilan - bu_donem
-    return {"bu_donem": _tl_sayi(bu_donem), "devreden": _tl_sayi(max(0, devreden)), "tutmuyor": devreden < 0}
+    return {"bu_donem": _tl_sayi(bu_donem), "devreden": _tl_sayi(max(0, devreden)), "tutmuyor": devreden < 0, "fark": _tl_sayi(max(0, -devreden))}
 
 
 def kart_isleri(cur, kayit) -> list:
-    """Bekleyen işler için: son ödemesi ≤7 gün kalan (ve kalanı olan) kartlar + 40 günü geçmiş teyit."""
+    """Bekleyen işler için: son ödemesi ≤7 gün kalan (ve kalanı olan) kartlar + son günü GEÇMİŞ, kapanmamış ekstre (45 gün)."""
     out = []
     for k in kart_durumu(cur, kayit=kayit):
         so = k["son_odeme"]
+        g = (so or {}).get("gecen")
+        if g and not so.get("eski") and g["gun"] <= 45:   # 23 Ara: son günü geçen borç listeden düşüyordu — en çok o gün görünmeli
+            out.append({"tur": "kart_son_odeme", "grup": "odeme", "id": f"kso:{k['id']}:{g['tarih']}", "tarih": g["tarih"], "ad": k["ad"],
+                        "gun_kaldi": -g["gun"], "kalan": g["kalan"], "ekstre": g["ekstre"]})
+            continue
         if (so and not so.get("eski") and not so.get("asgari_odendi") and so["gun_kaldi"] is not None and 0 <= so["gun_kaldi"] <= 7
                 and (so["kalan"] is None or so["kalan"] > 0)):
             out.append({"tur": "kart_son_odeme", "grup": "odeme", "id": f"kso:{k['id']}:{so['tarih']}", "tarih": so["tarih"], "ad": k["ad"],
@@ -312,6 +322,14 @@ def kart_isleri(cur, kayit) -> list:
 
 
 from evvel_yeni_cekirdek import ay_gunu as _son_gun  # noqa: E402 — vade günü TEK kural (T1-10)
+
+
+def _gunu_doldur(kart: dict, t: dict) -> dict:
+    """Son ödeme günü yazılmadan girilmiş ekstre: kartın son ödeme gününden bulunur (takvimde hiç görünmüyor, özette hiç kapanmıyordu)."""
+    if t.get("ekstre_borc") is None or t.get("son_odeme"):
+        return t
+    son = _sonraki_son_odeme(kart.get("kesim_gunu"), kart.get("son_odeme_gunu"), t["tarih"])
+    return {**t, "son_odeme": son} if son else t
 
 
 def _eski_plan(cur, arsivden: bool = True) -> dict:
@@ -345,21 +363,22 @@ def kart_takvimi(yil: Optional[int] = None):
     _hazirla()
     bugun = _bugun()
     yil = yil or bugun.year
-    import evvel_yeni_kasa_api as kasa
     with db() as (conn, cur):
         kart_hazirla(cur)
         kartlar = __import__("evvel_yeni_tanim_api").kartlar(cur)   # Tanımlar'ın kapısı (F#31)
         # Codex: aynı aya birden çok teyit → EN SON girilen kazanır (sıralı okuma); teyitteki gerçek son ödeme tarihi korunur
         cur.execute("""SELECT * FROM ey_kart_teyit
-                        WHERE ekstre_borc IS NOT NULL AND son_odeme IS NOT NULL AND kaynak <> 'geri_alindi' ORDER BY tarih, zaman""")
-        kart_ty = {}
+                        WHERE ekstre_borc IS NOT NULL AND kaynak <> 'geri_alindi' ORDER BY tarih, zaman""")
+        kart_ty, kmap = {}, {k["id"]: k for k in kartlar}
         for r in cur.fetchall() or []:
-            r = dict(r)
+            r = _gunu_doldur(kmap.get(dict(r)["kart_id"]) or {}, dict(r))
+            if not r.get("son_odeme"):
+                continue
             kart_ty.setdefault(r["kart_id"], []).append(r)
         teyit = {(kid_, a): (v["ekstre"], v["son"], v["tarih"], v["zaman"], v["asgari"])   # S-B1: kart özetiyle AYNI tek kural
                  for kid_, rs in kart_ty.items() for a, v in ekstre_teyitleri(rs).items()}
         eski = _eski_plan(cur)
-        bas = kasa.donem_baslangici(cur).strftime("%Y-%m")
+        bas = __import__("evvel_yeni_cekirdek").borc_baslangici(cur)
         import evvel_yeni_odeme_api as odeme   # PUBLIC özet (Kasa'nın iç defterine dokunmadan)
         tum_od = odeme.konu_odemeleri(cur, "kart_borcu")
     out = []
@@ -406,6 +425,8 @@ def kart_takvimi(yil: Optional[int] = None):
                 # bankanın asgarisi ödendi → borç kapanmadı ama vade karşılandı (kart özel; çekirdek değişmez)
                 if durum in ("kismi", "gecikti") and asg and od >= asg - 100:
                     durum = "asgari_odendi"
+                if durum == "gecikti" and ekstre is None:
+                    durum = "ekstre_yok"   # 23 Ara: ekstresi hiç girilmemiş ay 'gecikti' (borç var) denmez — bilinmiyor
             aylar.append({"ay": a, "son_odeme": son.isoformat() if son else None, "ekstre": _tl_sayi(ekstre) if ekstre is not None else None,
                           "ekstre_kaynak": ekstre_kaynak, "odenen": _tl_sayi(od),
                           "kalan": _tl_sayi(max(0, ekstre - od)) if ekstre is not None else None, "durum": durum, "iki_yerde": iki_yerde,
@@ -491,6 +512,10 @@ def kart_teyit(kid: str, body: TeyitBody, x_evvel_oturum: Optional[str] = Header
         elif d["cipa"] and d["cipa"]["tarih"] <= tarih.isoformat():
             beklenen = int(d["_cipa_kul"]) + sum(t for g, t in d["_sonra_kr"] if g <= tarih.isoformat())   # ekrandaki 40 değil, hepsi
         eb = _kurus(body.ekstre_borc) if body.ekstre_borc is not None else None
+        if eb is not None and son is None:
+            son = _sonraki_son_odeme(d.get("kesim_gunu"), d.get("son_odeme_gunu"), tarih)
+            if son is None:
+                raise HTTPException(400, "Ekstrenin son ödeme gününü de yaz")
         cur.execute("""INSERT INTO ey_kart_teyit (id, kart_id, tarih, kullanilabilir, ekstre_borc, asgari, son_odeme, sistem_beklenen, kaynak, not_, girilen)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'elle',%s,%s)""",
                     ("kt-" + uuid.uuid4().hex[:12], kid, tarih, _kurus(body.kullanilabilir), eb, asg or None, son, beklenen,   # Codex P1: 0 ₺ ekstre de teyit

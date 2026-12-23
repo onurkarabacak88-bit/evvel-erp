@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_kasa_api import kasa_hazirla as _hazirla
 from evvel_yeni_cekirdek import aktor as _aktor, bugun as _bugun, kurus as _kurus, tl_sayi as _tl_sayi
 from evvel_yeni_cekirdek import takvim_durumu
@@ -187,12 +187,13 @@ def kira_aylari(cur, yil: int, bugun: date) -> list:
     """Şube × 12 ay kira durumu (takvim ekranı + Kasa'nın 'yaklaşan ödemeler' kutusu aynı hesabı kullanır)."""
     kira_hazirla(cur)
     from evvel_yeni_tanim_api import subeler as _ey_subeler
-    subeler = _ey_subeler(cur)
     tan = kira_tanimlari(cur)
+    # 23 Ara: kapanan şube takvimden düşünce ödenmemiş kirası da kayboluyordu → kirası tanımlı kapalı şube de gelir
+    # (sahip 23 Ara, Alsancak): kapalı şubenin kirası BİTİRİLDİYSE (bugün geçerli kira 0) takvimden ve uyarılardan tamamen çıkar — gider etkilenmez
+    subeler = [s for s in _ey_subeler(cur, hepsi=True) if s.get("aktif", True) or (tan.get(s["id"]) or {}).get("kira")]
     from evvel_yeni_odeme_api import konu_odemeleri   # Ödeme'nin tek okuyucusu (Kaçırılan #1)
     eski = _eski_odenenler(cur)
-    import evvel_yeni_kasa_api as _kasa
-    bas_ay = _kasa.donem_baslangici(cur).strftime("%Y-%m")   # sahip: "geçmiş aylar ödenmişti" — Evvel Yeni öncesi 'gecikti' DENMEZ
+    bas_ay = __import__("evvel_yeni_cekirdek").borc_baslangici(cur)   # sahip: "geçmiş aylar ödenmişti" — Evvel Yeni öncesi 'gecikti' DENMEZ
     yeni = {}
     for x in konu_odemeleri(cur, "kira"):
         if not x["sube_id"]:
@@ -204,7 +205,7 @@ def kira_aylari(cur, yil: int, bugun: date) -> list:
         sid = s["id"]
         t = tan.get(sid) or {"gecmis": [], "artis_ayi": None, "odeme_gunu": None, "kira": None, "kira_yok": False}
         aylar = []
-        onceki = None
+        onceki = next((g["tutar"] for g in reversed(t["gecmis"]) if g["ay"] < f"{yil}-01"), None)   # Ocak'taki artış da görünsün
         for m in range(1, 13):
             ay = f"{yil}-{m:02d}"
             gec = [g for g in t["gecmis"] if g["ay"] <= ay]
@@ -215,6 +216,8 @@ def kira_aylari(cur, yil: int, bugun: date) -> list:
             vade = __import__("evvel_yeni_cekirdek").ay_gunu(yil, m, t["odeme_gunu"] or 1)   # T1-10: 28'e değil AY SONUNA kırpılır
             if t.get("kira_yok"):
                 bek, durum = None, "mulk"
+            elif bek == 0:   # kira bu aydan önce bitmiş (0 yazılmış)
+                durum = "yok" if od == 0 else "odendi"
             elif bek is None:
                 durum = "tanimsiz" if od == 0 else "odendi"
             else:   # TEK kural (çekirdek takvim_durumu — C-T1-11); TL biriminde tolerans 1
@@ -224,7 +227,7 @@ def kira_aylari(cur, yil: int, bugun: date) -> list:
                           "onceki_tutar": onceki if (onceki is not None and bek is not None and bek != onceki) else None,
                           "yeni_kayitlar": yn, "eski_sistem": _tl_sayi(eski.get((sid, ay), 0)), "vade": vade.isoformat()})
             onceki = bek if bek is not None else onceki
-        out.append({"sube_id": sid, "ad": s["ad"], "kira": t["kira"], "artis_ayi": t["artis_ayi"], "odeme_gunu": t["odeme_gunu"],
+        out.append({"sube_id": sid, "ad": s["ad"], "kapali": not s.get("aktif", True), "kira": t["kira"], "artis_ayi": t["artis_ayi"], "odeme_gunu": t["odeme_gunu"],
                     "kira_yok": bool(t.get("kira_yok")),
                     "aylar": aylar, "yil_beklenen": round(sum(a["beklenen"] or 0 for a in aylar), 2),
                     "yil_odenen": round(sum(a["odenen"] for a in aylar), 2)})
@@ -264,16 +267,16 @@ _AY_AD = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağ
 
 
 def _bekleyen(cur, baglam: dict) -> list:
-    """Bekleyen işler › Ödemeler (B86): son günü geçmiş, kalanı olan ŞUBE kirası — şube başına TEK satır, son 3 ay
-    (yıl sınırını aşar). Ödeme girilince takvim_durumu değişir, satır kendiliğinden düşer (Gördüm / kalıcı kayıt yok)."""
+    """Bekleyen işler › Ödemeler (B86): son günü geçmiş, kalanı olan ŞUBE kirası — şube başına TEK satır, son 12 ay
+    (yıl sınırını aşar; 3 aydan eski borç listeden düşüyordu). Ödeme girilince takvim_durumu değişir, satır kendiliğinden düşer (Gördüm / kalıcı kayıt yok)."""
     from evvel_yeni_cekirdek import ay_kaydir
     bugun = _bugun()
-    son3 = {ay_kaydir(bugun.strftime("%Y-%m"), -i) for i in range(3)}
+    son3 = {ay_kaydir(bugun.strftime("%Y-%m"), -i) for i in range(12)}
     subeler = {}
     with savepoint(cur, "sp_ey_kira_bekleyen"):   # okuma hatası ortak işlemi bozmasın
         for yil in sorted({int(a[:4]) for a in son3}):
             for s in kira_aylari(cur, yil, bugun):
-                subeler.setdefault(s["sube_id"], {"ad": s["ad"], "gec": []})["gec"] += [
+                subeler.setdefault(s["sube_id"], {"ad": s["ad"], "kapali": s["kapali"], "gec": []})["gec"] += [
                     a for a in s["aylar"] if a["ay"] in son3 and a["durum"] == "gecikti" and a["kalan"] > 0]
     out = []
     for sid, s in subeler.items():
@@ -285,7 +288,8 @@ def _bekleyen(cur, baglam: dict) -> list:
         v = g[0]["vade"]
         out.append({"tur": "sube_kira_gecikti", "genel": True, "grup": "odeme", "id": f"sube_kira:{sid}", "tarih": v, "gecikti": True,   # rozet 🔴 (genelge: vadesi geçti)
                     "etiket": "🏠 Şube kirası ödenmedi", "ad": s["ad"],
-                    "alt": f"{aylar} · {f'{top:,.0f}'.replace(',', '.')} ₺ kalan · son gün {v[8:10]}.{v[5:7]}",
+                    "alt": f"{aylar} · {f'{top:,.0f}'.replace(',', '.')} ₺ kalan · son gün {v[8:10]}.{v[5:7]}"
+                           + (" · şube kapalı: kira bittiyse Kira takviminden bitir, uyarı da kalkar" if s["kapali"] else ""),
                     "sayfa": "kira_takvimi", "dugme": "Kira takvimi"})
     return out
 

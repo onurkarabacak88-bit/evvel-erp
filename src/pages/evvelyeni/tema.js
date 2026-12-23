@@ -5,11 +5,13 @@ export const RENK = {
     bg: '#F4EEE2', paper: '#FCFAF4', line: '#E0D4BE', ink: '#2A1E14', ink2: '#5E4C3A', ink3: '#7F6C57',
     accent: '#9A5F2E', on: '#FFF8EC', 'accent-soft': '#F1E3D0', good: '#25794F', 'good-soft': '#E1EFE4',
     bad: '#C03A2B', 'bad-soft': '#F6E1DC', warn: '#8A680E', 'warn-soft': '#F4EBCF',
+    'seri-1': '#9A5F2E', 'seri-2': '#257DE0', 'seri-3': '#008A17', 'seri-4': '#EE7FAC',   // çok çizgili grafik (sıra sabit)
   },
   koyu: {
     bg: '#161009', paper: '#211710', line: '#3A2C1E', ink: '#F1E9DD', ink2: '#C4B5A2', ink3: '#A3917B',
     accent: '#D29A5B', on: '#241A12', 'accent-soft': '#3A2817', good: '#5FBE8E', 'good-soft': '#163020',
     bad: '#E2604F', 'bad-soft': '#3A1B16', warn: '#E5B84E', 'warn-soft': '#33290F',
+    'seri-1': '#B97F3F', 'seri-2': '#338CED', 'seri-3': '#0AAC23', 'seri-4': '#E24D8B',
   },
 };
 

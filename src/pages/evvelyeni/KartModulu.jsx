@@ -116,7 +116,7 @@ Kartlar ekranından ve ödeme formundan kalkar. Geçmiş ödemelerde adı kalır
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', fontSize: 13 }}>
                 <span>Kart borcu: önceki dönemlerden devreden <b style={num}>{fmt(k0.borc_dagilim.devreden)}</b> ₺ <span style={{ color: R.not }}>(ekstre kalanı + taksitler)</span></span>
                 <span>· bu dönem harcaması <b style={num}>{fmt(k0.borc_dagilim.bu_donem)}</b> ₺ <span style={{ color: R.not }}>(son ekstreden beri, ödeme formundan)</span></span>
-                {k0.borc_dagilim.tutmuyor && <span style={{ color: R.amber }}>· harcama kullanılandan fazla — bankadaki rakamı gir</span>}
+                {k0.borc_dagilim.tutmuyor && <span style={{ color: R.amber }}>· bu dönem harcaması kullanılandan {fmt(k0.borc_dagilim.fark)} ₺ fazla görünüyor — bankadaki rakamı gir (Teyit)</span>}
                 {g.kartlar.filter((k) => k.acilis_borc).map((k) => <span key={k.id} style={{ color: R.not }}>· {g.kartlar.length > 1 ? `${k.ad.trim()}: ` : ''}açılışta devreden (Tanımlar, dönem başı) {fmt(k.acilis_borc)} ₺</span>)}
               </div>
             )}
@@ -220,8 +220,9 @@ export function KartTakvim({ onSekme }) {
           {sec.a.durum === 'asgari_odendi' && <div style={{ fontSize: 12.5, color: R.not }}>Bankanın asgarisi ödendi — vade karşılandı. Kalan bir sonraki ekstreye devretti; yeni ekstreyi girince oradan görünür.</div>}
           <div style={{ color: R.not, fontSize: 13 }}>{sec.a.son_odeme ? `Son ödeme ${tKisa(sec.a.son_odeme)}` : 'Son ödeme günü tanımsız'} · {DURUM[sec.a.durum]?.ad}</div>
           {sec.a.iki_yerde && <div style={{ fontSize: 12.5, color: R.amber }}>⚠ Hem eski sistemde hem Evvel Yeni'de ödeme var — biri mükerrer olabilir (toplanmadı).</div>}
+          {sec.a.durum === 'ekstre_yok' && <div style={{ fontSize: 12.5, color: R.not }}>Bu ayın ekstresi girilmemiş — borç var mı bilinmiyor. Kartlar'da teyit edince burada görünür.</div>}
           {sec.a.durum === 'odeme_var' && <div style={{ fontSize: 12.5, color: R.amber }}>Ödeme var ama bu ayın ekstre tutarı girilmedi — borcun kapandığı bilinmiyor (Kartlar → teyit).</div>}
-          {sec.a.durum !== 'odendi' && sec.a.durum !== 'once' && <div><Dugme kucuk ana onClick={() => ode(sec.k, sec.a)}>Kart borcunu öde →</Dugme></div>}
+          {sec.a.durum !== 'odendi' && sec.a.durum !== 'once' && sec.a.durum !== 'ekstre_yok' && <div><Dugme kucuk ana onClick={() => ode(sec.k, sec.a)}>Kart borcunu öde →</Dugme></div>}
         </Pencere>
       )}
     </div>

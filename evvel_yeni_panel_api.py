@@ -15,7 +15,6 @@ Faz 1: açılış · kapanış · kasa devri · ara teslim · ürün aç · fire
 
 import json
 import logging
-import os
 import re
 import uuid
 
@@ -31,7 +30,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_urun_api import tezgahta_sayilir   # TEK 'tezgahta sayılır' kuralı (Dalga 4, F#7)
 from evvel_yeni_olay import panel_kok   # kök biçimi tek yerde (K9)
 from evvel_yeni_cekirdek import merkez_aktor
@@ -369,14 +368,12 @@ def _okuma_dogrula(basliklar, method: str, yol: str, sube_id: str) -> None:
         if deneme_mi(cur, sube_id=sube_id):
             return
     jeton = (basliklar.get("x-evvel-oturum") or "").strip()
-    if jeton and __import__("admin_oturum").jeton_gecerli(jeton)[0]:
+    if jeton and __import__("evvel_yeni_oturum").oturum_acik(jeton):
         return
     if (basliklar.get("x-evvel-cihaz") or "").strip():
         _tablet_dogrula(basliklar, method, yol, b"", sube_id)
         return
-    if (os.environ.get("EY_PANEL_OKUMA") or "").strip().lower() == "zorla":
-        raise HTTPException(403, "Bu panel bilgisayarı bu şubeye bağlı değil — merkezden bağlantı iste")
-    __import__("kilit_gozlem").imzasiz_okuma(yol, sube_id)
+    raise HTTPException(403, "Bu panel bilgisayarı bu şubeye bağlı değil — merkezden bağlantı iste")   # adım 185: gözlem bitti, imza şart
 
 
 async def _okuma_imzasi(request: Request, sube_id: str) -> None:
@@ -406,7 +403,7 @@ def panel_durum(sube_id: str):
                 olagan = ac_olagan(cur, str(sube_id), gun)
         except Exception:  # noqa: BLE001 — okunamazsa yalnız paket / birim eşiği kalır
             log.warning("panel durum: olağan açış okunamadı", exc_info=True)
-        fiyatlar = _fiyatlar_guvenli(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]], gun)   # adım 180: tutar eşiği
+        fiyatlar = _fiyatlar_onb(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]], gun)   # adım 180: tutar eşiği
         toptancilar = [{"id": str(t["id"]), "ad": t["ad"], "kategori": t.get("kategori")} for t in sl.get("toptancilar") or []]
         kat = [{**k, "urunler": [x for x in k["urunler"] if x.get("aktif", True)]} for k in kat_hepsi if k.get("aktif", True)]
         bugunku = [{"id": o["id"], "tur": o["tur"], "zaman": str(o.get("islem_zamani") or o["olay_zamani"])[11:16], "kim": o.get("personel_ad"),
@@ -432,6 +429,7 @@ def panel_durum(sube_id: str):
         if y is not None:
             yok["qr_gerekli"] = gun >= bas
             yok["girenler"] = y.bugun_girenler(cur, str(sube_id), gun)
+            yok["dun_girenler"] = [{"personel_id": g["personel_id"], "ad": g["ad"]} for g in y.bugun_girenler(cur, str(sube_id), gun - timedelta(days=1))]
             yok["son_okutanlar"] = y.son_okutanlar(cur, str(sube_id), 120)
             yok["tablet_kayitli"] = y.tablet_kayitli(cur, str(sube_id))   # Yoklama'nın kapısı (F#26)
             yok["devir"] = y.devir_durum(cur, str(sube_id), gun)
@@ -661,7 +659,33 @@ def _onay_sart(sube_id: str, ad: str, tur: str, govde: dict) -> None:
     raise HTTPException(kod, msg)
 
 
-@router.post("/{sube_id}/acilis")
+async def _tablet_imzasi(request: Request, sube_id: str) -> None:
+    """🔒 Kimliksiz YAZAN panel uçları (Codex P1 · Fable L4b C + dar B, 28 Eki): şube GERÇEK kayıttaysa (🧪 pilot / 1 Kasım sonrası)
+    istek o şubeye bağlı panel PC'sinin cihaz imzasını taşımalı — şube kimliğini bilen dış istemci devri iptal edemez, taslak silemez,
+    sahte onay isteyemez, ara sayımı değiştiremez. Deneme şubesinde serbest (bağlanmamış PC "QR'sız geç" kırılmasın). İmza
+    doğrulayıcı Yoklama'nın PUBLIC cihaz_coz'u (QR / devir başlat ile AYNI kapı); gövde Starlette'te önbellekli, uç yine okur."""
+    ham = await request.body()
+    # Codex P2 (86–90): psycopg2 senkron — doğrulama iş parçacığında (olay döngüsü kilitli satır beklerken QR / diğer istekleri durdurmasın)
+    await run_in_threadpool(_tablet_dogrula, request.headers, request.method, request.url.path, ham, sube_id)
+
+
+def _tablet_dogrula(basliklar, method: str, yol: str, ham: bytes, sube_id: str) -> None:
+    """Senkron çekirdek: deneme şubesinde serbest; gerçek kayıttaki şubede o şubeye bağlı tablet imzası."""
+    with db() as (conn, cur):
+        if deneme_mi(cur, sube_id=sube_id):
+            return
+        y = _yoklama()
+        if y is None:
+            raise HTTPException(503, "Cihaz doğrulaması çalışmıyor — merkeze haber ver")
+        c = y.cihaz_coz(cur, basliklar, method, yol, ham, tur="tablet")
+        if str(c.get("sube_id") or "") != str(sube_id):
+            raise HTTPException(403, "Bu işlem bu şubenin panel bilgisayarından yapılır")
+
+
+_IMZALI = [Depends(_tablet_imzasi)]
+
+
+@router.post("/{sube_id}/acilis", dependencies=_IMZALI)
 def acilis_uc(sube_id: str, b: AcilisBody):
     _onay_sart(sube_id, "Açılış", "acilis", b.model_dump(mode="json"))
     return acilis(sube_id, b)
@@ -798,7 +822,7 @@ def _kapanis_uyarilari(cur, sube_id: str, gun, p: dict, b: "KapanisBody") -> tup
 
 
 def _kapanis_yaz(sube_id: str, b: "KapanisBody", gun=None, merkez: Optional[str] = None, isle_deneme: Optional[str] = None,
-                 telefonsuz: Optional[dict] = None) -> dict:
+                 telefonsuz: Optional[dict] = None, gonderim=None) -> dict:
     """Kapanış: ciro (nakit / POS / online) → Kasa kapanış beyanı; teslimler → Kasa teslim; sayım → Depo günlük sayımı
     (düşüş = kullanılan, sahip kararı); hepsi tek işlemde. Aynı gün ikinci kapanış Kasa'da reddedilir (düzeltme merkezde)."""
     _TUR = "kapanis"
@@ -833,7 +857,7 @@ def _kapanis_yaz(sube_id: str, b: "KapanisBody", gun=None, merkez: Optional[str]
             dusen = [(bil.get(x.urun_id) or {}).get("ad") or x.urun_id for x in b.sayim
                      if x.sayilan is not None and x.urun_id not in {s_["urun_id"] for s_ in satir}]
         kok = panel_kok("kapanis", sube_id, gun)
-        _oto_sayim_kapat(cur, sube_id, c["gun"])   # 📋 adım 184: sayılmamış otomatik istek kapanışı durdurmaz → 'yapilmadi'
+        yarim_sayim = _oto_sayim_kapat(cur, sube_id, c["gun"])   # 📋 otomatik istek kapanışı durdurmaz
         _ara_iptal(cur, sube_id, c["gun"], "gün kapandı")   # Fable D-A: kapanıştan sonra ara sayım doğmasın (merkez geç kapanış dahil)
         oid = _olay(cur, sube_id=sube_id, tur="kapanis", is_gunu=c["gun"], kok=kok, kaynak_tablo="panel",
                        personel_id=p["id"], personel_ad=p["ad"], tutar=Decimal(nakit) / 100,
@@ -846,23 +870,28 @@ def _kapanis_yaz(sube_id: str, b: "KapanisBody", gun=None, merkez: Optional[str]
         kim = (f"merkez (geç kapanış) · {c['merkez']} · {p['ad']}" if c.get("merkez") else f"{KIM} · {p['ad']}")
         k = kasa_yaz(cur, HareketBody(tur="kapanis", is_gunu=gun, cep=f"sube:{sube_id}", tutar=Decimal(nakit) / 100,
                                       kart=Decimal(pos) / 100, online=Decimal(onl) / 100), kim,
-                     kaynak_ref=f"kapanis:{sube_id}:{gun}", kor=True)
+                     kaynak_ref=f"kapanis:{sube_id}:{gun}", kor=not c.get("merkez"),   # merkez geç kapanışı: çekmece sonradan sayıldıysa beyan + teslim yazılır
+                     gec_teslim=sum(t["tutar"] for t in tes) if c.get("merkez") else None)
+        gec_t = {"gec_teslim": 0} if c.get("merkez") and k.get("gec_kilitli") else {}
         if k.get("tekrar") and oid is not None and not c["kuru"]:
             # içerik değişmiş ikinci kapanış: Kasa'daki beyan sessizce eski kalmasın → hepsi geri alınır, düzeltme merkezde
             raise HTTPException(409, "Bugünün kapanışı zaten yapıldı — değiştirmek için merkeze haber verin")
         for i, t in enumerate(tes):
             kasa_yaz(cur, HareketBody(tur="teslim", is_gunu=gun, kaynak=f"sube:{sube_id}", hedef=t["alan"],
                                       tutar=Decimal(t["tutar"]) / 100, teslim_eden=p["ad"]), kim,
-                     kaynak_ref=f"{kok}:teslim:{i}", kor=True)   # kör sayım: ret mesajı rakamsız (E2E #4)
-        # Codex BLOKER: geç kapanışta sayım BUGÜNÜN bakiyesine uygulanmaz (geçmiş gün uzlaştırılamaz) — olayda kalır, merkez görür
+                     kaynak_ref=f"{kok}:teslim:{i}", kor=True, **gec_t)   # kör sayım: ret mesajı rakamsız (E2E #4)
+        # Geç kapanış (merkez, sonraki gün): tezgâh sayımı personelin GÖNDERDİĞİ andaki deftere göre o iş gününe işlenir (23 Ara — eskiden hiç
+        # işlenmiyordu, günün tüketimi ertesi güne / aya kayıyordu). O andan sonra yeniden sayılan ürün atlanır; merkez bunu görür.
         gecmis = bool(c.get("merkez")) and c["gun"] != _bugun()
+        if gecmis and satir and gonderim:
+            satir = [{**x, "zaman": gonderim} for x in satir]
         # Fable: sayım kaynak_ref olay SÜRÜMÜNE bağlı (iptal sonrası yeniden kapanışta sayım yeniden yazılır; tekrar gönderimde yazılmaz)
         # ve İŞ GÜNÜNE yazılır (00:00–02:00 kapanışı dünün hareketi)
         d = sayim_yaz(cur, konum=f"bar:{sube_id}", satirlar=satir, kim=kim, tur="gunluk", gun=c["gun"],
-                      kaynak_ref=f"{kok}:sayim:{oid}") if satir and oid and not gecmis else None
-        if satir and gecmis:
-            log.warning("geç kapanış %s %s: ürün sayımı geçmiş güne uygulanmadı (olayda duruyor)", sube_id, gun)
-            __import__("evvel_yeni_olay").olay_veri_ekle(cur, oid, {"sayim_uygulanmadi": True})
+                      kaynak_ref=f"{kok}:sayim:{oid}") if satir and oid and (not gecmis or gonderim) else None
+        atl = [k_ for k_ in (d or {}).get("kayit") or [] if k_.get("atlandi")]
+        gecikme_notu = (f"Geç kapanış: {len(atl)} tezgâh ürünü sonradan yeniden sayılmış — o ürünlerin {gun[8:10]}.{gun[5:7]} tüketimi sonraki sayımın gününe yazılı"
+                        if atl else "Geç kapanış: tezgâh sayımı işlenemedi (gönderim saati yok)" if satir and oid and gecmis and not gonderim else None)
         uyarilar, merkez_uyarilari = [], []
         y = _yoklama()
         kisi_kilidi = y is not None and not c["kuru"] and not c.get("merkez") and oid is not None
@@ -870,6 +899,10 @@ def _kapanis_yaz(sube_id: str, b: "KapanisBody", gun=None, merkez: Optional[str]
             y.personel_kilidi(cur, p["id"])   # + telefon çıkış/giriş ile yarışmasın
         if oid is not None:   # yeni yazım: uyarılar + sorumlu + içeride kalanlar (değişken bilgi → tekrar korumasının DIŞINDA, sonradan eklenir)
             uyarilar, ek = _kapanis_uyarilari(cur, sube_id, c["gun"], p, b)
+            if yarim_sayim:
+                uyarilar.append(yarim_sayim)
+            if gecikme_notu:
+                uyarilar.append(gecikme_notu)
             if dusen:
                 uyarilar.append("Geç kapanış: sayımdaki " + ", ".join(dusen) + " artık sayım listesinde değil — uygulanmadı")
             merkez_uyarilari = ek["kasa_uyarilari"] + uyarilar   # merkez HEPSİNİ görür; panel kasa uyarısını GÖRMEZ
@@ -886,13 +919,13 @@ def _kapanis_yaz(sube_id: str, b: "KapanisBody", gun=None, merkez: Optional[str]
                                                kim=f"telefonsuz kapanış — merkez işledi · {c.get('merkez') or kim}"):
                 merkez_uyarilari.append("Telefonsuz kapanış: gönderenin çıkışı yazılamadı (giriş satırı değişmiş) — Çıkışı yapılmamışlar'dan bak")   # Fable nit
         return {"olay": oid, "tekrar": oid is None and bool(k.get("tekrar")), "sayilan": len(satir) if d else 0,
-                "mesaj": "Kapanış kaydedildi" + (" — ürün sayımı geçmiş güne uygulanmadı (olayda duruyor)" if satir and gecmis else ""),
+                "mesaj": "Kapanış kaydedildi",
                 "saat_engeli": engel, "uyarilar": uyarilar, "merkez_uyarilari": merkez_uyarilari, "kapanisci": p["ad"]}
     return _calistir(sube_id, b.istek_id, is_, tur=_TUR, govde=b.model_dump(mode="json"), gun=gun, merkez=merkez,
                      isle_deneme=isle_deneme)
 
 
-@router.post("/{sube_id}/kapanis")
+@router.post("/{sube_id}/kapanis", dependencies=_IMZALI)
 def kapanis_uc(sube_id: str, b: KapanisBody):
     if b.merkeze:
         return _kapanis_merkeze(sube_id, b)
@@ -905,7 +938,16 @@ def _kapanis_merkeze(sube_id: str, b: KapanisBody) -> dict:
     QR'la girmiş kişi ad + PIN → form doğrulanır, KAYIT YAZILMAZ; girilen rakamlar deneme defterine 'ret' ("telefonsuz — merkeze
     gönderildi") → merkez Bekleyen işler'den tek tıkla GEÇ KAPANIŞ (var olan yol). Rakamlar kaybolmaz; PIN hiçbir yere yazılmaz."""
     with db() as (_c, cur):
-        p = _personel(cur, sube_id, b.personel_id)   # QR'la girmiş (içeride)
+        try:
+            _fg = date.fromisoformat(str(b.istemci_gunu or "")[:10])
+        except ValueError:
+            _fg = _bugun()
+        # 23 Ara: 02:00'den sonra gönderilen dünün formu — gece kapatması herkesi 'çıktı' yaptığı için kimse seçilemiyor, kapanış gönderilemiyordu.
+        # Geçmiş günün formunda o gün bu şubeye GİRMİŞ olmak yeter (PIN yine zorunlu).
+        gecmis_form = _fg < _bugun()
+        p = _personel(cur, sube_id, b.personel_id, kapi=not gecmis_form, gun=_fg)   # QR'la girmiş (içeride)
+        if gecmis_form and _yoklama() is not None and _qr_gerekli(cur, sube_id) and not _yoklama().girdi_mi(cur, sube_id, p["id"], _fg):
+            raise HTTPException(400, "Bu formu o gün bu şubede çalışmış biri gönderebilir")
         _pin(cur, p, b.pin)
         _kapanis_tam(cur, b)
         _onay_hazirla()
@@ -933,7 +975,7 @@ def _kapanis_merkeze(sube_id: str, b: KapanisBody) -> dict:
     # K-5: kimlik + gönderim saati SUNUCUDA sabitlenir (geç kapanış işlenince çıkış bu saatle yazılır — ad / açıklama metninden karar yok)
     _y = _yoklama()
     with db() as (_c, cur):   # Codex: gönderim anındaki AÇIK giriş satırı sabitlenir (sonradan yeniden giriş kapatılmasın)
-        _yid = _y.acik_giris_id(cur, str(sube_id), p["id"]) if _y is not None else None
+        _yid = _y.acik_giris_id(cur, str(sube_id), p["id"], gun if gun < _bugun() else None) if _y is not None else None
     govde["_telefonsuz"] = {"personel_id": p["id"], "yoklama_id": _yid,
                             "zaman": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()}
     did = _deneme_ac(sube_id, "kapanis", gun, govde)
@@ -954,32 +996,6 @@ def kapanis(sube_id: str, b: KapanisBody):
 
 class DevirIptalBody(BaseModel):
     istek_id: Optional[str] = None
-
-
-async def _tablet_imzasi(request: Request, sube_id: str) -> None:
-    """🔒 Kimliksiz YAZAN panel uçları (Codex P1 · Fable L4b C + dar B, 28 Eki): şube GERÇEK kayıttaysa (🧪 pilot / 1 Kasım sonrası)
-    istek o şubeye bağlı panel PC'sinin cihaz imzasını taşımalı — şube kimliğini bilen dış istemci devri iptal edemez, taslak silemez,
-    sahte onay isteyemez, ara sayımı değiştiremez. Deneme şubesinde serbest (bağlanmamış PC "QR'sız geç" kırılmasın). İmza
-    doğrulayıcı Yoklama'nın PUBLIC cihaz_coz'u (QR / devir başlat ile AYNI kapı); gövde Starlette'te önbellekli, uç yine okur."""
-    ham = await request.body()
-    # Codex P2 (86–90): psycopg2 senkron — doğrulama iş parçacığında (olay döngüsü kilitli satır beklerken QR / diğer istekleri durdurmasın)
-    await run_in_threadpool(_tablet_dogrula, request.headers, request.method, request.url.path, ham, sube_id)
-
-
-def _tablet_dogrula(basliklar, method: str, yol: str, ham: bytes, sube_id: str) -> None:
-    """Senkron çekirdek: deneme şubesinde serbest; gerçek kayıttaki şubede o şubeye bağlı tablet imzası."""
-    with db() as (conn, cur):
-        if deneme_mi(cur, sube_id=sube_id):
-            return
-        y = _yoklama()
-        if y is None:
-            raise HTTPException(503, "Cihaz doğrulaması çalışmıyor — merkeze haber ver")
-        c = y.cihaz_coz(cur, basliklar, method, yol, ham, tur="tablet")
-        if str(c.get("sube_id") or "") != str(sube_id):
-            raise HTTPException(403, "Bu işlem bu şubenin panel bilgisayarından yapılır")
-
-
-_IMZALI = [Depends(_tablet_imzasi)]
 
 
 @router.post("/{sube_id}/devir-iptal", dependencies=_IMZALI)
@@ -1021,7 +1037,7 @@ def ara_teslim(sube_id: str, b: AraTeslimBody):
         aciklama = " ".join((b.aciklama or "").split())[:120] or None
         # Fable (21 Eki): eski kural — aynı tutar 1 dk içinde ikinci kez (pencere kapanıp açılınca yeni istek kimliği) → çift teslim olmasın
         if __import__("evvel_yeni_olay").yakin_ayni_olay(cur, sube_id=str(sube_id), tur="teslim", veri_alan="tutar", deger=str(k),
-                                                         dakika=1, istek_haric=b.istek_id):
+                                                         dakika=1, istek_haric=b.istek_id, ek={"alan": b.alan}):   # iki patrona aynı tutar ayrı teslimdir
             raise HTTPException(409, "Bu teslim az önce kaydedildi")
         kok = panel_kok("ara", sube_id, b.istek_id)
         oid = _olay(cur, sube_id=sube_id, tur="teslim", is_gunu=c["gun"], kok=kok, kaynak_tablo="panel",
@@ -1097,14 +1113,14 @@ def paket_tane_esik(birim: Optional[str], sayim_ici) -> Optional[int]:
 MERKEZ_ESIK_KAT = 10
 
 
-def konum_paket_esik(cur, konum: str, birim: Optional[str], sayim_ici) -> Optional[int]:
+def konum_paket_esik(cur, konum: str, birim: Optional[str], sayim_ici, merkez: Optional[str] = None) -> Optional[int]:
     """PUBLIC (adım 175d · sahip 14 Ara "merkez depoda sayımda izin vermiyor 100 geçiyor diye"): sayım ekranının paket/tane uyarı eşiği.
     MERKEZ DEPODA gerçekten 100+ paket kapak olur → eşik 10 katı (8oz kapak 1.000 paket); şube ve bar aynı (paket_tane_esik)."""
     e = paket_tane_esik(birim, sayim_ici)
     if e and str(konum or "").startswith("depo:"):
         try:
             from evvel_yeni_tanim_api import depo_sube_id
-            if konum == f"depo:{depo_sube_id(cur)}":
+            if konum == (merkez or f"depo:{depo_sube_id(cur)}"):   # merkez: çok ürünlü okuyucu bir kez okuyup verir
                 return e * MERKEZ_ESIK_KAT
         except Exception:  # noqa: BLE001
             log.warning("panel: merkez depo okunamadı (eşik)", exc_info=True)
@@ -1130,6 +1146,20 @@ def supheli_esik(birim: Optional[str], sayim_ici, olagan, kurus: Optional[int] =
     if (birim or "adet") != "adet":
         adaylar.append(20)
     return min(adaylar) if adaylar else None
+
+
+_FIYAT_ONB: dict = {}
+
+
+def _fiyatlar_onb(cur, idler, gun: date) -> dict:
+    """Panel /durum (5–15 sn'de bir okunur): eşik fiyatları 5 dk önbellekten — fiyat burada yalnız 'emin misin?' sınırıdır."""
+    import time
+    z, v = _FIYAT_ONB.get("v") or (0, None)
+    if v is None or _FIYAT_ONB.get("gun") != gun or time.monotonic() - z > 300 or not set(idler) <= _FIYAT_ONB["idler"]:
+        v = _fiyatlar_guvenli(cur, idler, gun)
+        if v:
+            _FIYAT_ONB.update(v=(time.monotonic(), v), gun=gun, idler=set(idler))
+    return v
 
 
 def _fiyatlar_guvenli(cur, idler, gun: Optional[date] = None) -> dict:
@@ -1353,10 +1383,13 @@ def gider_gir(sube_id: str, b: GiderBody):
             raise HTTPException(400, "Açıklama zorunlu — neye ödendiğini yaz")
         if b.fis is None:
             raise HTTPException(400, "Fiş / fatura alındı mı? — EVET ya da HAYIR seç")
+        if __import__("evvel_yeni_olay").yakin_ayni_olay(cur, sube_id=str(sube_id), tur="gider", veri_alan="tutar", deger=str(t), dakika=3,
+                                                         istek_haric=b.istek_id, ek={"aciklama": ac[:120]}):
+            raise HTTPException(409, "Bu gider az önce kaydedildi — listeden bak; gerçekten ikinci giderse açıklamayı farklı yaz")
         kok = panel_kok("gider", sube_id, b.istek_id)
         oid = _olay(cur, sube_id=sube_id, tur="gider", is_gunu=c["gun"], kok=kok, kaynak_tablo="panel",
                     personel_id=p["id"], personel_ad=p["ad"], tutar=Decimal(t) / 100,
-                    veri={"tutar": t, "aciklama": ac[:120], "kategori": (b.kategori or "").strip()[:40] or None, "fis": bool(b.fis)})
+                    veri={"tutar": t, "aciklama": ac[:120], "kategori": (b.kategori or "").strip()[:40] or None, "fis": bool(b.fis), "istek_id": b.istek_id})
         if oid is not None:
             dukkan_gideri_yaz(cur, sube_id=str(sube_id), gun=c["gun"].isoformat(), tutar=t, aciklama=ac, kim=f"{KIM} · {p['ad']}",
                               kaynak_ref=kok, giren_id=p["id"], giren=p["ad"], kategori=b.kategori, fis=b.fis)
@@ -2031,8 +2064,8 @@ def _urun_sayim_satir(cur, sube_id: str) -> Optional[dict]:
 
 def _sayim_kilidi(cur, c: dict, sube_id: str, is_: str = "") -> None:
     """📦 Merkez ürün sayımı isterken panelin yazma işlemleri bekler (merkez geç kapanış hariç).
-    📋 adım 184 — OTOMATİK istek (govde.oto): açılış / kapanış ('gun') ve kasa işlemleri ('kasa') hiç beklemez; stok işlemleri yalnız
-    sayıma BAŞLANINCA bekler (önce gelen mal kabul edilsin). Merkezin elle istediği sayım eskisi gibi hepsini kilitler."""
+    📋 OTOMATİK istek (govde.oto) hiçbir işlemi bekletmez. Merkezin elle istediği sayım sayılana kadar paneli kilitler; bütün ürünler
+    sayımı başladıktan sonra yalnız stok işlemleri açılır."""
     if c.get("merkez"):
         return
     r = _urun_sayim_satir(cur, sube_id)
@@ -2046,9 +2079,9 @@ def _sayim_kilidi(cur, c: dict, sube_id: str, is_: str = "") -> None:
             if r["durum"] == "isleniyor" and not _us_takildi(r):   # takılı kayıt (süreç öldü) günü kapattırmazlık etmesin (Fable)
                 raise HTTPException(409, "📋 Sayım kaydediliyor — birkaç saniye bekle")
             return
-        if is_ == "kasa" or not _oto_basladi(g):   # Fable: stok yalnız SAYIM SÜRERKEN durur; ürün aç / gider gün boyu girilemezse tüketim kayıtsız kalır
-            return
-        raise HTTPException(409, "📋 Depo sayımı sürüyor — stok işlemi sayım bitince (kapanış ve kasa işlemleri serbest)")
+        return   # 23 Ara: stok işlemleri de serbest — fark her ürünün sayıldığı andaki deftere göre kurulur (ürün aç ertelenince iki kez düşüyordu)
+    if g.get("kapsam") == "tam" and is_ not in ("gun", "kasa") and _oto_basladi(g):   # merkezin istediği tam sayım BAŞLADI: açılan / gelen mal kaydedilsin
+        return
     raise HTTPException(409, "📦 Merkez ürün sayımı istedi — önce ekrandaki ürünleri say ve telefonla onayla")
 
 
@@ -2063,11 +2096,29 @@ def _oto_basladi(g: dict) -> bool:
 
 
 def _oto_sayim_kapat(cur, sube_id: str, gun) -> None:
-    """Gün kapanırken sayılmamış otomatik istek 'yapilmadi' olur (merkeze iş düşer). Yalnız O GÜNÜN isteği — merkezin elle isteği durur."""
-    if __import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_panel_onay"):
+    """Gün kapanırken sayılmamış otomatik istek 'yapilmadi' olur (merkeze iş düşer). Yalnız O GÜNÜN isteği — merkezin elle isteği durur.
+    BAŞLAMIŞ ay sonu sayımı kapanmaz: yazılan kutular kalır, ertesi gün 16:00'ya kadar kaldığı yerden sürer. Dönüş: kapanış uyarısı ya da None."""
+    from evvel_yeni_cekirdek import json_ac, tablo_var
+    if tablo_var(cur, "ey_panel_onay"):
+        cur.execute("""UPDATE ey_panel_onay SET son = (%s::date + 1 + TIME '16:00') AT TIME ZONE 'Europe/Istanbul' WHERE sube_id=%s AND tur='urun_sayim'
+                        AND durum IN ('bekliyor','hata') AND govde->>'oto'='ay' AND govde->>'gun'=%s AND COALESCE(govde->'sayilan','{}'::jsonb) <> '{}'::jsonb
+                        RETURNING govde""", (gun, str(sube_id), gun.isoformat()))
+        r = cur.fetchone()
+        if r:
+            il = _us_ilerleme(json_ac(dict(r)["govde"], {}))
+            return f"Ay sonu sayımı yarım kaldı ({il['dolu']}/{il['toplam']}) — yarın sabah kaldığı yerden bitirilsin"
         cur.execute("""UPDATE ey_panel_onay SET durum='yapilmadi', mesaj='sayılmadan gün kapandı' WHERE sube_id=%s AND tur='urun_sayim'
                         AND (durum IN ('bekliyor','hata') OR (durum='isleniyor' AND islenme < NOW() - INTERVAL '2 minutes'))
                         AND govde ? 'oto' AND govde->>'gun' <= %s""", (str(sube_id), gun.isoformat()))
+
+
+def _bekleyen_sayim_yok(cur, konum: str) -> None:
+    """İstek açılmadan: aynı yerde onay bekleyen sayım varsa personel sayar, 'Bitir'de 409 alırdı."""
+    from evvel_yeni_depo_api import depo_hazirla
+    depo_hazirla(cur)
+    cur.execute("SELECT 1 FROM ey_stok_sayim WHERE konum=%s AND durum='bekliyor' LIMIT 1", (konum,))
+    if cur.fetchone():
+        raise HTTPException(409, "Bu yerde onayını bekleyen bir sayım var — önce onu onayla ya da reddet, sonra yenisini iste")
 
 
 def _ikinci_yer_ac(cur, r: Optional[dict]) -> Optional[dict]:
@@ -2138,7 +2189,7 @@ def _urun_sayim_durum(cur, sube_id: str) -> Optional[dict]:
         il = _us_ilerleme(g)
         return {"onay_id": r["id"], "konum": konum, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "kapsam": "tam",
                 "not": g.get("not"), "toplam": il["toplam"], "dolu": il["dolu"], "ustlenen": il["ustlenen"] if il["ustlenen_gecerli"] else None,
-                "dk": il["dk"], "durum": r["durum"], "mesaj": r.get("mesaj"), "oto": g.get("oto")}
+                "dk": il["dk"], "basladi": _oto_basladi(g), "durum": r["durum"], "mesaj": r.get("mesaj"), "oto": g.get("oto")}
     _gb = __import__("evvel_yeni_urun_api").urun_bilgi(cur, [str(u.get("id")) for u in g.get("urunler") or [] if u.get("id")])
     return {"onay_id": r["id"], "konum": konum, "yer": "bar (tezgah)" if konum.startswith("bar:") else "depo", "kapsam": g.get("kapsam"),
             # Codex 2. tur P2-2: görevde yalnız ürün kimliği / adı sabit — birim, tane içi, giriş birimleri ve eşik AYNI güncel katalog kaydından
@@ -2188,6 +2239,7 @@ def urun_sayim_istek(body: UrunSayimIstekBody, x_evvel_oturum: Optional[str] = H
         if not urunler:
             raise HTTPException(400, "Sayılacak ürün kalmadı" + (" (pasta sayılmaz)" if pasta else "") + (f" ({yok} ürün katalogda yok)" if yok else ""))
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ey_panel_onay:{sid}:urun_sayim",))
+        _bekleyen_sayim_yok(cur, konum)
         r = _ikinci_yer_ac(cur, _urun_sayim_satir(cur, sid))
         ek = ""
         if r:
@@ -2222,6 +2274,7 @@ def _urun_sayim_tam_iste(konum: str, tur_: str, sid: str, body, jeton) -> dict:
         if not urunler:
             raise HTTPException(400, "Bu konumda sayılacak ürün yok")
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ey_panel_onay:{sid}:urun_sayim",))
+        _bekleyen_sayim_yok(cur, konum)
         r = _ikinci_yer_ac(cur, _urun_sayim_satir(cur, sid))
         if r:
             g0 = __import__("evvel_yeni_cekirdek").json_ac(r["govde"], {})
@@ -2234,7 +2287,7 @@ def _urun_sayim_tam_iste(konum: str, tur_: str, sid: str, body, jeton) -> dict:
                     (oid, sid, json.dumps(g, ensure_ascii=False), f"Bütün ürünler sayımı · {len(urunler)} ürün", URUN_SAYIM_GUN))
     yer = "bar" if tur_ == "bar" else "depo"
     return {"ok": True, "onay_id": oid, "mesaj": f"Bütün ürünlerin sayımı istendi — {sube['ad']} {yer} · {len(urunler)} ürün · "
-            "sayım personelin telefonunda, panel sayılana kadar kilitli"}
+            "sayım personelin telefonunda; başlayınca stok işlemleri açılır"}
 
 
 class UrunSayimIptalBody(BaseModel):
@@ -2315,7 +2368,7 @@ def urun_sayim_gonder(sube_id: str, b: UrunSayimGonderBody):
             else:
                 say[u["id"]] = _tam(v, u.get("ad") or "Sayılan")
         cur.execute("""UPDATE ey_panel_onay SET govde = govde || %s::jsonb, durum='bekliyor' WHERE id=%s AND durum IN ('bekliyor','hata')
-                        RETURNING id""", (json.dumps({"sayilan": say, "giris": giris}), r["id"]))
+                        RETURNING id""", (json.dumps({"sayilan": say, "giris": giris, "anlar": {u: __import__("evvel_yeni_depo_api").sayim_ani().isoformat() for u in say}}), r["id"]))
         if not cur.fetchone():
             raise HTTPException(409, "Sayım şu an telefondan onaylanıyor — birkaç saniye bekle")
     return {"ok": True, "onay_id": r["id"], "mesaj": "Telefonunla QR'ı okut ve onayla"}
@@ -2327,7 +2380,7 @@ def urun_sayim_duzelt(sube_id: str):
     _onay_hazirla()
     with db() as (conn, cur):
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ey_panel_onay:{sube_id}:urun_sayim",))
-        cur.execute("""UPDATE ey_panel_onay SET govde = govde - 'sayilan', durum='bekliyor' WHERE sube_id=%s AND tur='urun_sayim'
+        cur.execute("""UPDATE ey_panel_onay SET govde = govde - 'sayilan' - 'anlar', durum='bekliyor' WHERE sube_id=%s AND tur='urun_sayim'
                         AND durum IN ('bekliyor','hata') AND son > NOW() AND COALESCE(govde->>'kapsam','') <> 'tam' RETURNING id""", (str(sube_id),))
         if not cur.fetchone():
             raise HTTPException(409, "Düzeltilecek sayım yok (onaylanıyor olabilir)")
@@ -2340,6 +2393,7 @@ class UrunSayimBody(BaseModel):
     urunler: List[dict] = []
     sayilan: Optional[dict] = None
     giris: Optional[dict] = None   # adım 181 · Codex P1-4: personelin birimli girişi — son yazımda GÜNCEL katalogla yeniden çevrilir
+    anlar: Optional[dict] = None   # ürün → sayıldığı an (sunucu saati) — fark o andaki defterle
     kapsam: Optional[str] = None
     oid: Optional[str] = None
     isteyen: Optional[str] = None
@@ -2369,7 +2423,8 @@ def urun_sayim_yaz(sube_id: str, b: UrunSayimBody) -> dict:
         # arada katalog değiştiyse saklı eski toplam kullanılmaz. Giriş yoksa sayı (eski istemci / birimsiz) aynen.
         gir = b.giris or {}
         satir = [{"urun_id": u["id"], **({"miktar": gir[u["id"]]} if isinstance(gir.get(u["id"]), list)
-                                         else {"miktar": v} if isinstance(v, list) else {"sayilan": v})}
+                                         else {"miktar": v} if isinstance(v, list) else {"sayilan": v}),
+                  **({"zaman": b.anlar[u["id"]]} if (b.anlar or {}).get(u["id"]) else {})}
                  for u in b.urunler for v in [b.sayilan.get(u["id"])] if v is not None]
         if len(satir) != len(b.urunler):
             raise HTTPException(400, "Bütün ürünler sayılmalı — eksikleri yaz")
@@ -2849,8 +2904,11 @@ async def us_telefon_satir(oid: str, request: Request):
             say[uid] = _tam(v.get("sayilan"), u.get("ad") or "Sayılan")
             giris.pop(uid, None)
         ts = __import__("evvel_yeni_cekirdek").simdi_tr().isoformat()
-        _us_yaz(cur, oid, {"sayilan": say, "giris": giris, "ustlenme_ts": ts})
-        g.update(sayilan=say, giris=giris, ustlenme_ts=ts)
+        anlar = {k_: a_ for k_, a_ in (g.get("anlar") or {}).items() if k_ in say}
+        if uid in say:
+            anlar[uid] = __import__("evvel_yeni_depo_api").sayim_ani(v.get("once_sn")).isoformat()
+        _us_yaz(cur, oid, {"sayilan": say, "giris": giris, "anlar": anlar, "ustlenme_ts": ts})
+        g.update(sayilan=say, giris=giris, anlar=anlar, ustlenme_ts=ts)
         il = _us_ilerleme(g)
         return {"ok": True, "dolu": il["dolu"], "toplam": il["toplam"], "sayilan": say.get(uid)}
     return await _us_telefon_is(request, oid, fn)
@@ -3034,7 +3092,7 @@ def gec_kapanis(body: DenemeBody, x_evvel_oturum: Optional[str] = Header(default
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Kayıtlı kapanış verisi okunamadı: {str(e)[:150]}")
     sonuc = _kapanis_yaz(r["sube_id"], kb, gun=r["is_gunu"], merkez=kim, isle_deneme=body.deneme_id,
-                         telefonsuz=telefonsuz if isinstance(telefonsuz, dict) else None)
+                         telefonsuz=telefonsuz if isinstance(telefonsuz, dict) else None, gonderim=r["zaman"])
     return {"ok": True, "mesaj": "Geç kapanış işlendi", "sonuc": sonuc}
 
 
@@ -3117,6 +3175,18 @@ def urun_ac_retleri(cur, bas: date, son: date) -> dict:
     retler = [dict(x) for x in cur.fetchall() or []]
     if not retler:
         return out
+    # 23 Ara: adım 181'den beri ekran "2 koli + 3 adet" gönderiyor (adet boş) → raporda adet hep boş, 'çözüldü' hiç eşleşmiyordu
+    from evvel_yeni_urun_api import miktar_cevir, urun_bilgi
+    _uids = {str(k["urun_id"]) for r in retler for k in json_ac(r.get("govde"), {}).get("kalemler") or [] if isinstance(k, dict) and k.get("urun_id")}
+    _ub = urun_bilgi(cur, sorted(_uids)) if _uids else {}
+
+    def _adet(k: dict) -> int:
+        try:
+            if k.get("miktar"):
+                return int(miktar_cevir(_ub.get(str(k["urun_id"])) or {}, k["miktar"]))
+            return int(k.get("adet") or 0)
+        except (TypeError, ValueError, HTTPException):
+            return 0
     istekler = sorted({str(r["istek_id"]) for r in retler if r.get("istek_id")})
     basari: dict = {}   # (şube, istek) → [(zaman, {ürün: adet})]
     if istekler:
@@ -3126,10 +3196,7 @@ def urun_ac_retleri(cur, bas: date, son: date) -> dict:
             kal = {}
             for k in json_ac(b.get("govde"), {}).get("kalemler") or []:
                 if isinstance(k, dict) and k.get("urun_id"):
-                    try:
-                        kal[str(k["urun_id"])] = kal.get(str(k["urun_id"]), 0) + int(k.get("adet") or 0)
-                    except (TypeError, ValueError):
-                        pass
+                    kal[str(k["urun_id"])] = kal.get(str(k["urun_id"]), 0) + _adet(k)
             basari.setdefault((str(b["sube_id"]), str(b["istek_id"])), []).append((b["zaman"], kal))
     pids = sorted({str(r["personel_id"]) for r in retler if r.get("personel_id")})
     adlar = {}
@@ -3148,17 +3215,15 @@ def urun_ac_retleri(cur, bas: date, son: date) -> dict:
             if not isinstance(k, dict) or not k.get("urun_id"):
                 continue
             uid = str(k["urun_id"])
-            try:
-                istenen = int(k.get("adet") or 0)
-            except (TypeError, ValueError):
-                istenen = 0
+            istenen = _adet(k)
             kayitli = max((kal.get(uid, 0) for kal in sonra), default=0)
             if sonra and kayitli >= istenen > 0:
                 continue   # aynı istek, sonra bu ürün en az bu adetle kaydedildi → çözüldü
             an = (str(r["sube_id"]), ig.isoformat(), uid)
             out.setdefault(an, []).append({"saat": tr_tarih_saat(r["zaman"]),
                                            "sebep": (r.get("sebep") or r["sonuc"]) + (f" · sonra yalnız {kayitli} adet kaydedildi" if kayitli else ""),
-                                           "adet": k.get("adet"), "personel": adlar.get(str(r.get("personel_id")), "?")})
+                                           "adet": istenen or (" + ".join(f"{m.get('adet')} {m.get('birim')}" for m in k.get("miktar") or [] if isinstance(m, dict)) or None),
+                                           "personel": adlar.get(str(r.get("personel_id")), "?")})
     return out
 
 

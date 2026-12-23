@@ -126,7 +126,8 @@ export default function SubePaneli({ subeId }) {
     sihirbazOnceki.current = !!(sihirbazAcik && d && !d.acilis_var);   // yalnız geçişte bir kez (sonra false)
   });
   useEffect(() => { if (tabletVar) { try { window.navigator.storage?.persist?.(); } catch { /* yok */ } } }, [tabletVar]);   // bağ silinmesin
-  const kapiAcik = !!d && yok.var && !d.acilis_var && !d.kapanis_var && !(d.kuru && kapiGecildi) && !(yok.girenler || []).some((g) => g.acik);
+  // kapanış formu açıkken (gece 02:00'de gün değişse de) giriş kapısı üstüne binmez — rakamlar yarım kalıyordu
+  const kapiAcik = modal !== 'kapanis' && !!d && yok.var && !d.acilis_var && !d.kapanis_var && !(d.kuru && kapiGecildi) && !(yok.girenler || []).some((g) => g.acik);
   useEffect(() => {   // eski panel: 15 sn (POLL_MS), sekme gizliyken durur, öne gelince hemen çeker; kapı / QR / devir beklerken 5 sn
     yukle();
     const t = window.setInterval(() => { if (!document.hidden) yukle(); }, kapiAcik || qrGorunur || devirBekliyor || d?.ara_sayim || d?.urun_sayim ? 5000 : 15000);   // ⏱ ara sayım bekliyorken de 5 sn
@@ -186,7 +187,7 @@ export default function SubePaneli({ subeId }) {
     try {
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/${yol}`, { method: 'POST', body });
       // devir (yoklama açıkken): sunucu "Devir hazır — X telefonundan 'Devrediyorum'…" der; olay yazılmaz, onaylar telefonda (D5)
-      setMesaj({ tur: r.kuru ? 'deneme' : 'tamam', metin: r.kuru ? (/^DENEME/.test(r.mesaj || '') ? r.mesaj : `DENEME — ${r.mesaj || 'kaydedilmedi'}`) : (r.devir_id || yol === 'ara-teslim') && r.mesaj ? r.mesaj : (r.tekrar ? 'Bu kayıt zaten alınmıştı' : 'Kaydedildi ✓') });   // G33
+      setMesaj({ tur: r.kuru || r.tekrar ? 'deneme' : 'tamam', metin: r.kuru ? (/^DENEME/.test(r.mesaj || '') ? r.mesaj : `DENEME — ${r.mesaj || 'kaydedilmedi'}`) : (r.devir_id || yol === 'ara-teslim') && r.mesaj ? r.mesaj : (r.tekrar ? 'Bu kayıt daha önce alınmıştı — ikinci kez yazılmadı' : 'Kaydedildi ✓') });   // G33
       taslakSil(modal); setModal(null); temizle(); sonra?.(); yukle();
     } catch (e) {
       if (e instanceof TypeError && pinli) {   // PIN tablete yazılmaz → PIN'li işlem kuyruğa girmez; form açık kalır
@@ -353,7 +354,7 @@ export default function SubePaneli({ subeId }) {
           <UrunAc key={d.gun} d={d} subeId={subeId} adaylar={kisiAdaylari} kapali={kapali} secimBildir={setAcSecim}
             bitti={bittiGoster} />
         ) : (
-          <AnaSayfa d={d} yok={yok} tabletVar={tabletVar} kapali={kapali} ac={ac} setQrBuyuk={setQrBuyuk} setMolaQr={setMolaQr} bilgi={yakinda} avansTeslim={setAvansT} />
+          <AnaSayfa d={d} yok={yok} tabletVar={tabletVar} kapali={kapali} ac={ac} setQrBuyuk={setQrBuyuk} setMolaQr={setMolaQr} avansTeslim={setAvansT} />
         )}
 
         {/* SAĞ: GÜN SONU kartları (eski: 💵 Kasa Devri · 🌙 Günü Kapat, durum çipleriyle) */}
@@ -427,6 +428,7 @@ export default function SubePaneli({ subeId }) {
                 <div style={{ color: C.soluk }}>QR bu bilgisayarda çıkmıyor. Merkez Personel › Telefonlar'dan bu şube için bağlantı linki üretsin; link BU tarayıcıda açılınca QR gelir.</div>
               )}
             </>)}
+            {dunTaslak && <button className="sp-btn sp-ana" style={{ width: '100%' }} onClick={() => ac('kapanis')}>📨 Dünün kapanış formu gönderilmedi — bitir ve gönder</button>}
             {d.kuru && <button className="sp-btn" style={{ width: '100%' }} onClick={() => setKapiGecildi(true)}>Deneme: QR'sız geç</button>}
           </div>
         </div>

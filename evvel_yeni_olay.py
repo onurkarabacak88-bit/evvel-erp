@@ -41,7 +41,7 @@ def olay_tablosu_kur() -> bool:
     global _HAZIR
     if _HAZIR:
         return True
-    from database import db, savepoint
+    from evvel_yeni_vt import db, savepoint
     try:
         with db() as (conn, cur):
             cur.execute("SET LOCAL lock_timeout = '5s'")
@@ -138,13 +138,14 @@ def olay_veri_ekle(cur, olay_id: Optional[str], ek: dict) -> None:
 
 
 def yakin_ayni_olay(cur, *, sube_id: str, tur: str, veri_alan: str, deger: str, dakika: int, istek_haric: Optional[str] = None,
-                    haric_kokler=None) -> bool:
+                    haric_kokler=None, ek: Optional[dict] = None) -> bool:
     """Son N dakikada aynı şubede aynı türde, verisinin bir alanı aynı olan BAŞKA istekli olay var mı (çift basış kilidi).
     haric_kokler: sayılmayacak kökler (ör. geri alınmış teslim — Codex 22 Eki: düzeltip yeniden giren 3 dk beklemesin)."""
-    cur.execute("""SELECT 1 FROM ey_sube_olay WHERE sube_id=%s AND tur=%s AND veri->>%s=%s
+    ek_ = [(str(a), str(b)) for a, b in (ek or {}).items()]   # başka alanlar da aynıysa (ör. teslim alan patron)
+    cur.execute("""SELECT 1 FROM ey_sube_olay WHERE sube_id=%s AND tur=%s AND veri->>%s=%s""" + " AND COALESCE(veri->>%s,'')=%s" * len(ek_) + """
                      AND olay_zamani > NOW() - make_interval(mins => %s) AND COALESCE(veri->>'istek_id','') <> %s
                      AND NOT (kok = ANY(%s)) LIMIT 1""",
-                (str(sube_id), tur, veri_alan, str(deger), int(dakika), istek_haric or "", list(haric_kokler or [])))
+                (str(sube_id), tur, veri_alan, str(deger), *[x for p in ek_ for x in p], int(dakika), istek_haric or "", list(haric_kokler or [])))
     return cur.fetchone() is not None
 
 
@@ -198,49 +199,6 @@ def olaylar(cur, sube_id: Optional[str] = None, bas: Any = None, son: Any = None
 router = APIRouter(prefix="/api/evvel-yeni/olay", tags=["evvel-yeni-olay"])
 
 
-@router.get("/kontrol")
-def olay_kontrol(gun: str, baslangic_ts: Optional[str] = None):
-    """Seçilen günün panel işlemleri eski tablolarda kaç tane/kaç ₺ — yeni defterde kaç tane/kaç ₺.
-    baslangic_ts: çift yazımın açıldığı an, TÜRKİYE duvar saati (eski tablolar TR saatiyle tutuluyor — Fable).
-    Çift yazım: 1. kısım 2026-10-16T11:47, 2. kısım (ürün aç/fire/açılış) 2026-10-16T12:30 (TR)."""
-    from database import db
-    olay_tablosu_kur()
-    bas = baslangic_ts or "1970-01-01"
-    with db() as (conn, cur):
-        eski = {}
-        cur.execute("""SELECT COUNT(*) n, COALESCE(SUM(NULLIF(meta::jsonb->'x_rapor'->>'nakit','')::numeric),0) t FROM sube_operasyon_event
-                        WHERE tarih=%s AND tip='KAPANIS' AND durum='tamamlandi' AND cevap_ts >= %s::timestamp""", (gun, bas))
-        eski["kapanis"] = dict(cur.fetchone())
-        cur.execute("""SELECT COUNT(*) n, COALESCE(SUM(tutar),0) t FROM kasa_teslim
-                        WHERE tarih=%s AND olusturma >= %s::timestamp
-                          AND NOT (teslim_turu='gun_sonu' AND COALESCE(aciklama,'') LIKE 'Kapanış otomatik%%')""", (gun, bas))
-        eski["teslim"] = dict(cur.fetchone())
-        cur.execute("""SELECT COUNT(*) n, COALESCE(SUM(tutar),0) t FROM anlik_giderler
-                        WHERE tarih=%s AND odeme_yontemi='nakit' AND COALESCE(kaynak_tablo,'') <> 'personel_avans'
-                          AND id NOT LIKE 'avans_%%' AND olusturma >= %s::timestamp""", (gun, bas))
-        eski["gider"] = dict(cur.fetchone())
-        for et, t in (("URUN_AC", "urun_ac_hepsi"), ("URUN_KULLANIMA_AL", "urun_kullanima_al"),
-                      ("URUN_STOK_EKLE", "stok_ekle"), ("SUBE_FIRE", "fire")):
-            cur.execute("""SELECT COUNT(*) n, 0 t FROM operasyon_defter WHERE tarih=%s AND etiket=%s AND olay_ts >= %s::timestamp""",
-                        (gun, et, bas))
-            eski[t] = dict(cur.fetchone())
-        cur.execute("""SELECT COUNT(*) n, COALESCE(SUM(kasa_sayim),0) t FROM sube_operasyon_event
-                        WHERE tarih=%s AND tip='ACILIS' AND durum='tamamlandi' AND cevap_ts >= %s::timestamp""", (gun, bas))
-        eski["acilis"] = dict(cur.fetchone())
-        yeni = {}
-        cur.execute("""SELECT COUNT(DISTINCT kok) n, 0 t FROM ey_sube_olay WHERE is_gunu=%s AND tur IN ('urun_ac','urun_bitti')""", (gun,))
-        yeni["urun_ac_hepsi"] = dict(cur.fetchone())
-        for t in ("kapanis", "teslim", "gider", "avans", "iptal", "urun_kullanima_al", "stok_ekle", "fire", "acilis"):
-            cur.execute("""SELECT COUNT(DISTINCT kok) n, COALESCE(SUM(tutar_kurus) FILTER (WHERE surum=1),0)/100.0 t
-                             FROM ey_sube_olay WHERE is_gunu=%s AND tur=%s""", (gun, t))
-            yeni[t] = dict(cur.fetchone())
-    f = lambda d: {"adet": int(d["n"]), "tutar": float(d["t"])}  # noqa: E731
-    sonuc = {k: {"eski": f(eski[k]) if k in eski else None, "yeni": f(yeni[k])} for k in yeni}
-    for k, v in sonuc.items():
-        v["tutuyor"] = v["eski"] is None or v["eski"]["adet"] == v["yeni"]["adet"]
-    return {"gun": gun, "karsilastirma": sonuc, "not": "Eski tablo satırı (çift yazım başladıktan sonra) = yeni defter kökü olmalı."}
-
-
 # ── PUBLIC (Dalga 4, F#11/F#12): "yeni panelin iptal edilmemiş olayları" süzgeci 10 yerde, "gün kapandı mı" 3 yerde ayrı yazılıydı ──
 def panel_olaylari(cur, sube_id: Optional[str] = None, bas: Any = None, son: Any = None, turler=None) -> list:
     """Yeni şube panelinin (kaynak 'panel') İPTAL EDİLMEMİŞ olayları; her birine açılmış veri 'v' (sözlük) eklenir."""
@@ -251,6 +209,20 @@ def panel_olaylari(cur, sube_id: Optional[str] = None, bas: Any = None, son: Any
         v = o.get("veri")
         out.append({**o, "v": __import__("evvel_yeni_cekirdek").json_ac(v, {})})
     return out
+
+
+def donem_subeleri(cur, bas, son) -> list:
+    """PUBLIC (Bar · Satış) — aktif şubeler + o aralıkta panel kaydı olan KAPALI şubeler (23 Ara: şube kapanınca geçmiş ayının sayımı,
+    satış kontrolü ve kasa devri raporlardan siliniyordu)."""
+    from evvel_yeni_tanim_api import subeler
+    hepsi = subeler(cur, hepsi=True)
+    if all(s["aktif"] for s in hepsi):
+        return hepsi
+    var = set()
+    if __import__("evvel_yeni_cekirdek").tablo_var(cur, "ey_sube_olay"):
+        cur.execute("SELECT DISTINCT sube_id FROM ey_sube_olay WHERE is_gunu BETWEEN %s AND %s", (bas, son))
+        var = {str(dict(r)["sube_id"]) for r in cur.fetchall() or []}
+    return [s for s in hepsi if s["aktif"] or str(s["id"]) in var]
 
 
 def gun_kapandi(cur, sube_id: str, gun) -> bool:

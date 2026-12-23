@@ -4,10 +4,8 @@ edilmesi iyi olacak" · Fable + Codex tasarım görüşü).
   · HAFTALIK  : salı, 10 ürün (panelde) — farkı çıkanlar · değerli · eksi · uzun süredir sayılmayan · 1 RASTGELE. Ayın son 7 günü atlanır.
   · İKİNCİ SAYIM: otomatik sayımda farkı BUYUK_FARK_TL'yi geçen ürünler, BAŞKA biri tarafından yeniden saydırılır (merkez ikisini yan yana görür).
 Yeni sayım ekranı / tablosu YOK: görev = panelin 'urun_sayim' satırı (govde.oto), kayıt = Depo sayim_yaz(onay_bekle) → merkez onayı olmadan
-stok DEĞİŞMEZ. Otomatik istek kapanışı ve kasa işlemlerini HİÇ, stok işlemlerini yalnız sayım SÜRERKEN durdurur;
-sayılmazsa kapanışta 'yapilmadi' (ay sonu sayımı Bekleyen işler'e düşer, diğerleri Depo › Nerede? şeridinde görünür). Bar burada YOK (kapanış sayıyor).
+stok DEĞİŞMEZ. Otomatik istek hiçbir işlemi durdurmaz; sayılmazsa kapanışta 'yapilmadi', yarım kalan ay sonu sayımı ertesi gün sürer (ay sonu sayımı Bekleyen işler'e düşer, diğerleri Depo › Nerede? şeridinde görünür). Bar burada YOK (kapanış sayıyor).
 """
-import json
 import logging
 import secrets
 import uuid
@@ -16,7 +14,7 @@ from typing import Optional
 
 from fastapi import APIRouter
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import bekleyen_is_kaydet, deneme_mi, is_gunu, json_ac, simdi_tr, tablo_var
 
 log = logging.getLogger(__name__)

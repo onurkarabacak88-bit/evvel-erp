@@ -25,7 +25,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import aktor as _aktor, ay_kaydir, bugun as _bugun, kurus as _kurus, tl_sayi as _tl_sayi
 from evvel_yeni_cekirdek import takvim_durumu
 from evvel_yeni_kopru import gecis_odenen
@@ -62,6 +62,9 @@ def _hazirla():
                 kim TEXT, olusturma TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
             cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ey_kredi_taksit_sira ON ey_kredi_taksit(kredi_id, sira)")
             cur.execute("CREATE INDEX IF NOT EXISTS ey_kredi_taksit_kredi ON ey_kredi_taksit(kredi_id, vade)")
+        if not _tv(cur, "ey_kredi_tutar"):   # 23 Ara: aylık taksit değişince geçmiş aylar eski tutarıyla kalır
+            cur.execute("""CREATE TABLE IF NOT EXISTS ey_kredi_tutar (kredi_id TEXT NOT NULL, gecerli_ay TEXT NOT NULL, tutar BIGINT NOT NULL, kim TEXT,
+                             zaman TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (kredi_id, gecerli_ay))""")
         cur.execute("SELECT COUNT(*) AS n FROM ey_kredi")
         if int(dict(cur.fetchone())["n"]) == 0:
             _ilk_kopya(cur)
@@ -210,23 +213,26 @@ def liste():
     with db() as (conn, cur):
         kr = _krediler(cur)
         pl = _plan_oku(cur, [k["id"] for k in kr if k.get("plan_var")])
-        bg = _bugun()
+        bg, tg = _bugun(), _tutar_gecmisi(cur)
         out = []
         for k in kr:
-            gt = _gecerli_taksit(k, pl.get(k["id"]) if k.get("plan_var") else None, bg)
+            gt = _gecerli_taksit(k, pl.get(k["id"]) if k.get("plan_var") else None, bg, tg)
             # Codex L6 P1-3: planı bozuk kredide tutar ÖNERİLMEZ, bozukluk söylenir (sessizce eski tutara dönmek yanıltır)
             out.append({"id": k["id"], "ad": k["ad"], "odeme_gunu": k["odeme_gunu"],
                         "taksit": _tl_sayi(gt) if gt is not None else None, "plan_bozuk": gt is None})
         return {"krediler": out}
 
 
-def kredi_aylari(cur, yil: int, bugun: date) -> tuple:
+def _kaynaklar(cur) -> dict:
+    """Takvim hesabının okumaları — birden çok yıl isteyen çağıran bir kez okur."""
+    return {"eski": _eski_odenen(cur), "bas": __import__("evvel_yeni_cekirdek").borc_baslangici(cur), "yeni": _yeni_odenen(cur), "tutar": _tutar_gecmisi(cur)}
+
+
+def kredi_aylari(cur, yil: int, bugun: date, kaynak: Optional[dict] = None) -> tuple:
     """Kredi takviminin TEK hesabı (takvim ekranı + Bekleyen işler okur — kira_aylari ile aynı yapı). Dönüş (krediler, dönem başı)."""
-    import evvel_yeni_kasa_api as kasa
     kr = _krediler(cur)
-    eski = _eski_odenen(cur)
-    bas = kasa.donem_baslangici(cur).isoformat()[:7]
-    yeni = _yeni_odenen(cur)
+    q = kaynak or _kaynaklar(cur)
+    eski, bas, yeni, tutarlar = q["eski"], q["bas"], q["yeni"], q["tutar"]
     planlar = _plan_oku(cur, [k["id"] for k in kr if k.get("plan_var")])
     aylar = [f"{yil}-{m:02d}" for m in range(1, 13)]
     out = []
@@ -255,7 +261,7 @@ def kredi_aylari(cur, yil: int, bugun: date) -> tuple:
                 vade = ay_vade.get(a) or _gun(int(a[:4]), int(a[5:7]), k["odeme_gunu"])
             else:
                 aktif_ay = (not plan_bozuk) and a >= k["ilk_ay"] and (son_ay is None or a <= son_ay)
-                bek = int(k["aylik_taksit"]) if aktif_ay else 0
+                bek = _ay_taksiti(k, tutarlar, a) if aktif_ay else 0
                 vade = _gun(int(a[:4]), int(a[5:7]), k["odeme_gunu"])
             # Fable+Codex: aynı taksit iki sistemde de girilmişse TOPLANMAZ — yeni kayıt varsa eski sayılmaz; ikisi de varsa işaret
             od_y = yeni.get((k["id"], a), 0)
@@ -269,7 +275,7 @@ def kredi_aylari(cur, yil: int, bugun: date) -> tuple:
             kalan = 0 if durum in ("odendi", "yok") else max(0, bek - od)
             satir.append({"ay": a, "beklenen": _tl_sayi(bek), "odenen": _tl_sayi(od), "kalan": _tl_sayi(kalan),
                           "durum": durum, "vade": vade.isoformat(), "iki_yerde": iki_yerde})
-        gt = _gecerli_taksit(k, plan, bugun)
+        gt = _gecerli_taksit(k, plan, bugun, tutarlar)
         out.append({"id": k["id"], "ad": k["ad"], "tur": k.get("tur"), "taksit": _tl_sayi(gt) if gt is not None else None,
                     "odeme_gunu": k["odeme_gunu"], "ilk_ay": ilk_ay, "son_ay": son_ay, "aylar": satir,
                     "plan_var": bool(k.get("plan_var")), "plan_bozuk": plan_bozuk, "plan_adet": len(plan) if plan else None,
@@ -279,13 +285,30 @@ def kredi_aylari(cur, yil: int, bugun: date) -> tuple:
     return out, bas
 
 
-def _gecerli_taksit(k: dict, plan: Optional[list], bugun: date) -> Optional[int]:
+def _tutar_gecmisi(cur) -> dict:
+    """{kredi_id: [(ay, kuruş)…]} — plansız kredinin taksit sürümleri (yalnız tutarı değişmiş kredilerde satır var)."""
+    from evvel_yeni_cekirdek import tablo_var
+    if not tablo_var(cur, "ey_kredi_tutar"):
+        return {}
+    cur.execute("SELECT kredi_id, gecerli_ay, tutar FROM ey_kredi_tutar ORDER BY gecerli_ay")
+    out: dict = {}
+    for r in [dict(x) for x in cur.fetchall() or []]:
+        out.setdefault(r["kredi_id"], []).append((r["gecerli_ay"], int(r["tutar"])))
+    return out
+
+
+def _ay_taksiti(k: dict, gecmis: dict, ay: str) -> int:
+    g = [t for a, t in gecmis.get(k["id"], []) if a <= ay]
+    return g[-1] if g else int(k["aylik_taksit"])
+
+
+def _gecerli_taksit(k: dict, plan: Optional[list], bugun: date, tutarlar: Optional[dict] = None) -> Optional[int]:
     """Ödeme formunun öneri tutarı: planlı kredide BU AYIN (yoksa sıradaki, yoksa son) taksiti — sabit aylik_taksit yanıltmasın.
     Codex L6 P1-3: plan_var ama satır yoksa SESSİZCE aylik_taksit'e dönülmez — tutar önerilmez (bilinmeyen borç ≠ sıfır borç)."""
     if k.get("plan_var") and not plan:
         return None
     if not plan:
-        return int(k["aylik_taksit"])
+        return _ay_taksiti(k, tutarlar or {}, f"{bugun.year:04d}-{bugun.month:02d}")
     bu_ay = f"{bugun.year:04d}-{bugun.month:02d}"
     for s in plan:
         if s["vade"].isoformat()[:7] == bu_ay:
@@ -327,11 +350,12 @@ def _bekleyen(cur, baglam: dict) -> list:
     krediye bağsız ödemeler düşmez (takvim ekranında görünür)."""
     bugun = _bugun()
     bu_ay = bugun.strftime("%Y-%m")
-    pencere = {ay_kaydir(bu_ay, i) for i in (-2, -1, 0, 1)}   # son 3 ay + gelecek ayın ilk günleri (ay sonu yaklaşması)
+    pencere = {ay_kaydir(bu_ay, i) for i in range(-11, 2)}   # son 12 ay + gelecek ayın ilk günleri (3 aydan eski taksit listeden düşüyordu)
     kred = {}
     with savepoint(cur, "sp_ey_kredi_bekleyen"):   # okuma hatası ortak işlemi bozmasın
+        q = _kaynaklar(cur)
         for yil in sorted({int(a[:4]) for a in pencere}):
-            krs, _bas = kredi_aylari(cur, yil, bugun)
+            krs, _bas = kredi_aylari(cur, yil, bugun, q)
             for k in krs:
                 d = kred.setdefault(k["id"], {"ad": k["ad"], "gec": [], "yak": [], "bozuk": False})
                 d["bozuk"] = d["bozuk"] or bool(k.get("plan_bozuk"))
@@ -389,6 +413,8 @@ class KrediBody(BaseModel):
     taksit_sayisi: Optional[int] = None
     aktif: bool = True
     plan: Optional[PlanBody] = None
+    gecerli_ay: Optional[str] = None         # düzeltmede: yeni aylık taksit hangi aydan geçerli (boş = bu ay)
+    istek_id: Optional[str] = None
 
 
 def _plan_dogrula(p: PlanBody) -> tuple:
@@ -466,8 +492,11 @@ def kredi_ekle(b: KrediBody, x_evvel_oturum: Optional[str] = Header(default=None
     _hazirla()
     t, gun, ilk_ay, adet, satirlar = _dogrula(b)
     with db() as (conn, cur):
-        kid = str(uuid.uuid4())
+        kid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"evvel-kredi:{b.istek_id[:64]}")) if b.istek_id else str(uuid.uuid4())
         kim = _aktor(cur, x_evvel_oturum)
+        cur.execute("SELECT 1 FROM ey_kredi WHERE id=%s", (kid,))
+        if cur.fetchone():
+            return {"ok": True, "id": kid, "tekrar": True, "mesaj": "Bu kredi zaten eklendi"}
         cur.execute("""INSERT INTO ey_kredi (id, ad, tur, aylik_taksit, odeme_gunu, ilk_ay, taksit_sayisi, aktif, kim)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                     (kid, b.ad.strip()[:120], b.tur, t, gun, ilk_ay, adet, b.aktif, kim))
@@ -501,6 +530,18 @@ def kredi_duzelt(kid: str, b: KrediBody, x_evvel_oturum: Optional[str] = Header(
             if any(k[0] == kid for k in _yeni_odenen(cur)) or any(k[0] == m["eski_id"] for k in eski):
                 raise HTTPException(409, "Bu kredide ödeme kaydı var — taksit planı topluca yeniden üretilmez")
         kim = _aktor(cur, x_evvel_oturum)
+        ga = (b.gecerli_ay or _bugun().strftime("%Y-%m"))[:7]
+        try:
+            date.fromisoformat(ga + "-01")
+        except ValueError:
+            raise HTTPException(400, "Yeni taksitin geçerli olduğu ay YYYY-AA")
+        if b.plan is None and not m.get("plan_var") and int(t) != _ay_taksiti(m, _tutar_gecmisi(cur), ga):
+            # ilk sürüm = bugüne kadarki tutar (baştan); sonra yeni tutar seçilen aydan itibaren
+            cur.execute("INSERT INTO ey_kredi_tutar (kredi_id, gecerli_ay, tutar, kim) SELECT %s,'0001-01',%s,%s WHERE NOT EXISTS (SELECT 1 FROM ey_kredi_tutar WHERE kredi_id=%s)",
+                        (kid, m["aylik_taksit"], kim, kid))
+            cur.execute("DELETE FROM ey_kredi_tutar WHERE kredi_id=%s AND gecerli_ay > %s", (kid, ga))
+            cur.execute("""INSERT INTO ey_kredi_tutar (kredi_id, gecerli_ay, tutar, kim) VALUES (%s,%s,%s,%s)
+                           ON CONFLICT (kredi_id, gecerli_ay) DO UPDATE SET tutar=EXCLUDED.tutar, kim=EXCLUDED.kim, zaman=NOW()""", (kid, ga, t, kim))
         cur.execute("""UPDATE ey_kredi SET ad=%s, tur=%s, aylik_taksit=%s, odeme_gunu=%s, ilk_ay=%s, taksit_sayisi=%s, aktif=%s, kim=%s
                        WHERE id=%s""", (b.ad.strip()[:120], b.tur, t, gun, ilk_ay, adet, b.aktif, kim, kid))
         if satirlar:

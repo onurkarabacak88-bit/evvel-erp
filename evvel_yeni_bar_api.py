@@ -22,7 +22,7 @@ from typing import Optional
 
 from fastapi import APIRouter
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/evvel-yeni/bar", tags=["evvel-yeni-bar"])
@@ -164,9 +164,9 @@ def vardiya_bardaklari(cur, sube_id: str, gun: date, kesim_ts, kesim_say: list) 
     for o in __import__("evvel_yeni_olay").panel_olaylari(cur, sube_id=str(sube_id), bas=gun, son=gun, turler={"acilis", "kapanis", "urun_ac"}):
         v = o["v"]
         if o["tur"] == "urun_ac":
-            ac += [(o["olay_zamani"], str(x.get("urun_id")), int(x.get("adet") or 0)) for x in v.get("kalemler") or [] if str(x.get("urun_id")) in bid]
+            ac += [(o.get("islem_zamani") or o["olay_zamani"], str(x.get("urun_id")), int(x.get("adet") or 0)) for x in v.get("kalemler") or [] if str(x.get("urun_id")) in bid]
             continue
-        ev[o["tur"]] = {"ts": o["olay_zamani"], "say": {str(x.get("urun_id")): x.get("sayilan") for x in v.get("sayim") or []}}
+        ev[o["tur"]] = {"ts": o.get("islem_zamani") or o["olay_zamani"], "say": {str(x.get("urun_id")): x.get("sayilan") for x in v.get("sayim") or []}}
     dv = {str(x.get("urun_id")): x.get("sayilan") for x in kesim_say or []}
     if "acilis" not in ev or "kapanis" not in ev or not kesim_ts:
         return None
@@ -220,11 +220,11 @@ def _bar_yeni(cur, subeler: list, ay_bas: date, bas: date, son: date) -> dict:
         if o["tur"] == "urun_ac":
             for x in v.get("kalemler") or []:
                 if str(x.get("urun_id")) in sayilan_id:
-                    ac.setdefault(sid, []).append((o["olay_zamani"], o["is_gunu"], str(x["urun_id"]), int(x.get("adet") or 0)))
+                    ac.setdefault(sid, []).append((o.get("islem_zamani") or o["olay_zamani"], o["is_gunu"], str(x["urun_id"]), int(x.get("adet") or 0)))
             continue
         say = {str(x.get("urun_id")): (int(x["sayilan"]) if x.get("sayilan") is not None else None) for x in v.get("sayim") or []}
         say["pasta"] = None if v.get("pasta_toplam") is None else int(v["pasta_toplam"])
-        ev.setdefault(sid, {}).setdefault(o["is_gunu"], {})[o["tur"]] = {"say": say, "ts": o["olay_zamani"], "kim": o.get("personel_ad")}
+        ev.setdefault(sid, {}).setdefault(o["is_gunu"], {})[o["tur"]] = {"say": say, "ts": o.get("islem_zamani") or o["olay_zamani"], "kim": o.get("personel_ad")}
     if pasta_id:   # pasta vitrine sevkle gelir (ürün aç ile değil) — şubenin KABUL ettiği pasta = bara giren pasta
         try:
             from evvel_yeni_moduller import acik as _acik
@@ -409,7 +409,7 @@ def _pilot_ekle(sonuc: dict, subeler: list, ay_bas: date, bas: date, son: date) 
 
 @router.get("/ozet")
 def bar_ozet(ay: Optional[str] = None, sube_id: Optional[str] = None, evren: Optional[str] = None):
-    from evvel_yeni_tanim_api import subeler as _ey_subeler
+    from evvel_yeni_olay import donem_subeleri
     from evvel_yeni_cekirdek import bugun as _bugun, yeni_donem
     bugun = _bugun()
     a_ = (ay or bugun.strftime("%Y-%m"))[:7]
@@ -417,7 +417,7 @@ def bar_ozet(ay: Optional[str] = None, sube_id: Optional[str] = None, evren: Opt
     ay_son = (ay_bas.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
     bas, son = ay_bas - timedelta(days=1), min(ay_son, bugun)
     with db() as (conn, cur):
-        subeler = [s for s in _ey_subeler(cur) if not sube_id or s["id"] == sube_id]
+        subeler = [s for s in donem_subeleri(cur, ay_bas, son) if not sube_id or s["id"] == sube_id]
         # A2/B4 (köprü taraması 23 Eki): kaynak BAKILAN aya göre (bugüne değil) — 1 Kasım'dan sonra Ekim raporu eski köprüden dolu gelir
         if (evren == "yeni") if evren in ("yeni", "eski") else yeni_donem(cur, son):   # Evvel Yeni defterleri; eski okuma yalnız geçişte
             return {"ay": a_, **_bar_yeni(cur, subeler, ay_bas, bas, son)}

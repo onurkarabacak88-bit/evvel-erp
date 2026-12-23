@@ -1,0 +1,1 @@
+const r=i=>(i||[]).map(a=>`${a.ad} ${a.sayilan}`).join(" · ")||"—",s=i=>(i||[]).map(a=>`${String(a.ad||"").replace(/^bardak\s*/i,"").replace(/\s*bardak$/i,"")||"bardak"} ${a.sayilan}`).join(" / ");export{s as b,r as k};

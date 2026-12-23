@@ -7,7 +7,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useState } from 'react';
 import { api } from '../../utils/api';
-import { Dugme, fmt, num, PI_CSS, R, sayfayaGit, tKisa, useSonIstek } from './KasaModulu';
+import { yapabilir } from './yetki';
+import { Dugme, fmt, num, PI_CSS, R, sayfayaGit, soruOnay, tKisa, useSonIstek } from './KasaModulu';
 import { AY_UZUN, AyIzgara, DURUM, Lejant, Pencere, YilSecici } from './AyTakvim';   // ortak takvim (Dalga 5, T4-08 — kopya kalktı)
 
 const MOR = '#7B4FB8';   // kira artış ayı
@@ -17,10 +18,11 @@ export function KiraTakvim({ onSekme }) {
   const [v, setV] = useState(null);
   const [hata, setHata] = useState(null);
   const [sec, setSec] = useState(null);   // {s, a, i}
-  useSonIstek(`/evvel-yeni/kira/takvim?yil=${yil}`, setV, setHata, true);   // ortak 'son istek kazanır' (T4-09)
+  const [hataSec, setHataSec] = useState('');
+  const yukle = useSonIstek(`/evvel-yeni/kira/takvim?yil=${yil}`, setV, setHata, true);   // ortak 'son istek kazanır' (T4-09)
 
   const satirlar = (v?.subeler || []).map((s) => ({
-    id: s.sube_id, kaynak: s, baslik: s.ad,
+    id: s.sube_id, kaynak: s, baslik: s.kapali ? `${s.ad} (kapalı)` : s.ad,
     // F3.13 (sim 26 Eki): tanımsız kirada "Tanımlar › Şubeler › Düzelt" düz yazıydı → bağlantı (işin yapıldığı yer)
     alt: s.kira_yok || s.kira != null
       ? `${s.kira_yok ? 'mülk bizim — kira yok' : `${fmt(s.kira)} ₺/ay`}${s.odeme_gunu ? ` · ayın ${s.odeme_gunu}. günü` : ''}${s.artis_ayi ? ` · artış ${AY_UZUN[s.artis_ayi - 1]}` : ''}`
@@ -42,7 +44,7 @@ export function KiraTakvim({ onSekme }) {
       <Lejant ek={[{ ad: '📈 kira artış ayı', renk: MOR }]} />
       {hata && <div style={{ color: R.kirmizi }}>{hata}</div>}
       {!v && !hata && <div style={{ color: R.not }}>Takvim hazırlanıyor…</div>}
-      {v && <AyIzgara satirlar={satirlar} ilkBaslik="Şube" onHucre={(s, a, i) => setSec({ s: s.kaynak, a, i })} />}
+      {v && <AyIzgara satirlar={satirlar} ilkBaslik="Şube" onHucre={(s, a, i) => { setHataSec(''); setSec({ s: s.kaynak, a, i }); }} />}
       {sec && (
         <Pencere baslik={`🏠 ${sec.s.ad} · ${AY_UZUN[sec.i]} ${v.yil}`} onKapat={() => setSec(null)}>
           {(sec.a.artis_ayi || sec.a.artis) && <div style={{ color: MOR, fontWeight: 700 }}>📈 {sec.a.artis ? `Kira bu ay arttı: ${fmt(sec.a.onceki_tutar)} → ${fmt(sec.a.beklenen)} ₺` : 'Kira artış ayı — yeni tutarı Tanımlar → Şubeler\'den gir'}</div>}
@@ -56,6 +58,13 @@ export function KiraTakvim({ onSekme }) {
               try { window.sessionStorage.setItem('ey_odeme_on', JSON.stringify({ konu: 'kira', sube_id: sec.s.sube_id, ait_ay: sec.a.ay, tutar: sec.a.kalan })); } catch { /* yut */ }
               setSec(null); onSekme?.('odemeler');
             }}>Kalanı öde ({fmt(sec.a.kalan)} ₺) →</Dugme></div>
+          )}
+          {sec.s.kapali && sec.a.beklenen > 0 && yapabilir('tanim.sube.islem') && (
+            <div><Dugme kucuk onClick={async () => {
+              if (!(await soruOnay(`${sec.s.ad} kirası ${AY_UZUN[sec.i]} ${v.yil} ayından itibaren bitsin mi?\nBu ay ve sonrası için kira beklenmez; öncesi aynen kalır.`, 'Bitir'))) return;
+              try { await api(`/evvel-yeni/kira/${encodeURIComponent(sec.s.sube_id)}`, { method: 'POST', body: { tutar: 0, gecerli_ay: sec.a.ay } }); setSec(null); yukle(); }
+              catch (e) { setHataSec(e?.message || 'Kaydedilemedi'); }
+            }}>Kira bu aydan itibaren bitti</Dugme>{hataSec && <div style={{ color: R.kirmizi, fontSize: 13 }}>{hataSec}</div>}</div>
           )}
         </Pencere>
       )}

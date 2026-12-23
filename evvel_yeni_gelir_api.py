@@ -16,7 +16,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
-from database import db
+from evvel_yeni_vt import db
 from evvel_yeni_kasa_api import komisyon as _komisyon
 from evvel_yeni_kasa_api import (DIS_TURLERI, giris_gelir_sinifi, kasa_baslangic as _baslangic, kasa_hazirla as _hazirla, pos_oranlari as _oranlar, kasa_kayitlari as _yukle,
                                  kapanissiz_gunler)
@@ -49,6 +49,8 @@ def _toplamla(kayit, C, bas_i, son_i, kesim_gun=None):
             continue
         if kesim_gun and int(h["is_gunu"][8:10]) > kesim_gun:
             continue
+        if (h["veri"] or {}).get("kapali"):   # "o gün kapalıydı": ciro 0, gün sayısına girmez
+            continue
         n, p, o, ayrimsiz = _kapanis_kanallari(h)
         s = sube.setdefault(h["cep"], {"nakit": 0, "pos": 0, "online": 0, "gunler": {}, "onaysiz": 0, "ayrimsiz": 0})
         s["nakit"] += n
@@ -58,6 +60,21 @@ def _toplamla(kayit, C, bas_i, son_i, kesim_gun=None):
         s["ayrimsiz"] += ayrimsiz
         s["gunler"][h["is_gunu"]] = {"nakit": n, "pos": p, "online": o, "onay": h["durum"] == "onaylandi", "ayrimsiz": ayrimsiz,
                                      "kaydeden": h.get("kaydeden")}
+    # Çekmeceden elden verilen müşteri iadesi: POS'ta iade fişi kesilmediği için kapanış nakdinin içinde satış gibi duruyor → gelirden düşer (23 Ara)
+    for h in kayit:
+        v = h["veri"] or {}
+        if h["tur"] != "odeme" or v.get("kaynak") != "musteri_iadesi" or not (bas_i <= h["is_gunu"] <= son_i) \
+                or (kesim_gun and int(h["is_gunu"][8:10]) > kesim_gun):
+            continue
+        for p in v.get("parcalar") or []:
+            t = int(p.get("tutar") or 0)
+            if t and str(p.get("cep") or "").startswith("sube:"):
+                s = sube.setdefault(p["cep"], {"nakit": 0, "pos": 0, "online": 0, "gunler": {}, "onaysiz": 0, "ayrimsiz": 0})
+                s["nakit"] -= t
+                s["iade"] = s.get("iade", 0) + t
+                g = s["gunler"].setdefault(h["is_gunu"], {"nakit": 0, "pos": 0, "online": 0, "onay": True, "ayrimsiz": False, "kaydeden": None})
+                g["nakit"] -= t
+                g["iade"] = g.get("iade", 0) + t
     return sube
 
 
@@ -81,8 +98,12 @@ def gelir_ozet(ay: Optional[str] = None):
     # Kıyas: geçen ayın AYNI günlerine kadar (ay bitmediyse adil kıyas)
     gecen_son = date.fromordinal(ay_bas.toordinal() - 1)
     gecen_bas = date(gecen_son.year, gecen_son.month, 1)
-    kesim = None if ay_son < bugun else bugun.day
-    G = _toplamla(kayit, C, gecen_bas.isoformat(), gecen_son.isoformat(), kesim_gun=kesim)
+    # 23 Ara: bugünün kapanışı akşam gelir → iki taraf da DÜNE kadar kıyaslanır; bu ay açık olmayan şubenin geçen ayki cirosu kıyasa girmez
+    kesim = None if ay_son < bugun else bugun.day - 1
+    G = _toplamla(kayit, C, gecen_bas.isoformat(), gecen_son.isoformat(), kesim_gun=kesim) if kesim != 0 else {}
+    SK = S if kesim is None else _toplamla(kayit, C, bas_i, son_i, kesim_gun=kesim) if kesim else {}
+    ciro = lambda x: sum((x or {}).get(k, 0) for k in ("nakit", "pos", "online"))  # noqa: E731
+    kapali = {c["id"] for c in sube_cep if str(c.get("sube_id")) in pasif and not ciro(S.get(c["id"]))}
 
     # Eksik gün: takip başlangıcından (dönem/ilk kapanış) dün'e kadar kapanışı olmayan günler
     takip_bas = max(ay_bas, donem_bas)   # C-T1-16: sabit 1 Ekim değil, Kasa'nın dönem başlangıcı
@@ -103,8 +124,9 @@ def gelir_ozet(ay: Optional[str] = None):
             # B13: geliri olmayan PASİF şube ekranda gizlenir (Kazanç gideri varsa yine gösterir — gizli maliyet olmasın)
             "pasif": str(c.get("sube_id")) in pasif, "gizle": str(c.get("sube_id")) in pasif and not top and not gtop,
             "nakit": _tl_sayi(s["nakit"]), "pos": _tl_sayi(s["pos"]), "online": _tl_sayi(s["online"]), "toplam": _tl_sayi(top),
+            "iade": _tl_sayi(s.get("iade", 0)),   # nakitten düşülmüş müşteri iadesi (bilgi)
             "gun_sayisi": gun_sayisi, "gunluk_ort": _tl_sayi(round(top / gun_sayisi)) if gun_sayisi else 0,
-            "gecen_ay_ayni_gunler": _tl_sayi(gtop), "degisim_yuzde": round((top - gtop) * 100 / gtop, 1) if gtop else None,
+            "gecen_ay_ayni_gunler": _tl_sayi(gtop), "degisim_yuzde": round((ciro(SK.get(c["id"])) - gtop) * 100 / gtop, 1) if gtop else None,
             "eksik_gunler": eksik, "onaysiz": s["onaysiz"], "ayrimsiz": s["ayrimsiz"],
             # T1-12: aylık toplam × oran (float) değil — GÜNLÜK komisyonların toplamı (Gider raporuyla aynı rakam)
             "tahmini_komisyon": _tl_sayi(sum(_komisyon(x["pos"], gunun_orani(oran_gec, c.get("sube_id"), "pos", d, oran[0]))
@@ -138,12 +160,13 @@ def gelir_ozet(ay: Optional[str] = None):
         hedef[k] = hedef.get(k, 0) + h["tutar"]
 
     T = {k: sum(s_.get(k, 0) for s_ in S.values()) for k in ("nakit", "pos", "online")}
-    TG = sum(g_["nakit"] + g_["pos"] + g_["online"] for g_ in G.values())
+    TG = sum(ciro(g_) for cid, g_ in G.items() if cid not in kapali)
+    TK = sum(ciro(x) for x in SK.values())
     top_all = T["nakit"] + T["pos"] + T["online"]
     return {
         "ay": a_, "ay_basi": bas_i, "ay_sonu": son_i, "ay_bitti": ay_son < bugun, "donem_basi": donem_bas.isoformat(),
         "toplam": _tl_sayi(top_all), "nakit": _tl_sayi(T["nakit"]), "pos": _tl_sayi(T["pos"]), "online": _tl_sayi(T["online"]),
-        "gecen_ay_ayni_gunler": _tl_sayi(TG), "degisim_yuzde": round((top_all - TG) * 100 / TG, 1) if TG else None,
+        "gecen_ay_ayni_gunler": _tl_sayi(TG), "degisim_yuzde": round((TK - TG) * 100 / TG, 1) if TG else None, "kiyas_gun": kesim, "kiyas_kapali": [c["kisa"] for c in sube_cep if c["id"] in kapali and ciro(G.get(c["id"]))],
         "eksik_gun_toplam": sum(len(x["eksik_gunler"]) for x in subeler),
         "onaysiz_toplam": sum(x["onaysiz"] for x in subeler),
         "subeler": subeler, "matris": matris,

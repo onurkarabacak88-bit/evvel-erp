@@ -2,8 +2,7 @@
 // PIN yerine 📱 QR ile onay (PANEL_YENIDEN_KURULUM.md S2, Basamak 2). Kayıt: onay-iste → personel kendi telefonuyla okutur →
 // sunucu açılışı ONAYLAYANIN adına yazar (S17: girişli herhangi bir personel). Tak-çıkar: yalnız props; sunucu uçları panel modülünde.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../../utils/api';
-import { C, qrBoyut, sayi, sor, TabletQR, taslakKaldir, taslakOku, taslakYaz, tl, tutar, tutarNum, useQrOnay, useSihirbazKlavye, yeniIstek } from './ortak';
+import { C, qrBoyut, sayi, sor, TabletQR, taslakKaldir, taslakOku, taslakYaz, tl, tutar, tutarNum, useQrOnay, useSihirbazKlavye, yeniIstek, panelYaz } from './ortak';
 import { paraGecerli } from '../../utils/trSayi';
 
 const ICO = ['', '💰', '🥤', '📦', '🍰', '📱'];
@@ -142,7 +141,7 @@ export default function AcilisSihirbazi({ d, subeId, tabletVar, kapatilabilir, k
     try {
       const kisi = (d.yoklama?.girenler || []).find((g) => g.acik)?.personel_id || d.personel[0]?.id;
       if (!kisi) { setHata('İçeride kimse yok — deneme kaydı için önce biri QR ile girsin'); setMesgul(false); return; }
-      await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/acilis`, { method: 'POST', body: { ...govde(), personel_id: kisi } });
+      await panelYaz(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/acilis`, 'POST', { ...govde(), personel_id: kisi });
       basariGoster();
     } catch (e) { setHata(e?.message || 'Kaydedilemedi'); }
     setMesgul(false);

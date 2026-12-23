@@ -28,7 +28,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db
+from evvel_yeni_vt import db
 from evvel_yeni_cekirdek import aktor as _aktor, bugun as _bugun
 
 router = APIRouter(prefix="/api/evvel-yeni/fatura", tags=["evvel-yeni-fatura"])
@@ -67,7 +67,7 @@ def _hazirla():
 
 
 # ─────────────────────────── EKSTRE OKUMA (bankaya özel kalıp YOK) ───────────────────────────
-_TUTAR = re.compile(r"([+-]?\d{1,3}(?:\.\d{3})*,\d{2}|[+-]?\d+,\d{2})\s*(?:TL|₺)?\s*([+-])?\s*$")
+_TUTAR = re.compile(r"([+-]?(?<![\d.,])\d{1,3}(?:\.\d{3})*,\d{2}|[+-]?(?<![\d.,])\d+,\d{2})\s*(?:TL|₺)?\s*([+-])?\s*$")
 _T1 = re.compile(r"^(\d{1,2})[./](\d{1,2})[./](\d{2,4})\b")
 _T2 = re.compile(r"^(\d{1,2})\s+([A-Za-zÇĞİÖŞÜçğıöşü]+)\s+(\d{4})\b")
 
@@ -110,7 +110,9 @@ def _satirlar(metin: str) -> List[dict]:
             continue
         # Codex/Fable: işaret tutarın ÖNÜNDE ya da ARKASINDA olabilir ('250,00+' iade, '1.234,56 -') → fatura değil
         isaret = bool(m.group(2)) or ham_t.startswith(("+", "-"))
-        out.append({"tarih": gun, "aciklama": aciklama[:160], "tutar": abs(tutar), "eksi": isaret})
+        # satırda başka tutar da varsa (puan, taksit, bakiye) hangisinin fatura olduğu kesin değil → ekranda söylenir
+        baska = [x for x in re.findall(r"(?<![\d.,])\d{1,3}(?:\.\d{3})*,\d{2}(?!\d)", kalan[:m.start()])]
+        out.append({"tarih": gun, "aciklama": aciklama[:160], "tutar": abs(tutar), "eksi": isaret, "baska": baska})
     return out
 
 
@@ -225,9 +227,7 @@ def oku(body: OkuBody):
         if not kural and not _aday(x["aciklama"]):
             diger += 1
             continue
-        if kural and kural["hedef"] == "yoksay":
-            diger += 1
-            continue
+        # "Yok say" kuralı satırı GİZLEMEZ (aynı adlı üç su faturasından biri yok sayılınca sonraki ay üçü de kayboluyordu) — öneri olarak gelir
         oneri, kesin = None, False
         if kural and not kural["belirsiz"]:
             oneri, kesin = kural["hedef"], kural["anahtar"].startswith("no:") and k_ad is not None and not k_ad["belirsiz"] and k_ad["hedef"] == kural["hedef"]
@@ -245,7 +245,7 @@ def oku(body: OkuBody):
             durum = "yeni"
         out.append({"id": sid, "istek": sid if not iptalli.get(sid) or durum == "girilmis" else f"{sid}:r{iptalli[sid]}",
                     "tarih": x["tarih"].isoformat(), "benzer": (g[2] if g and durum == "yeni" else None), "aciklama": x["aciklama"],
-                    "tutar": float(x["tutar"]), "no": no, "imza": imza, "oneri": oneri, "kesin": kesin,
+                    "tutar": float(x["tutar"]), "baska_tutar": x["baska"], "no": no, "imza": imza, "oneri": oneri, "kesin": kesin,
                     "belirsiz": bool(kural and kural["belirsiz"]),
                     "fatura_turu": (kural or {}).get("fatura_turu") or _tur_tahmin(x["aciklama"]) or "Diğer abonelik",
                     "durum": durum})

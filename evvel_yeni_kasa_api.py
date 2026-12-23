@@ -46,7 +46,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 # 🧩 Ortak yardımcılar ÇEKİRDEKTE (2026-10-17). Eski iç adlar geçiş için burada takma ad olarak duruyor —
 #    modüller çekirdeğe geçince (adım 2) bu satırlar silinecek.
 from evvel_yeni_cekirdek import (bugun as _bugun, tr_baslik as _tr_baslik, aktor as _aktor, tl_sayi as _tl_sayi, tl as _tl,
@@ -213,7 +213,7 @@ def sube_cepleri_yaz(cur) -> None:
         # Her şubenin TEK banka hesabı (sahip) — "Zafer bankası"
         cur.execute(
             "INSERT INTO para_izi_cep (id, ad, kisa, tur, sube_id, sira) VALUES (%s,%s,%s,'banka',%s,%s) "
-            "ON CONFLICT (id) DO UPDATE SET ad=EXCLUDED.ad, kisa=EXCLUDED.kisa",
+            "ON CONFLICT (id) DO NOTHING",   # adı Tanımlar › Bankalar'dan değişir; her açılışta eskiye dönüyordu
             ("banka:" + str(r["id"]), ad + " bankası", ad + " banka", str(r["id"]), 50 + i))
 
 
@@ -318,15 +318,12 @@ def donem_baslangici(cur) -> date:
 
 def _baslangic(cur) -> date:
     """Geçerli dönemin ilk günü (ayar yoksa ilk dönem: 1 Ekim 2026)."""
-    try:
-        with savepoint(cur, "sp_pi_ayar"):
-            cur.execute("SELECT deger FROM para_izi_ayar WHERE anahtar='baslangic'")
-            r = cur.fetchone()
-            if r:
-                return date.fromisoformat(dict(r)["deger"])
-    except Exception:  # noqa: BLE001
-        pass
-    return BASLANGIC
+    if not __import__("evvel_yeni_cekirdek").tablo_var(cur, "para_izi_ayar"):
+        return BASLANGIC
+    # Okunamazsa HATA verilir (23 Ara): sessizce 1 Ekim'e dönmek bütün bakiyeleri önceki dönemle karıştırıyordu
+    cur.execute("SELECT deger FROM para_izi_ayar WHERE anahtar='baslangic'")
+    r = cur.fetchone()
+    return date.fromisoformat(dict(r)["deger"]) if r else BASLANGIC
 
 
 # ─────────────────────────── OKUMA ───────────────────────────
@@ -391,7 +388,7 @@ def _olaylar(kayitlar: List[dict]) -> List[dict]:
             if r["durum"] == "onaylandi":
                 g = r["veri"].get("onay_gunu") or r["is_gunu"]
                 if _geriye_donuk(r):
-                    g = r["is_gunu"]   # Fable: sonradan (geriye dönük) girilen teslim evde de TESLİM günü görünür (yoksa günlerce "yolda")
+                    g = r["veri"].get("alim_gunu") or r["is_gunu"]   # Fable: sonradan (geriye dönük) girilen teslim evde de TESLİM günü görünür (yoksa günlerce "yolda")
                 s = r["onay_zamani"].isoformat() if hasattr(r.get("onay_zamani"), "isoformat") else r["_sira"]
                 out.append({**r, "olay": "teslim_alim", "gun": g, "s": s})
         else:
@@ -645,12 +642,16 @@ def _gun_fark(a: str, b: str) -> int:
     return (date.fromisoformat(b) - date.fromisoformat(a)).days
 
 
-def _pos_durumu(ol: List[dict], C: dict, oranlar: Dict[str, tuple], ref: str) -> List[dict]:
+def _pos_durumu(ol: List[dict], C: dict, oranlar: Dict[str, tuple], ref: str, bas: Optional[date] = None) -> List[dict]:
     """💳 BANKAYA GELECEK (Codex): kapanıştaki kart/online satışı, bankaya YATANA kadar
     bekler; HARCANABİLİR PARAYA KATILMAZ. Şube + kanal başına: brüt satış − yatışların
     karşıladığı brüt = bekleyen. En eski karşılanmamış gün ilk-giren-ilk-çıkar ile bulunur
-    (yalnız 'ne zamandır bekliyor' içindir, paraya dokunmaz)."""
+    (yalnız 'ne zamandır bekliyor' içindir, paraya dokunmaz).
+    bas (dönem başı): dönemden ÖNCEKİ satışın yatışı bu dönemin satışından düşülmez (23 Ara: Alsancak online −1.334 ₺ görünüyordu) —
+    otomatik POS'ta kaynak kapanışından, elle online yatışta ilk 40 gün içinde satışı aşan kısımdan anlaşılır."""
     out = []
+    kapanis_ids = {o["id"] for o in ol if o["olay"] == "kapanis"}
+    sinir = (bas + timedelta(days=40)).isoformat() if bas else ""
     for c in C.values():
         if c["tur"] != "sube":
             continue
@@ -663,8 +664,14 @@ def _pos_durumu(ol: List[dict], C: dict, oranlar: Dict[str, tuple], ref: str) ->
                     t = _p if kanal == "pos" else _o
                     if t:
                         gunler.append((o["gun"], t))
-            _yat = [o for o in ol if o["olay"] == "pos_yatis" and o["veri"].get("sube_cep") == c["id"] and o["veri"].get("kanal", "pos") == kanal]
-            yatan = sum(int(o["veri"].get("brut", o["tutar"])) for o in _yat)
+            _yat = [o for o in ol if o["olay"] == "pos_yatis" and o["veri"].get("sube_cep") == c["id"] and o["veri"].get("kanal", "pos") == kanal
+                    and not (bas and o["veri"].get("kapanis_id") and o["veri"]["kapanis_id"] not in kapanis_ids)]
+            onceki = kosan = 0
+            for g_, s_, t in sorted([(g_, 0, t) for g_, t in gunler] + [(o["gun"], 1, int(o["veri"].get("brut", o["tutar"]))) for o in _yat]):
+                kosan += -t if s_ else t
+                if s_ and kosan < 0 and g_ <= sinir:
+                    onceki, kosan = onceki - kosan, 0
+            yatan = sum(int(o["veri"].get("brut", o["tutar"])) for o in _yat) - onceki
             tahmini = any(o["veri"].get("brut_tahmini") for o in _yat)   # P-1 (Codex): brüt netten komisyonla tahmin edildiyse uyarı kesin konuşmasın
             brut = sum(t for _, t in gunler)
             bekleyen = brut - yatan
@@ -681,7 +688,7 @@ def _pos_durumu(ol: List[dict], C: dict, oranlar: Dict[str, tuple], ref: str) ->
             out.append({"sube_cep": c["id"], "sube": c["kisa"], "banka_cep": "banka:" + str(sid), "kanal": kanal,
                         "brut_satis": _tl_sayi(brut), "yatan_brut": _tl_sayi(yatan), "bekleyen_brut": _tl_sayi(bekleyen),
                         "oran": float(oran or 0), "beklenen_net": _tl_sayi(bekleyen - komisyon(bekleyen, oran)),
-                        "en_eski_gun": en_eski, "gun_sayisi": _gun_fark(en_eski, ref) if en_eski else 0, "brut_tahmini": tahmini})
+                        "en_eski_gun": en_eski, "gun_sayisi": _gun_fark(en_eski, ref) if en_eski else 0, "brut_tahmini": tahmini, "donem_oncesi_brut": _tl_sayi(onceki)})
     return out
 
 
@@ -886,7 +893,23 @@ def _tr_saat_giris(ts, gun) -> Optional[str]:
         return None
 
 
-def _hareket_dto(r: dict, C: dict, ol: List[dict]) -> dict:
+def _adim_bakiyeleri(ol: List[dict], C: dict, idler: Optional[set] = None) -> dict:
+    """{ödeme id: ((cepler, işletme toplamı) önce, sonra)} — TEK geçişte (her ödeme için defteri baştan toplamak ay listesini yavaşlatıyordu).
+    ol: ödemenin KENDİ dönemi (dönem başında açılış bakiyesi yeniden kurulur; önceki dönemle toplanmaz)."""
+    b, out = {}, {}
+    isletme = [c for c, x in C.items() if x["tur"] in ("ev", "sube", "hesap", "banka") and c not in KIRA_CEPLERI] + [YOLDA]
+    anlik = lambda: (dict(b), sum(b.get(c, 0) for c in isletme))  # noqa: E731
+    for o in ol:
+        sec = o["olay"] == "odeme" and (idler is None or o["id"] in idler)
+        once = anlik() if sec else None
+        for e in _etki(o, C):
+            b[e["cep"]] = b.get(e["cep"], 0) + e["d"]
+        if sec:
+            out[o["id"]] = (once, anlik())
+    return out
+
+
+def _hareket_dto(r: dict, C: dict, ol: List[dict], adim: Optional[dict] = None) -> dict:
     v = r["veri"]
     d = {"id": r["id"], "tur": r["tur"], "tarih": r["is_gunu"], "kaydeden": r.get("kaydeden"), "durum": r.get("durum"),
          "cep": r.get("cep"), "kaynak": r.get("kaynak"), "hedef": r.get("hedef"), "tutar": _tl_sayi(r["tutar"]),
@@ -896,6 +919,8 @@ def _hareket_dto(r: dict, C: dict, ol: List[dict]) -> dict:
          "zaman": _tr_saat_giris(r.get("kayit_zamani"), r["is_gunu"])}
     if r["tur"] == "tasima" and v.get("toplu"):   # K-1: "toplu taşıma · N kaynak" (grup'lu satırlar birlikte iptal olur)
         d.update(toplu=True, grup_n=v.get("grup_n"))
+    if r["tur"] == "kapanis" and v.get("kapali"):
+        d["kapali"] = True
     if r["tur"] == "kapanis":
         kd = [z for z in (v.get("kanal_duzeltme") or []) if not z.get("iptal")]
         if kd:   # Fable (21 Eki): kapanış nakdi sessizce küçülmüş görünmesin
@@ -929,13 +954,12 @@ def _hareket_dto(r: dict, C: dict, ol: List[dict]) -> dict:
                  zarar=v.get("sebep") in ("kayip", "harcandi"),
                  patron=(C.get(v.get("hedef")) or {}).get("kisa") if v.get("hedef") else None, teslim_eden=v.get("teslim_eden"))
     elif r["tur"] == "odeme":
-        i = next(j for j, o in enumerate(ol) if o["id"] == r["id"])
-        once, sonra = _bakiye(ol[:i], C), _bakiye(ol[:i + 1], C)
+        once, sonra = (adim if adim is not None else _adim_bakiyeleri(ol, C, {r["id"]}))[r["id"]]
         d.update(aciklama=v.get("aciklama"), kimin=v.get("kimin") or "Ortak",
                  parcalar=[{"cep": p["cep"], "ad": (C.get(p["cep"]) or {}).get("ad"), "tutar": _tl_sayi(int(p["tutar"])), "pay": round(int(p["tutar"]) * 100 / max(sum(int(q["tutar"]) for q in v.get("parcalar", [])), 1)),
-                            "once": _tl_sayi(once["b"].get(p["cep"], 0)), "sonra": _tl_sayi(sonra["b"].get(p["cep"], 0))}
+                            "once": _tl_sayi(once[0].get(p["cep"], 0)), "sonra": _tl_sayi(sonra[0].get(p["cep"], 0))}
                            for p in v.get("parcalar", [])],
-                 toplam_once=_tl_sayi(once["toplam"]), toplam_sonra=_tl_sayi(sonra["toplam"]),
+                 toplam_once=_tl_sayi(once[1]), toplam_sonra=_tl_sayi(sonra[1]),
                  konu=(v.get("konu") or {}).get("ad") or ("Dükkân gideri" if v.get("kaynak") == "dukkan_gideri" else None),
                  ait_ay=v.get("ait_ay"), gider=v.get("gider"), not_=v.get("not"), duzeltmeler=v.get("duzeltmeler") or [],
                  kart_parcalar=[{"ad": p.get("kart_ad"), "tutar": _tl_sayi(int(p["tutar"]))} for p in v.get("kart_parcalar", [])],
@@ -1021,7 +1045,11 @@ def kapanissiz_gunler(kayitlar: List[dict], C: dict, bas: str, son: str, ilk: Op
     """PUBLIC — TEK KURAL (tekrar denetimi C-T1-16: Gelir, Kasa, Panel ayrı hesaplıyordu): [bas, son] aralığında kapanış kaydı
     OLMAYAN aktif şube günleri {cep_id: [gün…]}. Kapanış = Kasa'daki 'kapanis' kaydı (yeni panel kapanışı da buraya yazar)."""
     var = {(h["cep"], h["is_gunu"]) for h in kayitlar if h["tur"] == "kapanis"}
-    subeler = [c for c in C.values() if c["tur"] == "sube" and c.get("aktif", True)]
+    # Kapanan şube: AÇIK olduğu günler (son kapanışına kadar) yine istenir, sonrası istenmez (23 Ara — kapatılınca eksik günleri siliniyordu)
+    sonu: Dict[str, str] = {}
+    for c_, g_ in var:
+        sonu[c_] = max(sonu.get(c_, ""), g_)
+    subeler = [c for c in C.values() if c["tur"] == "sube" and (c.get("aktif", True) or c["id"] in sonu)]
     out = {c["id"]: [] for c in subeler}
     if not bas or not son or bas > son:
         return out
@@ -1032,7 +1060,8 @@ def kapanissiz_gunler(kayitlar: List[dict], C: dict, bas: str, son: str, ilk: Op
     g = date.fromisoformat(bas)
     while g.isoformat() <= son:
         for c in subeler:
-            if c["id"] in ilk and g.isoformat() >= ilk[c["id"]] and (c["id"], g.isoformat()) not in var:
+            if c["id"] in ilk and g.isoformat() >= ilk[c["id"]] and (c["id"], g.isoformat()) not in var \
+                    and (c.get("aktif", True) or g.isoformat() <= sonu[c["id"]]):
                 out[c["id"]].append(g.isoformat())
         g += timedelta(days=1)
     return out
@@ -1040,8 +1069,7 @@ def kapanissiz_gunler(kayitlar: List[dict], C: dict, bas: str, son: str, ilk: Op
 
 def _eksik_kapanislar(kayitlar: List[dict], C: dict, donem_bas: Optional[date] = None, ilk: Optional[dict] = None) -> List[dict]:
     """Sahip (2026-10-16): "Girilmemiş ciro uyarı versin; o günün girişi şubeden yeniden istensin."
-    Dönem başından DÜNE kadar her aktif şube × gün: kapanış YOKSA → 'eksik_kapanis';
-    kapanış yalnız Evo'nun tahmini taslağıysa (şube kapanış yapmamış) → 'evo_kapanis'."""
+    Dönem başından DÜNE kadar her aktif şube × gün: kapanış YOKSA → 'eksik_kapanis'."""
     if not kayitlar and donem_bas is None:
         return []
     # Dalga 1 denetimi B4: Gelir ile AYNI başlangıç — Kasa'nın dönem başlangıcı (en eski kayıt değil; kayıt yoksa da iş üretir)
@@ -1052,20 +1080,10 @@ def _eksik_kapanislar(kayitlar: List[dict], C: dict, donem_bas: Optional[date] =
         if h["tur"] == "kapanis":
             var[(h["cep"], h["is_gunu"])] = h
     out = []
-    subeler = [c for c in C.values() if c["tur"] == "sube" and c.get("aktif", True)]
     for cid, gunler in kapanissiz_gunler(kayitlar, C, bas, dun, ilk).items():
         if gunler:   # E2E #18: şube × gün ayrı satır 113 satıra çıkıyordu → şube başına TEK satır; 'Kapanışı gir' en eski günü açar
             out.append({"tur": "eksik_kapanis", "id": f"eksik:{cid}:{gunler[0]}", "tarih": gunler[0], "cep": cid, "ad": C[cid]["kisa"],
                         "gun_sayisi": len(gunler), "gunler": gunler[:31]})
-    g = date.fromisoformat(bas)
-    while g.isoformat() <= dun:
-        gi = g.isoformat()
-        for c in subeler:
-            h = var.get((c["id"], gi))
-            if h and h["veri"].get("eski_kaynak") == "evo_taslak" and not h["veri"].get("evo_kabul"):
-                out.append({"tur": "evo_kapanis", "id": h["id"], "tarih": gi, "cep": c["id"], "ad": c["kisa"],
-                            "nakit": _tl_sayi(h["tutar"]), "kart": _tl_sayi(int(h["veri"].get("kart", 0)))})
-        g += timedelta(days=1)
     # Sahip/Fable (2026-10-16): "POS 0 girilmiş ama satış var" — kart satışı kapanışa yazılmamış olabilir (TEK kural, T1-15)
     supheli = pos_sifir_supheli(kayitlar)
     for h in kayitlar:
@@ -1189,7 +1207,7 @@ def rozetler(x_evvel_oturum: Optional[str] = Header(default=None)):
     yalnız rozet karşılığı olanlar — {sayfa, grup, renk, adet}. Para / ad / ayrıntı dönmez. Menü her sayfada okur (60 sn + işlem sonrası)."""
     from evvel_yeni_cekirdek import rozet_karti
     from evvel_yeni_yetki import budama_haritasi
-    d = _durum_buda(_durum_tam(None, False), budama_haritasi(x_evvel_oturum))
+    d = _durum_buda(_durum_tam(None, False, yalniz_isler=True), budama_haritasi(x_evvel_oturum))
     return {"rozetler": [r for r in (rozet_karti(x) for x in d.get("isler") or []) if r]}
 
 
@@ -1228,7 +1246,7 @@ def _tr_saat_kisa(ts) -> str:
         return ""
 
 
-def _durum_tam(gun: Optional[str] = None, hepsi: bool = False):
+def _durum_tam(gun: Optional[str] = None, hepsi: bool = False, yalniz_isler: bool = False):
     """Tek ekranın bütün verisi: seçilen gün AKŞAMI para nerede + o günün hareketleri
     + güne bağlı olmayan bekleyen işler. Ekranın bütün rakamları buradan gelir."""
     _hazirla()
@@ -1242,10 +1260,13 @@ def _durum_tam(gun: Optional[str] = None, hepsi: bool = False):
         oranlar = _oranlar(cur)
         # 🧩 Bekleyen işler: her modül kendi satırlarını çekirdeğin kayıt defterine bırakır (kart, depo, toptancı, kapanış…).
         #    Kasa onları TANIMAZ; modül kapanırsa satırları da kalkar. Biri okunamazsa diğerleri yine gelir.
-        kart_isleri = bekleyen_isler(cur, {"kayit": kayit, "C": C})
+        okunamayan: List[str] = []
+        kart_isleri = bekleyen_isler(cur, {"kayit": kayit, "C": C}, hatalar=okunamayan)
         from evvel_yeni_tanim_api import subeler as _sb_hepsi
         pasif_sube = {str(x["id"]) for x in _sb_hepsi(cur, hepsi=True) if not x["aktif"]}   # B13
         ilk_gun = ilk_kayit_gunleri(kayit_tum)   # B18 (Fable): şubenin ilk kaydı TÜM dönemden
+        if yalniz_isler:   # menü rozeti dakikada bir okur: yalnız iş satırları (bakiye, sayım, kasa farkı hesaplanmaz)
+            return {"isler": _isler(kayit, C, [], bas, ilk_gun) + kart_isleri}
         kap_fark = _kapanis_fark_oku(cur, [h["is_gunu"] for h in kayit if h["tur"] == "kapanis" and h["durum"] != "onaylandi"])   # K-3
     bugun = _bugun().isoformat()
     g = _gun_coz(gun)
@@ -1326,7 +1347,7 @@ def _durum_tam(gun: Optional[str] = None, hepsi: bool = False):
         if str((C.get(cd["id"]) or {}).get("sube_id") or "") in pasif_sube and abs(D["b"].get(cd["id"], 0)) < 1 \
                 and not any(cd["id"] in (o.get("cep"), o.get("kaynak"), o.get("hedef")) for o in ol):
             cd["gizli"] = True
-    pos_list = _pos_durumu(ol, C, oranlar, ref)
+    pos_list = _pos_durumu(ol, C, oranlar, ref, bas)
     for cd in cep_durumlari:
         cd["kira"] = cd["id"] in KIRA_CEPLERI   # elindeki kira (tur ev) da kira cebi — ekran teslim / ev listelerinde ayırsın
         if cd["tur"] != "banka":
@@ -1345,10 +1366,12 @@ def _durum_tam(gun: Optional[str] = None, hepsi: bool = False):
                     cd["sari"].append(f"Online {_tl(_kurus(-x['bekleyen_brut']))} satıştan fazla yattı (satış {_tl(_kurus(x['brut_satis']))}, "
                                       f"yatan {_tl(_kurus(x['yatan_brut']))}) — kapanıştaki online satış eksik yazılmış olabilir")
         cd["seviye"] = "kirmizi" if cd["kirmizi"] else "sari" if cd["sari"] else cd["seviye"]
+    adim = _adim_bakiyeleri(ol_tum, C, {h["id"] for h in gunun if h["tur"] == "odeme"})
     alimlar = [o for o in gunun_ol if o["olay"] == "teslim_alim" and o["gun"] != o["is_gunu"]] if not hepsi else []
     gunun_iptal = iptaller if hepsi else [i for i in iptaller if i["kayit_zamani"].date().isoformat() == g]
     return {
-        "gun": g, "hepsi": hepsi, "baslangic": bas.isoformat(), "bugun": bugun, "senkron": senkron,
+        "gun": g, "hepsi": hepsi, "baslangic": bas.isoformat(), "bugun": bugun, "is_gunu": _is_gunu_panel().isoformat(), "senkron": senkron,
+        "okunamayan_isler": okunamayan,
         "kesim_elle": kesim_elle,
         "ozet": _ozet(D, fl),
         "onceki_toplam": None if onceki is None else _tl_sayi(onceki["toplam"]),
@@ -1362,7 +1385,7 @@ def _durum_tam(gun: Optional[str] = None, hepsi: bool = False):
         "kpi": kpi,
         "pos": pos_list,
         "pos_bekleyen_brut": _tl_sayi(sum(max(0, _kurus(x["bekleyen_brut"])) for x in pos_list)),   # P-1: fazla yatan, bekleyeni yemesin
-        "hareketler": [_hareket_dto(h, C, ol_tum) for h in gunun],
+        "hareketler": [_hareket_dto(h, C, ol_tum, adim) for h in gunun],
         "gec_alimlar": [{"id": o["id"], "teslim_gunu": o["is_gunu"], "ad": f"{C.get(o['kaynak'], {}).get('ad')} → {C.get(o['hedef'], {}).get('ad')}",
                          "alinan": _tl_sayi(int(o["veri"].get("alinan", o["tutar"])))} for o in alimlar],
         "iptaller": [{"id": i["id"], "hedef_id": i["veri"].get("hedef_id"), "sebep": i["veri"].get("sebep"), "kaydeden": i.get("kaydeden"),
@@ -1521,7 +1544,7 @@ def acik_defter():
         fl = _farklar(ol, C)
         _not_ekle(cur, [x for x in fl if not x["coz"]], C)
     _olasi_vardiya(fl, C)   # E5: bağlantı kapandıktan sonra (Satış kendi kısa bağlantısını açar)
-    satir, kum_kayip, kum_harc = [], 0, 0
+    satir, kum_kayip, kum_harc, kosan, i_ = [], 0, 0, 0, 0
     for d in sorted({o["gun"] for o in ol}):
         yeni = sum(x["f"] for x in fl if x["tarih"] == d and not x.get("barem"))
         brm = sum(x["f"] for x in fl if x["tarih"] == d and x.get("barem"))   # E1: barem içi (açık kovaya girmez)
@@ -1533,13 +1556,17 @@ def acik_defter():
         har = sum(int(o["veri"].get("f", 0)) for o in cz if o["veri"].get("sebep") == "harcandi")
         kum_kayip += kay
         kum_harc += har
-        son = _bakiye([o for o in ol if o["gun"] <= d], C)["acik"]
+        pat = sum(int(o["veri"].get("f", 0)) for o in cz if o["veri"].get("sebep") == "teslim_edildi")
+        while i_ < len(ol) and ol[i_]["gun"] <= d:   # gün sonu açık: tek geçişte yürür
+            kosan += sum(e["d"] for e in _etki(ol[i_], C) if e["cep"] == ACIK)
+            i_ += 1
+        son = kosan
         brm_var = any(x["tarih"] == d and x.get("barem") for x in fl)   # Codex L6: +30 / −30 aynı gün → net 0 ama gün görünür
-        if not (yeni or geri or kay or har or son or kab or bas_ or cz or brm_var):
+        if not (yeni or geri or kay or har or pat or son or kab or bas_ or cz or brm_var):
             continue
         satir.append({"gun": d, "yeni": _tl_sayi(yeni), "geri_donen": _tl_sayi(geri), "kayba_yazilan": _tl_sayi(kay),
                       "kabul_edilen": _tl_sayi(kab), "baslangic_esitleme": _tl_sayi(bas_),
-                      "harcamaya_yazilan": _tl_sayi(har), "gun_sonu_acik": _tl_sayi(son), "barem_ici": _tl_sayi(brm),
+                      "harcamaya_yazilan": _tl_sayi(har), "patrona_elden": _tl_sayi(pat), "gun_sonu_acik": _tl_sayi(son), "barem_ici": _tl_sayi(brm),
                       "toplam_kayip": _tl_sayi(kum_kayip), "toplam_harcanan": _tl_sayi(kum_harc)})
     D = _bakiye(ol, C)
     oz = _ozet(D, fl)
@@ -1661,6 +1688,7 @@ class HareketBody(BaseModel):
     teslim_eden: Optional[str] = None
     online: Optional[TrTutar] = None
     bag: Optional[dict] = None          # 🧩 tak-çıkar: bu kaydı hangi modülün neyine bağlar (ör. {"modul":"mulk","id":..,"ay":..}) — Kasa yorumlamaz
+    kapali: bool = False               # yalnız tur='kapanis': şube o gün kapalıydı
     istek_id: Optional[str] = None      # formun tek kimliği — tekrar gönderilirse İKİNCİ KEZ yazılmaz
     giris: Optional[dict] = None        # 💰 Para girişi (giris_yaz) konu etiketi {konu, gelir?} — yalnız tek kapıdan gelir
 
@@ -1690,16 +1718,18 @@ def kasa_hazirla() -> None:
     _hazirla()
 
 
-def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = None, kor: bool = False) -> dict:
+def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = None, kor: bool = False, gec_teslim: Optional[int] = None) -> dict:
     """PUBLIC — Kasa'nın TEK yazma kapısı (merkez ucu + yeni şube paneli). Çağıranın işleminde çalışır: modül kilidi,
     sayım kilidi, eksi denetimi burada. kaynak_ref verilirse (ör. kapanis:{şube}:{gün}) aynı kayıt ikinci kez yazılmaz.
+    gec_teslim (yalnız merkezin geç kapanışı, kuruş): o kapanışta patronlara verilen toplam. Çekmece o günden sonra sayıldıysa kapanış nakdi
+    deftere yalnız bu kadar girer ve teslimler aynı gün çıkar → çekmecede net 0 (sayım bozulmaz), para patronun cebine geçer (23 Ara).
     Önce kasa_hazirla() çağrılmış olmalı."""
     t = body.tur
     evo_yerine = None
     if t not in {"acilis", "kapanis", "dis", "teslim", "tasima", "odeme", "sayim", "cozum", "pos_yatis"}:
         raise HTTPException(400, "Geçersiz tür")
     bugun = _bugun()
-    gun = (body.is_gunu or bugun.isoformat())[:10]
+    gun = (body.is_gunu or _is_gunu_panel().isoformat())[:10]   # boşsa İŞ GÜNÜ (gece 00–02 önceki gün)
     try:
         gd = date.fromisoformat(gun)
     except ValueError:
@@ -1714,8 +1744,12 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
         raise HTTPException(400, f"Bu dönem {bas.strftime('%d.%m.%Y')} tarihinde başladı; öncesine kayıt girilemez")
     ref = kaynak_ref or (f"hareket:{body.istek_id[:64]}" if body.istek_id else None)
     if ref:   # Codex: tekrar gönderim — doğrulamadan ÖNCE, kilit altında
-        cur.execute("SELECT 1 FROM para_izi_hareket WHERE kaynak_ref = %s OR kaynak_ref LIKE %s LIMIT 1", (ref, ref + "#%"))
-        if cur.fetchone():
+        cur.execute("""SELECT h.id, EXISTS (SELECT 1 FROM para_izi_hareket i WHERE i.tur='iptal' AND i.veri->>'hedef_id' = h.id) AS iptal
+                         FROM para_izi_hareket h WHERE h.kaynak_ref = %s OR h.kaynak_ref LIKE %s""", (ref, ref + "#%"))
+        eskiler = [dict(x) for x in cur.fetchall() or []]
+        if eskiler and t == "kapanis" and kaynak_ref and all(x["iptal"] for x in eskiler):
+            ref = f"{ref}#{len(eskiler) + 1}"   # iptal edilen kapanış yeniden girilebilir (kimliği dolu diye 'zaten yazılmıştı' deniyordu)
+        elif eskiler:
             return {"ok": True, "id": None, "idler": [], "tekrar": True, "mesaj": "Bu kayıt zaten yazılmıştı (ikinci kez yazılmadı)"}
     cep_list, C, kayit, _ = _yukle(cur)
     ol = _olaylar(kayit)
@@ -1740,8 +1774,10 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
         cep_var(body.cep, {"sube"})
         kart = _kurus(body.kart or 0)          # elle kapanışta 'kart' = POS
         onl = _kurus(body.online or 0)
-        if tut < 0 or kart < 0 or onl < 0 or (tut == 0 and kart == 0 and onl == 0):
-            raise HTTPException(400, "Nakit, kart ya da online tutarı gir")
+        if body.kapali and (tut or kart or onl):
+            raise HTTPException(400, "Şube kapalıydı dediysen tutar girme")
+        if tut < 0 or kart < 0 or onl < 0 or (tut == 0 and kart == 0 and onl == 0 and not body.kapali):
+            raise HTTPException(400, "Nakit, kart ya da online tutarı gir (şube o gün kapalıydıysa 'O gün kapalıydı'yı işaretle)")
         mevcut = next((h for h in kayit if h["tur"] == "kapanis" and h["cep"] == body.cep and h["is_gunu"] == gun), None)
         if mevcut:
             # Sahip (2026-10-16): Evo'nun TAHMİNİ (şube kapanış yapmamış) gerçek kapanışla DEĞİŞTİRİLİR;
@@ -1759,11 +1795,15 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
             # F3.2 (sim 25 Eki · L4b Codex): kapanışı HİÇ girilmemiş gün sonradan sayıldıysa "Kapanışı gir" 409 veriyordu (iş bitmiyordu).
             # Panelin geç kapanış deseni (panel_kapanis_yaz) AYNEN: defter nakdi 0 (sayım bozulmaz, çift sayım yok) · ciro BEYANI saklı
             # (Gelir/Satış kapanis_kanallari'ndan okur) · POS korunur · fazla sayım farkı merkez kararına kalır (otomatik çözüm YOK).
-            yeni = _sahte(t, gun, cep=body.cep, tutar=0, durum="onaylandi",
+            yeni = _sahte(t, gun, cep=body.cep, tutar=int(gec_teslim or 0), durum="onaylandi",
                           veri={"kart": kart + onl, "pos": kart, "online": onl, "eski_kaynak": "merkez", "sayimdan_sonra": True,
                                 "sonradan_goruldu": True,   # merkez kendisi girdi → "panel kapanışı sonradan değişti" işi doğmasın
-                                "panel_sonradan": [{"nakit": tut, "kart": kart + onl, "pos": kart, "online": onl, "zaman": _simdi_iso()}]})
+                                "panel_sonradan": [{"nakit": tut, "kart": kart + onl, "pos": kart, "online": onl, "zaman": _simdi_iso()}],
+                                **({"gec_teslim": int(gec_teslim)} if gec_teslim else {})})
             gec_kilitli = True
+        if body.kapali:   # "o gün kapalıydı": eksik kapanış uyarısı kalkar, ciro ve gün ortalamasına girmez
+            yeni = _sahte(t, gun, cep=body.cep, tutar=0, durum="onaylandi", veri={"kart": 0, "pos": 0, "online": 0, "kapali": True})
+            gec_kilitli = True   # deftere 0 yazar, sayımı etkilemez
     elif t == "dis":
         alt = body.alt if body.alt in DIS_TURLERI else None
         if not alt:
@@ -1802,6 +1842,7 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
     elif t == "teslim":
         cep_var(body.kaynak, {"sube"})
         cep_var(body.hedef, {"ev", "hesap"})
+        gec_kilitli = gec_teslim is not None   # geç kapanışın teslimi: çekmece net 0 (yukarıda), alım 'aldım' gününde ayrıca denetlenir
         if body.hedef in KIRA_CEPLERI:   # Fable L4b: işletme teslimi kira cebine yapılmaz (Mülk ayrımı)
             raise HTTPException(400, "Şube teslimi kira cebine yapılamaz")
         if tut <= 0:
@@ -1976,7 +2017,7 @@ def kasa_yaz(cur, body: "HareketBody", kim: str, kaynak_ref: Optional[str] = Non
         return {"ok": True, "id": None, "idler": [], "tekrar": True, "mesaj": "Bu kayıt zaten yazılmıştı (ikinci kez yazılmadı)"}
     if t == "cozum" and kanal:
         _kanal_duzelt(cur, kanal[0], kanal[1], kim, idler[0])
-    return {"ok": True, "id": idler[0], "idler": idler}
+    return {"ok": True, "id": idler[0], "idler": idler, "gec_kilitli": gec_kilitli}
 
 
 def _kanal_duzelt(cur, h: dict, t: int, kim: str, cozum_id: str) -> None:
@@ -2155,7 +2196,7 @@ def giris_listeler():
     with db() as (conn, cur):
         _, C, kayit, _ = _yukle(cur)
         # eski "Online yattı" penceresinin bilgisi korunur: şube bankası başına bankaya gelecek online brüt / beklenen net / en eski gün
-        online = [x for x in _pos_durumu(_olaylar(kayit), C, _oranlar(cur), _bugun().isoformat()) if x["kanal"] == "online" and x["bekleyen_brut"] > 0.004]
+        online = [x for x in _pos_durumu(_olaylar(kayit), C, _oranlar(cur), _bugun().isoformat(), _baslangic(cur)) if x["kanal"] == "online" and x["bekleyen_brut"] > 0.004]
         sec = {}
         for kn, (_d, s) in _GIRIS_SAGLAYICI.items():
             if s:
@@ -2237,6 +2278,10 @@ def onayla(hid: str, body: OnayBody, x_evvel_oturum: Optional[str] = Header(defa
         r = next((h for h in kayit if h["id"] == hid), None)
         if not r:
             raise HTTPException(404, "Kayıt bulunamadı ya da iptal edilmiş")
+        from evvel_yeni_yetki import budama_haritasi   # 🔐 uç iki işi yapar: kapanış onayı ile teslim 'aldım' ayrı izindir
+        _iz = budama_haritasi(x_evvel_oturum)
+        if _iz is not None and not (_iz.get("kasa.islem") or (r["tur"] == "teslim" and _iz.get("kasa.teslim.islem"))):
+            raise HTTPException(403, "Kapanış onaylama iznin yok" if r["tur"] == "kapanis" else "Teslim onaylama iznin yok")
         if r["durum"] == "onaylandi":
             raise HTTPException(409, "Zaten onaylanmış")
         veri = dict(r["veri"])
@@ -2252,14 +2297,16 @@ def onayla(hid: str, body: OnayBody, x_evvel_oturum: Optional[str] = Header(defa
             ks = kilit.get(r["hedef"])
             # sahip 24 Eki ("akşamında tekrar teslim olacak"): teslim sayımdan SONRA yola çıktıysa para sayıma girmedi → bugün 'aldım'
             sayim_sonrasi = bool(ks and bugun == ks and not _geriye_donuk(r) and _sayimdan_sonra(r["hedef"], ks, r.get("_sira"), _sayim_anlari(_ol)))
-            if ks and bugun <= ks and not _geriye_donuk(r) and not sayim_sonrasi:
+            if ks and bugun <= ks and not sayim_sonrasi:   # geriye dönük girilen teslim de (23 Ara: hiç onaylanamıyor, para yolda kalıyordu)
                 # B75 (Fable 22 Eki): ev teslimden SONRA sayıldı → 'aldım' reddedilmez, para sayımdan SONRAKİ gün eve girer
                 # (sayım günü ve öncesi bozulmaz; sayım parayı içerdiyse fazla zaten Kasa › Açık farklar'da — tek karar evi)
                 ertesi = date.fromordinal(date.fromisoformat(ks).toordinal() + 1).isoformat()
                 if ertesi > _bugun().isoformat():
                     raise HTTPException(409, f"{C[r['hedef']]['ad']} bugün sayıldı — 'Aldım'ı yarın gir (bugünkü sayım bozulmasın)")
                 bugun = ertesi
-            if ks and ks >= r["is_gunu"] and not _geriye_donuk(r) and not sayim_sonrasi:
+                if _geriye_donuk(r):
+                    veri["alim_gunu"] = ertesi
+            if ks and ks >= r["is_gunu"] and not sayim_sonrasi:
                 veri["kilit_sonrasi"] = ks   # Fable: ev teslimden sonra sayıldıysa iz her durumda
             veri.update(alinan=al, onay_gunu=bugun)
             _kilit_denetle([(r["hedef"], bugun)], kilit, C, yeni_gun=bugun if sayim_sonrasi else None)
@@ -2373,18 +2420,6 @@ def _patron_bul(ad: str) -> Optional[str]:
     return None
 
 
-@router.post("/aktar")
-def eski_sistemden_aktar(kuru: bool = True, x_evvel_oturum: Optional[str] = Header(default=None)):
-    _hazirla()
-    with db() as (conn, cur):
-        _kilit(cur)
-        from evvel_yeni_cekirdek import eski_panel_zinciri_acik, tablo_var
-        if not (eski_panel_zinciri_acik() and tablo_var(cur, "ciro", "ciro_taslak", "kasa_teslim")):   # A3 (köprü taraması 23 Eki)
-            raise HTTPException(410, "Eski sistem kapandı — aktarılacak eski kayıt yok (yeni panel doğrudan Kasa'ya yazar)")
-        kim = "eski sistem aktarımı · " + _aktor(cur, x_evvel_oturum)
-        return _aktar(cur, kuru, kim)
-
-
 def otomatik_isler() -> dict:
     """🌉 Kasa'nın ARKA PLAN görevi (manifest 'kasa_otomatik', 10 dk) — çekirdeğin zamanlayıcısı koşturur, sonucu ey_gorev_kosu'ya yazar.
     IS 5c / F3.1 B7+B11 (sim 26 Eki · Opus + Codex + Fable): eskiden GET /durum her okunduğunda çalışıyordu — kimse açmazsa
@@ -2394,18 +2429,7 @@ def otomatik_isler() -> dict:
     with db() as (conn, cur):
         _kilit(cur)
         oz = {"kapanis": 0, "teslim": 0, "eslesmeyen_teslim": 0, "kilitli": 0}
-        hatalar, kopru = [], "kapali"
-        # B14 (Fable 22 Eki): ESKİ köprü yalnız eski panel zinciri açıkken ve tablolar varken, KENDİ savepoint'inde —
-        # patlarsa yeni panel işleri yine koşar (kesim günü bu blok + _aktar silinir; yeni adımlara dokunulmaz)
-        from evvel_yeni_cekirdek import eski_panel_zinciri_acik, tablo_var
-        if eski_panel_zinciri_acik() and tablo_var(cur, "ciro", "ciro_taslak", "kasa_teslim"):
-            kopru = "acik"
-            try:
-                with savepoint(cur, "sp_pi_kopru"):
-                    oz.update({k: v for k, v in (_aktar(cur, False, "otomatik köprü (eski sistem)").get("ozet") or {}).items() if k in oz})
-            except Exception as e:  # noqa: BLE001
-                log.warning("evvel-yeni eski köprü: %s", str(e)[:200])
-                hatalar.append("eski köprü: " + str(e)[:120])
+        hatalar = []
         for ad, fn in (("otomatik_kabul", _otomatik_kabul), ("pos_otomatik", _pos_otomatik)):
             try:
                 with savepoint(cur, f"sp_pi_{ad}"):
@@ -2419,7 +2443,7 @@ def otomatik_isler() -> dict:
         except Exception as e:  # noqa: BLE001 — sayım aktarımı patlarsa görevin gerisi yaşar
             log.warning("evvel-yeni panel sayım: %s", str(e)[:200])
             hatalar.append("panel sayım: " + str(e)[:120])
-    return {"tamam": True, "kopru": kopru, "hatalar": hatalar, **oz}
+    return {"tamam": True, "hatalar": hatalar, **oz}
 
 
 def _senkron_durumu(cur) -> dict:
@@ -2433,8 +2457,7 @@ def _senkron_durumu(cur) -> dict:
     oz = son.get("ozet") or (ok or {}).get("ozet") or {}   # kısmi koşunun adetleri de geçerli
     return {**oz, "zaman": son["bitir"], "tamam": bool(son["tamam"]) or bool((son.get("ozet") or {}).get("hatalar")),
             "hata": son.get("hata"), "hatalar": (son.get("ozet") or {}).get("hatalar") or [],
-            "son_basarili": (ok or {}).get("bitir"), "gecikti": d.get("gecikti", False),
-            "kopru": (son.get("ozet") or {}).get("kopru") or oz.get("kopru")}
+            "son_basarili": (ok or {}).get("bitir"), "gecikti": d.get("gecikti", False),}
 
 
 def _kilitli_teslim(h: dict, kilit: Dict[str, str], anlar: Optional[Dict[str, tuple]] = None) -> bool:
@@ -2477,6 +2500,8 @@ def _pos_otomatik(cur) -> int:
     bas = _baslangic(cur).isoformat()
     kilit = _sayim_kilidi(_olaylar([h for h in kayit if h["is_gunu"] >= bas]))
     oranlar = _oranlar(cur)
+    from evvel_yeni_tanim_api import gunun_orani, sube_oran_gecmisi
+    oran_gec = sube_oran_gecmisi(cur)
     if not oranlar:
         log.warning("evvel-yeni kasa POS otomatik: şube komisyon oranları okunamadı — yatış yazılmadı")
         return 0
@@ -2503,20 +2528,34 @@ def _pos_otomatik(cur) -> int:
         ref = "pos_oto:" + h["id"]
         if banka not in C or sid not in oranlar:
             continue
-        oran = oranlar[sid][0]
+        oran = gunun_orani(oran_gec, sid, "pos", h["is_gunu"], oranlar[sid][0])   # satış gününün oranı (oran sonradan değişse de)
         net = pos - komisyon(pos, oran)   # TEK komisyon kuralı (T1-12)
         kilitli = banka in kilit and g <= kilit[banka]
+        if kilitli:   # banka ekstresi o günden sonra sayıldı: para ekstre bakiyesinin içinde → deftere 0, yalnız "bankaya gelecek"ten düşer
+            if ref in var:
+                if int(var[ref]["veri"].get("brut", 0)) != pos:
+                    v2 = dict(var[ref]["veri"])
+                    v2.setdefault("duzeltmeler", []).append({"eski_brut": int(v2.get("brut", 0)), "eski_net": var[ref]["tutar"], "ekstre_sonrasi": True})
+                    v2.update(brut=pos, oran=oran)
+                    cur.execute("UPDATE para_izi_hareket SET veri=%s::jsonb WHERE id=%s", (json.dumps(v2, ensure_ascii=False), var[ref]["id"]))
+            elif pos > 0 and ref not in her_zaman:
+                _yaz(cur, "pos_yatis", g, "otomatik (POS ertesi gün)", cep=banka, tutar=0,
+                     veri={"kanal": "pos", "sube_cep": h["cep"], "brut": pos, "brut_tahmini": False, "otomatik": True, "ekstre_sonrasi": True,
+                           "kapanis_id": h["id"], "oran": oran, "not": "Banka ekstresinden sonra girilen kapanış — para ekstre bakiyesinin içinde"},
+                     kaynak_ref=ref)
+                n += 1
+            continue
         if ref in var:
             # Kapanış sonradan düzeltildiyse otomatik yatış da düzelir (kilitli değilse)
             mevcut = var[ref]
-            if int(mevcut["veri"].get("brut", 0)) != pos and not kilitli:
+            if int(mevcut["veri"].get("brut", 0)) != pos and not mevcut["veri"].get("ekstre_sonrasi"):
                 v2 = dict(mevcut["veri"])
                 v2.setdefault("duzeltmeler", []).append({"eski_brut": int(v2.get("brut", 0)), "eski_net": mevcut["tutar"]})
                 v2.update(brut=pos, oran=oran)
                 cur.execute("UPDATE para_izi_hareket SET tutar=%s, veri=%s::jsonb WHERE id=%s",
                             (net if pos > 0 else 0, json.dumps(v2, ensure_ascii=False), mevcut["id"]))
             continue
-        if pos <= 0 or ref in her_zaman or kilitli:
+        if pos <= 0 or ref in her_zaman:
             continue
         _yaz(cur, "pos_yatis", g, "otomatik (POS ertesi gün)", cep=banka, tutar=net,
              veri={"kanal": "pos", "sube_cep": h["cep"], "brut": pos, "brut_tahmini": False, "otomatik": True,
@@ -2583,29 +2622,6 @@ class TopluOnayBody(BaseModel):
     idler: List[str]
 
 
-class EvoKabulBody(BaseModel):
-    cep: str
-
-
-@router.post("/evo-kabul")
-def evo_kabul(b: EvoKabulBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    """Sahip/Fable (2026-10-16): "30 Evo tahmini tek tek çözülemez" → şubenin Evo tahmini günlerini TOPLU kabul.
-    Rakam değişmez, kayıt silinmez; yalnız 'kabul edildi' işareti + iz (kim/ne zaman). Bekleyen işlerden düşer."""
-    with db() as (conn, cur):
-        _kilit(cur)
-        kim = _aktor(cur, x_evvel_oturum)
-        _, C, kayit, _ = _yukle(cur)
-        n = 0
-        for h in kayit:
-            v = h["veri"]
-            if h["tur"] == "kapanis" and h["cep"] == b.cep and v.get("eski_kaynak") == "evo_taslak" and not v.get("evo_kabul"):
-                v2 = {**v, "evo_kabul": True, "duzeltmeler": list(v.get("duzeltmeler") or []) +
-                      [{"kim": kim, "zaman": _bugun().isoformat(), "degisen": {"evo": ["tahmin", "kabul edildi"]}}]}
-                cur.execute("UPDATE para_izi_hareket SET veri=%s::jsonb WHERE id=%s", (json.dumps(v2, ensure_ascii=False), h["id"]))
-                n += 1
-    return {"ok": True, "adet": n, "mesaj": f"{n} günün Evo rakamı kabul edildi"}
-
-
 class PosSifirBody(BaseModel):
     id: str
 
@@ -2648,6 +2664,7 @@ def toplu_onay(body: TopluOnayBody, x_evvel_oturum: Optional[str] = Header(defau
         uyarili = {(str(x.get("tarih")), str(x.get("sube_id") or "")) for x in bekleyen_isler(cur, _bg, hatalar=okunamayan)
                    if x.get("tur") == "kapanis_uyarili"}
         okunamayan += _bg.get("_okunamayan", [])   # sağlayıcının KENDİ içinde yuttuğu okuma hatası (panel kapanış denemeleri)
+        okunamayan = [x for x in okunamayan if x in ("panel", "satis_sabah", "kapanis_sonradan") or x in _bg.get("_okunamayan", [])]   # kapanışla ilgisi olmayan modül engellemesin
         if okunamayan:   # Codex: uyarılar okunamadıysa "uyarısız" sayılıp onaylanmasın — kapalı kal
             raise HTTPException(409, "Kapanış uyarıları şu an okunamadı — toplu onay yapılmadı, kapanışları tek tek onayla")
         temiz = []
@@ -2996,11 +3013,11 @@ def _sube_cekmece_odeme(cur, *, sube_id: str, gun: str, tutar: int, veri: dict, 
     if cep not in C:
         raise HTTPException(400, "Şube kasası bulunamadı")
     kilit = _sayim_kilidi(_olaylar(kayit))
-    if cep in kilit and gun <= kilit[cep]:
+    if cep in kilit and gun <= kilit[cep] and not gun == kilit[cep] == _is_gunu_panel().isoformat():   # bugün sayıldıysa: gider sayımdan SONRA
         raise HTTPException(409, "Bu günün kasası sayıldı — girilemez, merkeze haber ver")
     v = {**veri, "kimin": C[cep]["kisa"], "parcalar": [{"cep": cep, "tutar": int(tutar)}]}
     hid = _yaz(cur, "odeme", gun, kim, tutar=int(tutar), veri=v, kaynak_ref=kaynak_ref)
-    D = _bakiye(_olaylar(_yukle(cur)[2]), C)
+    D = _bakiye(_olaylar(kayit + ([_sahte("odeme", gun, tutar=int(tutar), veri=v)] if hid else [])), C)
     return {"id": hid, "eksi": D["b"].get(cep, 0) < 0}
 
 
@@ -3322,6 +3339,9 @@ def panel_kapanis_yaz(cur, sube_id, gun, nakit, kart, kim: Optional[str] = None,
             ayrim = {} if pos is None else {"pos": _kurus(round(float(pos or 0), 2)), "online": _kurus(round(float(online or 0), 2))}
             ref = f"kapanis:{sube_id}:{g}"
             iptal_edilen = "SELECT veri->>'hedef_id' FROM para_izi_hareket WHERE tur='iptal'"
+            cur.execute("SELECT COUNT(*) AS n FROM para_izi_hareket WHERE kaynak_ref = %s OR kaynak_ref LIKE %s", (ref, ref + "#%"))
+            _n = int(dict(cur.fetchone())["n"])
+            yeni_ref = f"{ref}#{_n + 1}" if _n else ref   # iptal edilmiş kapanışın yerine yeni kayıt (kimlik doluysa hiç yazılmıyordu)
             cur.execute(f"""SELECT id, durum, tutar, veri, kaynak_ref FROM para_izi_hareket
                              WHERE tur='kapanis' AND cep=%s AND is_gunu=%s AND id NOT IN ({iptal_edilen})
                              ORDER BY kayit_zamani LIMIT 1""", (cep, g))
@@ -3335,10 +3355,10 @@ def panel_kapanis_yaz(cur, sube_id, gun, nakit, kart, kim: Optional[str] = None,
                     _yaz(cur, "kapanis", g, "şube paneli" + (f" · {kim}" if kim else ""), cep=cep, tutar=0, durum="onaylandi",
                          veri={"kart": k, "eski_kaynak": "panel", **ayrim, "sayimdan_sonra": True,
                                "panel_sonradan": [{"nakit": n, "kart": k, **ayrim, "zaman": _simdi_iso()}]},
-                         kaynak_ref=ref)
+                         kaynak_ref=yeni_ref)
                     return "not_dusuldu"
                 _yaz(cur, "kapanis", g, "şube paneli" + (f" · {kim}" if kim else ""), cep=cep, tutar=n,
-                     durum="bekliyor", veri={"kart": k, "eski_kaynak": "panel", **ayrim}, kaynak_ref=ref)
+                     durum="bekliyor", veri={"kart": k, "eski_kaynak": "panel", **ayrim}, kaynak_ref=yeni_ref)
                 return "yazildi"
             r = dict(r)
             veri = __import__("evvel_yeni_cekirdek").json_ac(r["veri"], {})
@@ -3365,6 +3385,17 @@ def panel_kapanis_yaz(cur, sube_id, gun, nakit, kart, kim: Optional[str] = None,
                             (n, json.dumps(veri, ensure_ascii=False), r["id"]))
                 return "guncellendi"
             else:
+                # POS / online çekmece sayımına da onaya da bağlı değil: HER durumda güncellenir (bankaya gelecek ve ciro doğru kalsın);
+                # kilitli olan yalnız nakittir → o, not olarak merkeze düşer
+                kart_degisti = int(veri.get("kart", 0) or 0) != k or not ayni_ayrim
+                if kart_degisti:
+                    veri.setdefault("kart_duzeltmeler", []).append({"eski": {a: veri.get(a) for a in ("kart", "pos", "online")}, "yeni": {"kart": k, **ayrim},
+                                                                    "kim": kim, "zaman": _simdi_iso()})
+                    veri["kart"] = k
+                    veri.update(ayrim)
+                if kart_degisti and r["tutar"] == n and not veri.get("sayimdan_sonra"):
+                    cur.execute("UPDATE para_izi_hareket SET veri=%s::jsonb WHERE id=%s", (json.dumps(veri, ensure_ascii=False), r["id"]))
+                    return "guncellendi"
                 veri.setdefault("panel_sonradan", []).append({**yeni_s, "zaman": _simdi_iso()})
                 veri.pop("sonradan_goruldu", None)   # yeni değişiklik → merkez yeniden görsün (Bekleyen işler)
                 cur.execute("UPDATE para_izi_hareket SET veri=%s::jsonb WHERE id=%s",
@@ -3455,89 +3486,9 @@ def panel_teslim_esle(cur) -> None:
 
 
 
-# ─────────────── 🛟 KAPANIŞ KAYBOLMASIN — reddedilen / uyarılı panel kapanışları ───────────────
-def _kapanis_deneme_isleri(cur, C: dict) -> List[dict]:
-    """sube_operasyon.operasyon_deneme: son 7 gün
-      · RED: kapanış gönderilmiş ama reddedilmiş ve olay hâlâ tamamlanmamış → sebep + "geç kapanış olarak işle"
-      · UYARILI: kapanış kaydedildi ama mühürsüz / X raporu yok / devir eksik → merkez "gördüm" diyene kadar."""
-    if not __import__("evvel_yeni_cekirdek").tablo_var(cur, "operasyon_deneme"):
-        return []
-    _yeni = __import__("evvel_yeni_cekirdek").yeni_donem(cur)   # A4: yeni dönemde eski 'red' satırı (geç kapanış yazıcısı) üretilmez;
-    #                                                          uyarılı (mühürsüz) satırlar 7 gün daha görünür — merkez 'gördüm' diyebilsin (Fable)
-    # Codex P2: okuma sırasında BAŞKA modülün (eski sistem) tablosuna ALTER yok — kolon yoksa 'görülmedi' sayılır (şema kilidi beklemesin)
-    _g = "d.goruldu" if __import__("evvel_yeni_cekirdek").kolon_var(cur, "operasyon_deneme", "goruldu") else "FALSE AS goruldu"
-    cur.execute(f"""SELECT d.id, d.sube_id, d.event_id, d.tip, d.is_gunu, d.sonuc, d.sebep, d.uyarilar, d.zaman, {_g},
-                          e.durum AS ev_durum
-                     FROM operasyon_deneme d LEFT JOIN sube_operasyon_event e ON e.id = d.event_id
-                    WHERE d.zaman >= NOW() - INTERVAL '7 days' AND d.tip = 'KAPANIS'
-                    ORDER BY d.zaman DESC""")
-    sube_ad = {c["sube_id"]: c["kisa"] for c in C.values() if c.get("tur") == "sube"}
-    out, goruldu_ev = [], set()
-    for r in [dict(x) for x in cur.fetchall() or []]:
-        if r["event_id"] in goruldu_ev:
-            continue   # olay başına yalnız EN SON deneme
-        goruldu_ev.add(r["event_id"])
-        gun = r["is_gunu"].isoformat() if r.get("is_gunu") else r["zaman"].date().isoformat()
-        ad = sube_ad.get(r["sube_id"], r["sube_id"])
-        if r["sonuc"] in ("red", "hata", "gonderildi") and r.get("ev_durum") != "tamamlandi" and not _yeni:
-            out.append({"tur": "kapanis_red", "id": r["id"], "tarih": gun, "ad": ad, "sebep": r.get("sebep") or "sonuç alınamadı",
-                        "saat": _tr_zaman(r["zaman"])})
-        elif r["sonuc"] == "ok_uyarili" and not r.get("goruldu"):
-            out.append({"tur": "kapanis_uyarili", "id": r["id"], "tarih": gun, "ad": ad, "sube_id": str(r["sube_id"]), "uyarilar": r.get("uyarilar") or [],   # Fable: toplu onay sunucu kapısı şubeyle eşler
-                        "saat": _tr_zaman(r["zaman"])})
-    return out
-
-
-from evvel_yeni_cekirdek import tr_tarih_saat as _tr_zaman   # Dalga 4 (F#4): saat biçimi TEK yerde — çekirdek
-
-
-class DenemeBody(BaseModel):
-    deneme_id: str
-
-
-@router.post("/gec-kapanis")
-def gec_kapanis(body: DenemeBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    """Merkez: reddedilmiş panel kapanışını (kaydedilen ham veriyle) GEÇ KAPANIŞ olarak işler — önceki iş gününe bağlanır,
-    "geç kapanış" + varsa "mühürsüz" uyarısıyla. Yalnız Evvel Yeni oturumuyla (merkez) çağrılır."""
-    import sube_operasyon as so
-    with db() as (conn, cur):
-        kim = _aktor(cur, x_evvel_oturum)
-        if __import__("evvel_yeni_cekirdek").yeni_donem(cur):   # A4: 1 Kasım'dan sonra eski tabloya kapanış YAZILMAZ (Kasa'ya ulaşmazdı)
-            raise HTTPException(410, "Eski panelin reddedilen kapanışı 1 Kasım'dan sonra işlenemez — kapanışı Kasam › + Kapanış'tan gir")
-        cur.execute("SELECT sube_id, event_id, govde, tip FROM operasyon_deneme WHERE id=%s", (body.deneme_id,))
-        r = cur.fetchone()
-    if not r:
-        raise HTTPException(404, "Deneme bulunamadı")
-    r = dict(r)
-    if r["tip"] != "KAPANIS":
-        raise HTTPException(400, "Yalnız kapanış denemesi işlenebilir")
-    govde = __import__("evvel_yeni_cekirdek").json_ac(r["govde"], {})
-    try:
-        tb = so.OperasyonTamamla(**{k: v for k, v in govde.items() if k in so.OperasyonTamamla.model_fields})
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(400, f"Kayıtlı kapanış verisi okunamadı: {str(e)[:150]}")
-    jeton = so._GEC_YONETICI.set(kim or "merkez")
-    try:
-        sonuc = so.operasyon_tamamla_rota(r["sube_id"], r["event_id"], tb)
-    finally:
-        so._GEC_YONETICI.reset(jeton)
-    return {"ok": True, "mesaj": "Geç kapanış işlendi" + (" — uyarılar: " + " · ".join(sonuc.get("uyarilar") or []) if (sonuc or {}).get("uyarilar") else ""),
-            "sonuc": sonuc}
-
-
-@router.post("/kapanis-uyari-gordum")
-def kapanis_uyari_gordum(body: DenemeBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    with db() as (conn, cur):
-        if not __import__("evvel_yeni_cekirdek").kolon_var(cur, "operasyon_deneme", "goruldu"):
-            raise HTTPException(409, "Eski kapanış denemesi tablosunda 'görüldü' alanı yok — eski sistem kayıtları işaretlenemez")
-        cur.execute("UPDATE operasyon_deneme SET goruldu=TRUE WHERE id=%s RETURNING id", (body.deneme_id,))
-        if not cur.fetchone():
-            raise HTTPException(404, "Bulunamadı")
-    return {"ok": True}
 
 
 # 🧩 Kasa'nın kendi bekleyen işi: reddedilen / uyarılı panel kapanışları (Zafer 16 Ekim dersi)
-bekleyen_is_kaydet("kapanis", lambda cur, b: _kapanis_deneme_isleri(cur, b["C"]))
 
 
 def _simdi_iso() -> str:
@@ -3605,6 +3556,7 @@ kasa_baslangic = _baslangic
 # ─────────── PUBLIC kapılar (tekrar denetimi C-T2-01/12: Ödeme Kasa'nın 11 özel fonksiyonunu ithal edip tabloya doğrudan yazıyordu) ───────────
 olay_listesi = _olaylar          # kayıt → olay (bakiye etkisi) listesi
 hareket_fisi = _hareket_dto      # ekranda tek hareket fişi
+adim_bakiyeleri = _adim_bakiyeleri
 
 
 def bakiyeler(kayit: list, C: dict) -> Dict[str, int]:
@@ -3688,9 +3640,6 @@ def kesim_dondur(cur, yazan: str, ay: str) -> dict:
                for x in r.get("kilitli") or []])
     __import__("evvel_yeni_cekirdek").arsiv_yaz(cur, "kasa", f"kesim_elle:{ay}", elle, yazan)
     ps = (_panel_sayimlari(cur, False, f"son aktarım (eski panel sayımı) · {yazan}").get("ozet") or {})
-    # Fable 3. parti 🟡 K7/K9: eski panelin mühürsüz / uyarılı kapanış işleri kesim yayınında kalkar — kaç tane "gördüm" bekliyor, sayı döner
-    uyari = len(_kapanis_deneme_isleri(cur, _yukle(cur)[1]))
     return {**(r.get("ozet") or {}), "elle_islenecek": f"{len(elle)} → Kasa › Uyarılar" if elle else 0,
             "panel_sayim": ps.get("sayim", 0), "panel_sayim_farkli": ps.get("farkli", 0),
-            "panel_sayim_atlanan": ps.get("atlanan", 0),   # Fable L6-98: pilot süzgeci sessiz kalmasın
-            "eski_kapanis_uyarisi_bekleyen": uyari, "uyari": "Bekleyen işlerde eski kapanış uyarılarına 'gördüm' de" if uyari else None}
+            "panel_sayim_atlanan": ps.get("atlanan", 0)}   # Fable L6-98: pilot süzgeci sessiz kalmasın

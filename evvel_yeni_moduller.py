@@ -36,7 +36,7 @@ MODULLER: List[dict] = [
     {"kod": "kasa", "ad": "Kasa", "ikon": "💰", "sektor": "genel", "gerekir": [], "aciklama": "para nerede — tek para defteri",
      "kesim": {"fn": "kesim_dondur", "sira": 10, "baslik": "Eski panelin Ekim kapanış / teslim / dükkân giderleri + sayımları Kasa'ya (31 Eki akşamı = 1 Kasım açılışının karşılığı) — şubeler açılmadan ve dönem geçişinden ÖNCE"},
      "gorevler": [{"ad": "kasa_otomatik", "fn": "otomatik_isler", "aralik_sn": 600,
-                   "baslik": "Kasa otomatik işleri (eski köprü · otomatik kabul · POS · panel sayım aktarımı)"}]},
+                   "baslik": "Kasa otomatik işleri (otomatik kabul · POS · panel sayım aktarımı)"}]},
     {"kod": "tanim", "ad": "Tanımlar", "ikon": "⚙️", "sektor": "genel", "gerekir": ["kasa"], "aciklama": "şube, personel, banka, kart, toptancı",
      "kesim": {"fn": "kesim_dondur", "sira": 5, "baslik": "Eski şube / personel / ücret / kart / toptancı tanımlarının son kopyası (yalnız eksik ve boş alan)"}},
     {"kod": "gelir", "ad": "Gelir", "ikon": "📥", "sektor": "genel", "gerekir": ["kasa"], "aciklama": "şube şube, gün gün ciro"},
@@ -44,7 +44,7 @@ MODULLER: List[dict] = [
      "aciklama": "kira tanımı + takvim (sayfaları Ödeme altında)",
      "kesim": {"fn": "kesim_dondur", "sira": 54, "bagli": ["tanim"], "baslik": "Eski 'Öde' ekranında ödenmiş kiralar dondurulur (kira takvimi)"}},
     {"kod": "maas", "ad": "Personel", "ikon": "👥", "sektor": "genel", "gerekir": ["kasa"], "aciklama": "hak ediş, takvim, yoklama",
-     "kesim": {"fn": "kesim_dondur", "sira": 30, "bagli": ["tanim", "avans"], "baslik": "Ekim bordrosu son kez hesaplanır + eski maaş kayıtları dondurulur"}},
+     "kesim": {"fn": "kesim_dondur", "sira": 30, "bagli": ["tanim", "avans"], "baslik": "Ekim bordrosu + eski maaş kayıtları dondurulur"}},
     {"kod": "gider", "ad": "Gider", "ikon": "💸", "sektor": "genel", "gerekir": ["kasa", "gelir"], "aciklama": "şubenin kendi işletme yükü",
      "kesim": {"fn": "kesim_dondur", "sira": 42, "bagli": ["kasa"], "baslik": "Ekim şube gideri dondurulur"}},
     {"kod": "odeme", "ad": "Ödeme", "ikon": "🧾", "sektor": "genel", "gerekir": ["kasa"], "aciklama": "ödeme / gider girişi, patron harcamaları",
@@ -55,11 +55,8 @@ MODULLER: List[dict] = [
      "kesim": {"fn": "kesim_dondur", "sira": 52, "bagli": ["tanim"], "baslik": "Eski 'Öde' ekranında ödenmiş kredi taksitleri dondurulur (kredi takvimi)"}},
     {"kod": "kart", "ad": "Kartlar", "ikon": "💳", "sektor": "genel", "gerekir": ["kasa", "odeme"], "aciklama": "kullanılabilir limit, son ödeme",
      "kesim": {"fn": "kesim_dondur", "sira": 50, "bagli": ["tanim"], "baslik": "Eski 'Öde' ekranında ödenmiş kart borçları dondurulur (kart takvimi)"}},
-    {"kod": "toptanci", "ad": "Toptancılar", "ikon": "🚚", "sektor": "genel", "gerekir": ["kasa", "tanim", "urun"], "aciklama": "borç = açılış + alım − ödeme",
-     "kesim": {"fn": "kesim_dondur", "sira": 6, "bagli": ["tanim"], "baslik": "Toptancı açılış bakiyesi — kontrol (yazmaz): eski cari bakiye ↔ girilen açılış (açılış = eski 31 Ekim borcu, Ekim teslimleri dahil); borç Tanımlar › Toptancılar'da elle"}},
+    {"kod": "toptanci", "ad": "Toptancılar", "ikon": "🚚", "sektor": "genel", "gerekir": ["kasa", "tanim", "urun"], "aciklama": "borç = açılış + alım − ödeme"},
     {"kod": "depo", "ad": "Depo", "ikon": "📦", "sektor": "genel", "gerekir": ["tanim", "urun"], "aciklama": "ürün nerede — tek hareket defteri · sevk et ⇄ depodan gelen",
-     "gorevler": [{"ad": "depo_senkron", "fn": "otomatik_senkron_gorevi", "aralik_sn": 300,
-                   "baslik": "Depo: eski panel kayıtlarını stok defterine aktar (1 Kasım'da kendiliğinden kapanır; sonu son aktarımda)"}],
      "kesim": {"fn": "kesim_dondur", "sira": 20, "bagli": ["tanim"], "baslik": "Eski panelin son depo kayıtları (giriş · sevk · ürün aç · fire) + eski sevklerin hedef şubesi"}},
     {"kod": "siparis", "ad": "Sipariş", "ikon": "🛒", "sektor": "genel", "gerekir": ["tanim", "urun", "depo"],
      "aciklama": "şube talebi → merkez yönlendirme (depo / toptancı) → sevk / teslim — Depo ve Toptancılar'ın üzerinde katman"},
@@ -77,6 +74,8 @@ MODULLER: List[dict] = [
     {"kod": "vardiya", "ad": "Vardiya planı", "ikon": "🗓️", "sektor": "genel", "gerekir": ["tanim"], "menu": False,
      "kurulum": "vardiya_hazirla", "aciklama": "kalıp + kişi/gün planı, taslak → yayın; Günlük yoklama, Maaş, Panel/Telefon 'Bugün' buradan okur (sayfası Personel altında)",
      "kesim": {"fn": "kesim_dondur", "sira": 60, "baslik": "Eski ekrandaki 26 Eki–9 Kas vardiya planı alınır, düğme kapanır"}},
+    {"kod": "basvuru", "ad": "İş başvuruları", "ikon": "💼", "sektor": "genel", "gerekir": ["tanim"], "menu": False,
+     "aciklama": "halka açık aday formu (/is-basvurusu) + liste, puan, işe al (sayfası Personel altında)"},
     {"kod": "fis", "ad": "Anlık gider fiş kontrol", "ikon": "🧾", "sektor": "genel", "gerekir": ["kasa"], "menu": False,
      "aciklama": "panelden girilen giderlerin fişi geldi mi; gelmeyen girişi yapan personelle (sayfası Gider altında)",
      "kesim": {"fn": "kesim_dondur", "sira": 46, "bagli": ["kasa"], "baslik": "Eski panel giderlerinin personel adı + fiş işareti ve kartla girilen giderler (fiş kontrolü)"}},
@@ -157,125 +156,6 @@ def moduller():
                             "kesim": m["kod"] in KESIM} for m in MODULLER]}   # F6.3: son aktarım adımı yüklü mü (yayın doğrulaması da bundan)
 
 
-# 🧪 PİLOT ŞUBE (sahip 27 Eki · Fable L4b A) — bir şube 1 Kasım'dan önce yeni panelde GERÇEK kayda geçer; kural çekirdekte
-# (sube_baslangic / yeni_donem(sube_id) / eski_yazim_kapisi(sube_id)). Ayar: ey_ayar 'pilot_baslangic:<şube>'. Kaldırınca denemeye döner.
-@router.get("/pilot")
-def pilot_listesi(x_evvel_oturum: Optional[str] = Header(default=None)):
-    from database import db
-    from evvel_yeni_cekirdek import merkez_aktor, panel_baslangic, pilot_baslangiclari
-    from evvel_yeni_tanim_api import subeler
-    with db() as (conn, cur):
-        merkez_aktor(cur, x_evvel_oturum)
-        pl = pilot_baslangiclari(cur)
-        return {"panel_baslangic": panel_baslangic(cur).isoformat(),
-                "subeler": [{"id": s["id"], "ad": s["ad"], "pilot": pl[s["id"]].isoformat() if s["id"] in pl else None} for s in subeler(cur)]}
-
-
-class _PilotBody(__import__("pydantic").BaseModel):
-    sube_id: str
-    gun: Optional[str] = None   # None → pilot kaldırılır (şube denemeye döner)
-
-
-@router.post("/pilot")
-def pilot_yaz(body: _PilotBody, x_evvel_oturum: Optional[str] = Header(default=None)):
-    from datetime import date as _date
-    from database import db
-    from fastapi import HTTPException
-    from evvel_yeni_cekirdek import ayar_yaz, merkez_aktor, panel_baslangic, yeni_donem
-    from evvel_yeni_tanim_api import subeler
-    with db() as (conn, cur):
-        kim = merkez_aktor(cur, x_evvel_oturum)
-        if body.sube_id not in {s["id"] for s in subeler(cur)}:
-            raise HTTPException(400, "Şube bulunamadı ya da pasif")
-        if body.gun:
-            try:
-                g = _date.fromisoformat(body.gun[:10])
-            except ValueError:
-                raise HTTPException(400, "Gün YYYY-AA-GG olmalı")
-            if g >= panel_baslangic(cur):
-                raise HTTPException(400, f"Pilot günü genel başlangıçtan ({panel_baslangic(cur).isoformat()}) önce olmalı")
-            if g < __import__("evvel_yeni_cekirdek").is_gunu():   # Fable B7: geçmiş gün → Kasa köprüsü o günden beri eski satırları atlardı
-                raise HTTPException(400, "Pilot günü bugünden (iş günü) önce olamaz")
-            ayar_yaz(cur, f"pilot_baslangic:{body.sube_id}", g.isoformat(), kim)
-            return {"ok": True, "mesaj": f"Pilot başladı — {g.isoformat()} iş gününden itibaren bu şube yeni panelde GERÇEK kayıt tutar, eski panel kapanır"}
-        if yeni_donem(cur):   # Fable 🟡3: 1 Kasım'dan (son aktarımdan) sonra kaldırılırsa pilot günleri ne arşivde ne yeni evrende olur
-            raise HTTPException(409, "1 Kasım geçildi — pilot kaydı artık kaldırılamaz (pilot günleri yeni panelden okunuyor)")
-        ayar_yaz(cur, f"pilot_baslangic:{body.sube_id}", "", kim)   # boş = pilot yok (çekirdeğin PUBLIC kapısı; tablo çekirdeğin)
-        return {"ok": True, "mesaj": "Pilot kaldırıldı — şube denemeye döndü, eski panel yeniden açık"}
-
-
-@router.get("/gecis/{sube_id}")
-def gecis_sube(sube_id: str):
-    """📢 Eski şube panelinin geçiş uyarısı (sahip 27 Eki · Fable): şubenin yeni panele geçiş günü (🧪 pilot dahil), geçti mi, yeni adres.
-    Oturumsuz (eski panel jeton taşımaz); kişisel / para verisi yok. Okunamazsa sabit 1 Kasım (eski kapıyla aynı yedek)."""
-    from datetime import date as _date
-    from database import db
-    from evvel_yeni_cekirdek import is_gunu, pilot_baslangiclari, sube_baslangic
-    try:
-        with db() as (conn, cur):
-            gun = sube_baslangic(cur, sube_id)
-            pilot = sube_id in pilot_baslangiclari(cur)
-    except Exception:  # noqa: BLE001
-        gun, pilot = _date(2026, 11, 1), False
-    return {"gun": gun.isoformat(), "pilot": pilot, "gecti": is_gunu() >= gun, "adres": f"/panel/{sube_id}"}
-
-
-@router.get("/gecis")
-def gecis():
-    """Eski QR adresi (/gorev-giris, /gorev-pin) yeni telefon evine (/q) yönlensin mi? TEK kural çekirdeğin anahtarı (30 sn önbellekli).
-    Çekirdek yönlendiricisinde (her zaman yüklü — Fable: yoklama modülü sökülse de kesim kuralı okunur). Oturumsuz, kişisel veri yok."""
-    from evvel_yeni_cekirdek import eski_panel_zinciri_acik_onbellekli
-    return {"yeni": not eski_panel_zinciri_acik_onbellekli()}
-
-
-# ─────────── ESKİ SİSTEM ENVANTERİ: "son 30 günde kullanıldı mı?" (yalnız OKUR) ───────────
-# Sahip: eski Evvel özellikleri tek tek TAŞI / DÜZELT / ÇIKAR. Eski sistemde sayfa ziyaret kaydı yok →
-# kullanım = tabloya son 30 günde yazılan kayıt sayısı + son kayıt tarihi. Ağır: 1 saat önbellek.
-_TARIH_TERCIH = ("created_at", "olusturma", "olusturma_zamani", "kayit_zamani", "zaman", "olay_zaman", "ts", "tarih",
-                 "updated_at", "guncelleme", "is_gunu", "gun")
-_KULLANIM_ONBELLEK: dict = {}
-
-
-@router.get("/eski-kullanim")
-def eski_kullanim(tazele: bool = False):
-    import time
-    from database import db, savepoint
-    if not tazele and _KULLANIM_ONBELLEK.get("t", 0) > time.time() - 3600:
-        return _KULLANIM_ONBELLEK["v"]
-    out = []
-    with db() as (conn, cur):
-        cur.execute("""SELECT c.table_name, c.column_name, c.data_type FROM information_schema.columns c
-                       JOIN information_schema.tables t ON t.table_name=c.table_name AND t.table_schema=c.table_schema
-                       WHERE c.table_schema='public' AND t.table_type='BASE TABLE'
-                         AND c.data_type IN ('timestamp with time zone','timestamp without time zone','date')""")
-        kolon: Dict[str, List[str]] = {}
-        for r in cur.fetchall():
-            r = dict(r)
-            kolon.setdefault(r["table_name"], []).append(r["column_name"])
-        cur.execute("""SELECT relname, n_live_tup, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables WHERE schemaname='public'""")
-        stat = {dict(r)["relname"]: dict(r) for r in cur.fetchall()}
-        for tablo in sorted(stat):
-            s = stat[tablo]
-            kol = kolon.get(tablo, [])
-            sec = next((k for k in _TARIH_TERCIH if k in kol), kol[0] if kol else None)
-            satir = {"tablo": tablo, "satir": s["n_live_tup"], "ekleme": s["n_tup_ins"], "guncelleme": s["n_tup_upd"],
-                     "tarih_kolonu": sec, "son30": None, "son_kayit": None}
-            if sec:
-                try:
-                    with savepoint(cur, "sp_ey_envanter"):
-                        cur.execute("SET LOCAL statement_timeout = '4s'")
-                        cur.execute(f'SELECT count(*) FILTER (WHERE "{sec}" >= now() - interval \'30 days\' AND "{sec}" <= now() + interval \'1 day\') AS n, '
-                                    f'max("{sec}") FILTER (WHERE "{sec}" <= now() + interval \'1 day\') AS son FROM "{tablo}"')
-                        r = dict(cur.fetchone())
-                        satir["son30"], satir["son_kayit"] = r["n"], (str(r["son"])[:16] if r["son"] else None)
-                except Exception as e:  # noqa: BLE001
-                    satir["hata"] = str(e)[:80]
-            out.append(satir)
-    v = {"tablolar": out, "not": "son30 = tarih kolonuna göre son 30 günde yazılan kayıt; tarih kolonu yoksa yalnız pg istatistiği"}
-    _KULLANIM_ONBELLEK.update(t=time.time(), v=v)
-    return v
-
-
 # ─────────────────────────── ARKA PLAN GÖREVLERİ (tek zamanlayıcı) ────────────────────────────
 # IS 5c / F3.1 B7+B11 (sim 26 Eki · Opus + Codex + Fable): Kasa ve Depo'nun otomatik işleri ekran okumasıyla (GET) tetikleniyordu —
 # kimse açmazsa işlenmiyordu. Artık manifestteki görevler süreç içi TEK thread'de koşar (main.py startup başlatır, ilk koşu 75 sn sonra).
@@ -295,7 +175,7 @@ def _gorev_hazirla() -> None:
     """ey_gorev_kosu — çekirdeğin tablosu; ayrı kısa işlemde, süreçlerarası kilit altında (_ayar_hazirla kalıbı)."""
     if _GOREV_HAZIR["ok"]:
         return
-    from database import db
+    from evvel_yeni_vt import db
     with db() as (_c, k):
         k.execute("SELECT pg_advisory_xact_lock(7012077)")
         k.execute("SET LOCAL lock_timeout = '3s'")
@@ -313,7 +193,7 @@ def gorev_calistir(ad: str, elle: bool = False) -> dict:
     if not g:
         return {"ok": False, "mesaj": GOREV_HATA.get(ad) or "böyle bir görev yok (modül kapalı olabilir)"}
     _gorev_hazirla()
-    from database import db
+    from evvel_yeni_vt import db
     from psycopg2.extras import Json
     with db() as (conn, cur):
         cur.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS k", ("ey_gorev:" + ad,))
@@ -400,7 +280,7 @@ def gorev_durumu(cur, ad: str) -> dict:
 @router.get("/gorevler")
 def gorevler():
     """⚙️ Sistem durumu — modüllerin arka plan işleri: son koşu, ne yaptı, son hata, son 24 saatte kaç kez."""
-    from database import db
+    from evvel_yeni_vt import db
     out = []
     with db() as (conn, cur):
         for ad, g in GOREVLER.items():
@@ -446,7 +326,7 @@ def _ad(kod: str) -> str:
 def _donem_ani(cur):
     """Yeni dönemin başladığı an (panel başlangıcı 02:00, İstanbul) — gerçek yazım bu andan SONRA yapılmış kuruya dayanır (🟡 E6)."""
     from datetime import datetime as _dt, time as _t
-    from tr_saat import TR_TZ
+    from evvel_yeni_zaman import TR_TZ
     from evvel_yeni_cekirdek import panel_baslangic
     return _dt.combine(panel_baslangic(cur), _t(2, 0), tzinfo=TR_TZ)
 
@@ -454,7 +334,7 @@ def _donem_ani(cur):
 @router.get("/kesim")
 def kesim_durum(x_evvel_oturum: Optional[str] = Header(default=None)):
     """Sistem durumu › 1 Kasım son aktarım: adımlar (sıralı), son gerçek çalıştırma, açılabilir mi."""
-    from database import db
+    from evvel_yeni_vt import db
     from evvel_yeni_cekirdek import merkez_aktor, yeni_donem, panel_baslangic
     with db() as (conn, cur):
         merkez_aktor(cur, x_evvel_oturum)   # Fable 🟡4: maaş toplamı taşır — merkez oturumu
@@ -517,21 +397,6 @@ ESKI_KARSILIK = [
 ]
 
 
-@router.get("/eski-yazim")
-def eski_yazim_gozlem(x_evvel_oturum: Optional[str] = Header(default=None)):
-    """🚫 ESKİ YAZIM GÖZLEMİ (25 Kas · sahip "eskinin bir tane tablosu kalmasın" · Codex L4b A) — SALT OKUR.
-
-    Eski sistem tablolarına kim hâlâ YAZMAYA ÇALIŞIYOR: tablo · çağıran (dosya:satır fonksiyon) · deneme sayısı.
-    Kapı `database.db()` imlecinde; öntanımlı mod 'gozlem' (engellemez, yalnız sayar), Railway `ESKI_YAZIM=zorla` ile
-    yazma hata verir (deploy'suz). Sayaç BELLEKTE — yeniden başlatma sıfırlar. Sayı DENEMEdir, yazılan satır değil."""
-    from database import db
-    from evvel_yeni_cekirdek import merkez_aktor
-    with db() as (conn, cur):
-        merkez_aktor(cur, x_evvel_oturum)
-    import kilit_gozlem as _kg
-    return _kg.eski_yazim_ozet()
-
-
 @router.get("/eski-tablolar")
 def eski_tablolar(x_evvel_oturum: Optional[str] = Header(default=None)):
     """🗂️ ESKİ TABLOLAR — YERİNE YAZILDI MI? (24 Kas · sahip isteği). HİÇBİR ŞEY YAZMAZ, yalnız SAYAR.
@@ -542,7 +407,7 @@ def eski_tablolar(x_evvel_oturum: Optional[str] = Header(default=None)):
     Haritada liste = HEPSİ gerekli; demet = SEÇENEK (aynı işin iki adı, biri dolu olması yeter).
     Sonuç: yok · eski_bos · karsilik_dolu · bos_karsilik · sayim_hatasi · sayilmadi · cikarildi · kalir."""
     import time
-    from database import db, savepoint
+    from evvel_yeni_vt import db, savepoint
     from evvel_yeni_cekirdek import merkez_aktor
     SURE_BUTCESI = 20.0   # Codex L6: statement_timeout tek SORGU sınırıdır — toplam istek için ayrı bütçe
     with db() as (conn, cur):
@@ -644,7 +509,7 @@ def kesim_saglama(x_evvel_oturum: Optional[str] = Header(default=None)):
     Faz B (eski okuyucuların silinmesi) yayınlanmadan ÖNCE sorulan tek soru: 1 Kasım son aktarımının yazdığı arşiv,
     eski tablodan BUGÜN hesaplanan çıktıyla aynı mı? Eski tablolar hâlâ ayakta olduğu için karşılaştırma şimdi yapılabilir.
     'yok' = arşiv hiç yazılmamış (boş arşivden farklı) · 'fark' = yazılmış ama tutmuyor · 'ayni' = silmek güvenli."""
-    from database import db
+    from evvel_yeni_vt import db
     from evvel_yeni_cekirdek import merkez_aktor
     with db() as (conn, cur):
         merkez_aktor(cur, x_evvel_oturum)   # para taşır — merkez oturumu
@@ -677,7 +542,7 @@ def kesim_calistir(body: _KesimBody, x_evvel_oturum: Optional[str] = Header(defa
     🟡 E5 (Fable L4b A): gerçekte, adımın okuduğu (manifest 'bagli') adım henüz yazılmadıysa 409. 🟡 E6: kod '*' + kuru = bütün adımlar
     SIRAYLA tek işlemde (her biri öncekinin yazdığını görür), sonda tek geri sarma; gerçek yazım, yeni dönem başladıktan SONRA
     yapılmış bir kuruya dayanır (31 Eki akşamı kurusu o geceki kapanışları görmez)."""
-    from database import db
+    from evvel_yeni_vt import db
     from fastapi import HTTPException
     from evvel_yeni_cekirdek import ayar_oku, ayar_yaz, merkez_aktor, yeni_donem
     zincir = body.kod == "*"

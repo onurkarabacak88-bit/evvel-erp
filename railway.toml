@@ -4,4 +4,7 @@ builder = "dockerfile"
 [deploy]
 # HTTP trafiği Railway'in verdiği PORT üzerinden gider; Dockerfile CMD bunu okur.
 restartPolicyType = "on_failure"
-restartPolicyMaxRetries = 3
+restartPolicyMaxRetries = 10
+# Yeni sürüm ancak veritabanına bağlanıp bütün modülleri yükleyince devreye girer; bozuksa eskisi çalışmaya devam eder
+healthcheckPath = "/saglik"
+healthcheckTimeout = 180

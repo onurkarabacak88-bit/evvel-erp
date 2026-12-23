@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useState } from 'react';
 import { api } from '../../utils/api';
-import { AySecici, Cekmece, Cip, Dugme, dugmeSade, etiketStil, fmt, gunAdi, kart, num, PI_CSS, R, sayfayaGit, tKisa, tl, tUzun, useSonIstek } from './KasaModulu';
+import { OkumaHatasi, AySecici, Cekmece, Cip, Dugme, dugmeSade, etiketStil, fmt, gunAdi, kart, num, PI_CSS, R, sayfayaGit, tKisa, tl, tUzun, useSonIstek } from './KasaModulu';
 import { ayTR, gunKisa } from '../../utils/trTarih';
 
 export const GELIR_SAYFALAR = [
@@ -78,13 +78,14 @@ export default function GelirModulu() {
             style={{ font: 'inherit', padding: '6px 9px', borderRadius: 9, border: '1px solid var(--pi-line)', background: 'var(--pi-paper)', color: 'var(--pi-ink)' }} />
         </label>
       </div>
+      <OkumaHatasi hata={hata} yukle={yukle} />
 
       {/* AY ÖZETİ */}
       <div style={{ ...kart, padding: '16px 20px', background: 'var(--pi-accent-soft)', display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div>
           <div style={etiketStil}>{tUzun(v.ay_basi).split(' ')[1]} cirosu{v.ay_bitti ? '' : ' · bugüne kadar'}</div>
           <div style={{ ...num, fontSize: 40, fontWeight: 700, color: R.bakirAcik, lineHeight: 1.05 }}>{tl(v.toplam)}</div>
-          {deg != null && <div style={{ fontSize: 12.5, color: R.metin2, marginTop: 4 }}>Geçen ayın aynı günlerine göre <b style={{ ...num, color: deg < 0 ? R.kirmizi : R.yesil }}>{deg > 0 ? '+' : ''}{fmt(deg)}%</b> ({fmt(v.gecen_ay_ayni_gunler)} ₺)</div>}
+          {deg != null && <div style={{ fontSize: 12.5, color: R.metin2, marginTop: 4 }}>Geçen ayın aynı günlerine göre <b style={{ ...num, color: deg < 0 ? R.kirmizi : R.yesil }}>{deg > 0 ? '+' : ''}{fmt(deg)}%</b> ({fmt(v.gecen_ay_ayni_gunler)} ₺{v.kiyas_gun ? `, dünkü güne kadar` : ''}{(v.kiyas_kapali || []).length ? ` · kapanan ${v.kiyas_kapali.join(', ')} hariç` : ''})</div>}
         </div>
         <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
           {[['Nakit', v.nakit], ['POS / kart', v.pos], ['Online', v.online]].map(([a, t]) => (

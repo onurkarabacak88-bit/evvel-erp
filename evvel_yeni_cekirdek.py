@@ -20,7 +20,7 @@ from typing import Annotated, Any, Callable, Dict, List, Optional
 from fastapi import HTTPException
 from pydantic import BeforeValidator
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ KASA_KILIT = 7_012_026         # para defterinin tek yazma kilidi (pg_advisory_x
 def bugun() -> date:
     """Türkiye TAKVİM günü (tr_saat.bugun_tr — gece yarısında değişir). Şube iş günü (02:00) için is_gunu() kullan (Fable düzeltmesi)."""
     try:
-        from tr_saat import bugun_tr
+        from evvel_yeni_zaman import bugun_tr
         return bugun_tr()
     except Exception:  # noqa: BLE001
         return date.today()
@@ -42,7 +42,7 @@ def is_gunu() -> date:
     """Şube İŞ GÜNÜ: gece 00:00–02:00 arası hâlâ önceki gün (kapanış son teslim 02:00 — tr_saat.is_gunu_tr).
     Codex: yeni şube paneli takvim günü kullanıyordu; gece kapanışı ertesi güne yazılırdı."""
     try:
-        from tr_saat import is_gunu_tr
+        from evvel_yeni_zaman import is_gunu_tr
         return is_gunu_tr()
     except Exception:  # noqa: BLE001
         return bugun()
@@ -84,7 +84,7 @@ def tr_tarih_saat(ts) -> Optional[str]:
 def simdi_tr():
     """Şu an — Türkiye saati, dilimli (container UTC; dilimsiz datetime.now() 3 saat erken yazıyordu)."""
     try:
-        from tr_saat import dt_now_tr
+        from evvel_yeni_zaman import dt_now_tr
         return dt_now_tr()
     except Exception:  # noqa: BLE001
         return datetime.now()
@@ -481,16 +481,16 @@ def merkez_aktor(cur, jeton: Optional[str]) -> str:
 def aktor(cur, jeton: Optional[str]) -> str:
     """Kaydı yapan — oturum jetonundan (istemciden gelen isim yazılmaz)."""
     try:
-        from admin_oturum import jeton_coz
+        from evvel_yeni_oturum import jeton_coz
         gecerli, _, kid = jeton_coz(jeton or "")
         if not gecerli:
             return "oturumsuz"
         if kid:
             with savepoint(cur, "sp_pi_aktor"):
-                cur.execute("SELECT ad FROM kullanici WHERE id=%s", (kid,))
-                r = cur.fetchone()
-                if r and dict(r).get("ad"):
-                    return str(dict(r)["ad"])[:60]
+                from evvel_yeni_oturum import hesap_adi
+                ad = hesap_adi(cur, kid)
+                if ad:
+                    return ad
         return "yönetim (ortak giriş)"
     except Exception:  # noqa: BLE001
         return "bilinmiyor"
@@ -725,9 +725,17 @@ def bekleyen_saglayicilar() -> List[str]:
     return sorted(_BEKLEYEN_IS)
 
 
-__all__ = ["TrTutar", "bugun", "saat_oku", "tr_saat", "tr_gun", "tr_duvar", "tr_tarih_saat", "simdi_tr", "is_gunu_zamani", "ay_gunu", "ay_kaydir", "tr_baslik", "tr_sira", "ad_anahtari", "json_ac", "kurus", "kurus_yuvarla", "tl_sayi", "tutar_oku", "adet_oku", "kalem_topla", "istek_dogrula", "MAKS_ADET", "tl", "kilit", "aktor", "merkez_aktor", "tablo_var", "kolon_var", "bir_kez", "ddl_kur", "ddl_bu_islemde", "lock_timeout_ayarla", "KuruGeriAl",
+__all__ = ["TrTutar", "borc_baslangici", "bugun", "saat_oku", "tr_saat", "tr_gun", "tr_duvar", "tr_tarih_saat", "simdi_tr", "is_gunu_zamani", "ay_gunu", "ay_kaydir", "tr_baslik", "tr_sira", "ad_anahtari", "json_ac", "kurus", "kurus_yuvarla", "tl_sayi", "tutar_oku", "adet_oku", "kalem_topla", "istek_dogrula", "MAKS_ADET", "tl", "kilit", "aktor", "merkez_aktor", "tablo_var", "kolon_var", "bir_kez", "ddl_kur", "ddl_bu_islemde", "lock_timeout_ayarla", "KuruGeriAl",
            "bekleyen_is_kaydet", "bekleyen_isler", "bekleyen_saglayicilar", "rozet_karti", "MAKS_KURUS", "KASA_KILIT", "datetime",
            "ayar_oku", "ayar_yaz", "arsiv_oku", "arsiv_yaz", "arsiv_cift_oku", "arsiv_cift_yaz", "arsiv_sagla", "is_gunu", "panel_baslangic", "sube_baslangic", "en_erken_baslangic", "pilot_subeler", "pilot_baslangiclari", "yeni_donem", "deneme_mi", "takvim_durumu", "eski_panel_zinciri_acik", "eski_panel_zinciri_acik_onbellekli", "eski_yazim_kapisi"]
+
+
+def borc_baslangici(cur) -> str:
+    """PUBLIC — kira / kredi / kart / ev kirası takvimlerinde borcun sayılmaya başladığı ay ('YYYY-AA'); öncesi 'Evvel Yeni öncesi'.
+    23 Ara: Kasa'nın dönem başı ileri alınınca (yeni dönem açılınca) ödenmemiş eski aylar 'önce' olup listelerden düşüyordu → panel
+    başlangıcından ileri gitmez."""
+    from evvel_yeni_kasa_api import donem_baslangici
+    return min(donem_baslangici(cur), panel_baslangic(cur)).strftime("%Y-%m")
 
 
 def takvim_durumu(beklenen, odenen, vade, bugun, once: bool = False, tolerans=100) -> str:

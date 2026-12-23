@@ -23,7 +23,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import aktor as _aktor, ay_kaydir, bekleyen_is_kaydet, bugun as _bugun, kurus as _kurus, tl_sayi as _tl_sayi
 from evvel_yeni_cekirdek import takvim_durumu
 
@@ -162,7 +162,7 @@ def _takvim(cur, yil: int) -> dict:
     bugun = _bugun()
     ks = _kalemler(cur)
     defter = kasa.defter_ozeti(cur)
-    donem_ay = kasa.donem_baslangici(cur).strftime("%Y-%m")
+    donem_ay = __import__("evvel_yeni_cekirdek").borc_baslangici(cur)
     gelen = _gelenler(defter)
     aylar = [f"{yil}-{m:02d}" for m in range(1, 13)]
     out = []
@@ -324,7 +324,7 @@ def kalem_kaydet(b: KalemBody, mid: Optional[str] = None, x_evvel_oturum: Option
     bit = _ay_dogrula(b.bitis_ay, "Bitiş ayı")
     if not b.aktif and not bit:
         bit = bugun_ay          # Codex: "kiralama bitti" → bu aydan sonra kira beklenmez, uyarı üretmez
-    gec = _ay_dogrula(b.gecerli_ay, "Geçerli ay") or bas
+    gec = _ay_dogrula(b.gecerli_ay, "Geçerli ay") or (max(bas, bugun_ay) if mid else bas)   # düzeltmede ay yazılmadıysa geçmiş aylar değişmez
     with db() as (conn, cur):
         kim = _aktor(cur, x_evvel_oturum)
         if mid:
@@ -345,6 +345,10 @@ def kalem_kaydet(b: KalemBody, mid: Optional[str] = None, x_evvel_oturum: Option
         if not onceki or int(dict(onceki)["tutar"]) != t:
             cur.execute("""INSERT INTO ey_mulk_kira (mulk_id, gecerli_ay, tutar) VALUES (%s,%s,%s)
                            ON CONFLICT (mulk_id, gecerli_ay) DO UPDATE SET tutar=EXCLUDED.tutar""", (mid, gec, t))
+        # başlangıç geriye alındıysa aradaki aylar tutarsız ('kira yok') kalmasın: ilk bilinen kira başlangıçtan itibaren geçerli
+        cur.execute("""INSERT INTO ey_mulk_kira (mulk_id, gecerli_ay, tutar)
+                       SELECT mulk_id, %s, tutar FROM ey_mulk_kira WHERE mulk_id=%s AND gecerli_ay = (SELECT MIN(gecerli_ay) FROM ey_mulk_kira WHERE mulk_id=%s)
+                          AND gecerli_ay > %s ON CONFLICT DO NOTHING""", (bas, mid, mid, bas))
     return {"ok": True, "id": mid, "mesaj": "Kaydedildi"}
 
 
@@ -415,9 +419,9 @@ def _giris_kira_dogrula(cur, b) -> dict:
 
 
 def _giris_kira_secenek(cur) -> dict:
-    """Formun ev listesi + her evin kalanı olan ayları (son 3 ay + bu ay; 'Kira gelmedi' birden çok ay olabilir → ay sorulur)."""
+    """Formun ev listesi + her evin kalanı olan ayları (son 12 ay; 'Kira gelmedi' birden çok ay olabilir → ay sorulur)."""
     bugun = _bugun()
-    aylar = {ay_kaydir(bugun.strftime("%Y-%m"), -i) for i in range(4)}
+    aylar = {ay_kaydir(bugun.strftime("%Y-%m"), -i) for i in range(12)}
     evler = {}
     for yil in sorted({int(a[:4]) for a in aylar}):
         for e in _takvim(cur, yil)["evler"]:
@@ -449,9 +453,9 @@ _AY = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağust
 
 
 def _gecikenler(cur) -> list:
-    """Ödeme günü geçmiş, eksik kalan kira — son 3 ay (yıl sınırını aşar: Ocak'ta Kasım/Aralık da gelir)."""
+    """Ödeme günü geçmiş, eksik kalan kira — son 12 ay (yıl sınırını aşar; 3 aydan eski alacak listeden düşüyordu)."""
     bugun = _bugun()
-    son3 = {ay_kaydir(bugun.strftime("%Y-%m"), -i) for i in range(3)}
+    son3 = {ay_kaydir(bugun.strftime("%Y-%m"), -i) for i in range(12)}
     evler = {}
     for yil in sorted({int(a[:4]) for a in son3}):
         for e in _takvim(cur, yil)["evler"]:
@@ -506,7 +510,7 @@ def karar_ver(b: KararBody, x_evvel_oturum: Optional[str] = Header(default=None)
     with db() as (conn, cur):
         if b.karar.startswith("sube:"):   # B79: geri ödemenin şubesi — yalnız bilinen şube
             from evvel_yeni_tanim_api import subeler as _sb
-            if b.karar[5:] not in {x["id"] for x in _sb(cur)}:
+            if b.karar[5:] not in {x["id"] for x in _sb(cur, hepsi=True)}:   # kapanan şubenin borcu da kapatılabilir
                 raise HTTPException(400, "Şube bulunamadı")
         sube_alani = b.alan == "sube" or b.karar == "ortak" or b.karar.startswith("sube:")
         anahtar = ("sube:" + b.hareket_id) if sube_alani else b.hareket_id
@@ -536,10 +540,14 @@ def uyarilar():
             for f in fazla:
                 f["girisler"] = gir.get((f["id"], f["ay"]), [])
                 f["kalanlar"] = [x for x in kal.get(f["id"], []) if x["ay"] != f["ay"]]   # o ay FazlaDagit'te girişsiz kalanla eklenir
-    simdi, sonraki = bugun.month, bugun.month % 12 + 1
+        sonraki_ay = ay_kaydir(bu_ay, 1)
+        cur.execute("SELECT mulk_id, gecerli_ay FROM ey_mulk_kira WHERE gecerli_ay IN (%s, %s)", (bu_ay, sonraki_ay))
+        artmis = {(dict(r)["mulk_id"], dict(r)["gecerli_ay"]) for r in cur.fetchall() or []}   # yeni tutarı girilmiş ev için uyarı durmaz
+    artis_ay = {int(bu_ay[5:]): bu_ay, int(sonraki_ay[5:]): sonraki_ay}
     return {"geciken": [{"id": e["id"], "ad": e["ad"], "kiraci": e.get("kiraci"), "ay": a["ay"], "kalan": a["kalan"]} for e in gec for a in e["gec"]],
             "artis": [{"id": k["id"], "ad": k["ad"], "artis_ayi": k["artis_ayi"]} for k in evler
-                      if k["aktif"] and k.get("artis_ayi") in (simdi, sonraki)],
+                      if k["aktif"] and k.get("artis_ayi") in artis_ay and (k["id"], artis_ay[k["artis_ayi"]]) not in artmis
+                      and k["baslangic_ay"] < artis_ay[k["artis_ayi"]]],
             "fazla": fazla}
 
 

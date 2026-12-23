@@ -19,9 +19,6 @@ ENV NODE_OPTIONS=--max-old-space-size=4096
 RUN npm run build
 RUN test -f static/index.html
 
-# Kök HTML panelleri — build çıktısına kopyalanır (dosya yoksa sessiz geç)
-RUN cp -f sube_panel.html static/ 2>/dev/null || true
-
 FROM python:3.11-slim
 
 WORKDIR /app
@@ -29,14 +26,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --from=frontend /app/static ./static
-# Kökteki tüm uygulama modülleri (yeni router / servis dosyaları dahil).
-# ⚠️ DERS (2026-07-05, prod kesintisi): elle yazılan COPY listesi maas_service.py +
-# avans_service.py'yi atladı → ModuleNotFoundError → uygulama ayağa kalkamadı.
-# Yeni modüller otomatik dahil olsun diye joker desene dönüldü; imajı inceltmek
-# istenirse ALLOW-LIST değil .dockerignore (test_*.py vb.) kullanılmalı.
+# Kökteki bütün modüller (elle liste yok: yeni modül unutulmasın)
 COPY *.py ./
-
-RUN mkdir -p data/x_rapor_uploads
 
 # Railway / Render / Fly: gerçek port $PORT ile gelir. Sabit 8080 = deploy kırılır.
 ENV PORT=8080

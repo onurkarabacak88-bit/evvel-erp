@@ -19,7 +19,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import aktor as _aktor, bugun as _bugun
 
 router = APIRouter(prefix="/api/evvel-yeni/fis", tags=["evvel-yeni-fis"])
@@ -37,6 +37,9 @@ def _hazirla():
         cur.execute("""CREATE TABLE IF NOT EXISTS ey_fis_kontrol (
             ref TEXT PRIMARY KEY, durum TEXT NOT NULL, notu TEXT, kim TEXT, zaman TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             giren TEXT, sube TEXT, tarih DATE, tutar NUMERIC(14,2), aciklama TEXT)""")
+        from evvel_yeni_cekirdek import kolon_var
+        if not kolon_var(cur, "ey_fis_kontrol", "iz"):
+            cur.execute("ALTER TABLE ey_fis_kontrol ADD COLUMN IF NOT EXISTS iz JSONB NOT NULL DEFAULT '[]'::jsonb")
     _HAZIR = True
 
 
@@ -112,6 +115,8 @@ def liste(gun: int = 45, durum: str = "bekliyor"):
     import evvel_yeni_kasa_api as kasa
     bas = (_bugun() - timedelta(days=max(1, min(int(gun or 45), 400)))).isoformat()
     with db() as (conn, cur):
+        if durum != "hepsi":   # fişi gelmemiş gider 45 gün sonra listeden düşmesin: Evvel Yeni'nin başından beri
+            bas = min(bas, __import__("evvel_yeni_cekirdek").panel_baslangic(cur).isoformat())
         satirlar = kasa.dukkan_giderleri(cur, bas) + _eski_panel_kart_giderleri(cur, bas)
         refler = [x["ref"] for x in satirlar if x.get("ref")]
         cur.execute("SELECT ref, durum, notu, kim, zaman FROM ey_fis_kontrol WHERE ref = ANY(%s)", (refler,))
@@ -167,13 +172,16 @@ def isaretle(body: IsaretBody, x_evvel_oturum: Optional[str] = Header(default=No
         if not x:
             raise HTTPException(404, "Gider bulunamadı")
         if body.durum == "bekliyor":
-            cur.execute("DELETE FROM ey_fis_kontrol WHERE ref=%s", (body.ref,))
+            cur.execute("""UPDATE ey_fis_kontrol SET iz = iz || jsonb_build_array(jsonb_build_object('durum', durum, 'notu', notu, 'kim', kim, 'zaman', zaman, 'geri_alan', %s::text)),
+                                  durum='bekliyor', notu=NULL, kim=%s, zaman=NOW() WHERE ref=%s""", (kim, kim, body.ref))   # silinmez: kim ne demişti izde kalır
             _eskiye_yaz(cur, body.ref, "bekliyor", None)   # eski sütun NOT NULL DEFAULT 'bekliyor' (Fable+Codex)
         else:
             giren = x.get("giren") or (_eski_bilgi(cur, [body.ref]).get(body.ref) or {}).get("giren")
             cur.execute("""INSERT INTO ey_fis_kontrol (ref, durum, notu, kim, giren, sube, tarih, tutar, aciklama)
                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                            ON CONFLICT (ref) DO UPDATE SET durum=EXCLUDED.durum, notu=EXCLUDED.notu, kim=EXCLUDED.kim, zaman=NOW(),
+                                                           iz = ey_fis_kontrol.iz || jsonb_build_array(jsonb_build_object('durum', ey_fis_kontrol.durum, 'notu', ey_fis_kontrol.notu,
+                                                                'kim', ey_fis_kontrol.kim, 'zaman', ey_fis_kontrol.zaman)),
                                                            giren=COALESCE(EXCLUDED.giren, ey_fis_kontrol.giren)""",
                         (body.ref, body.durum, notu, kim, giren, x.get("sube"), x["tarih"], x["tutar"], (x.get("aciklama") or "")[:200]))
             _eskiye_yaz(cur, body.ref, body.durum, notu)

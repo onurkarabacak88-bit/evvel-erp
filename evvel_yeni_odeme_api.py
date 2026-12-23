@@ -28,9 +28,9 @@ from pydantic import BaseModel
 
 from evvel_yeni_cekirdek import TrTutar   # para alanı: Türkçe tutar kuralı (TEK yer)
 
-from database import db
+from evvel_yeni_vt import db
 # Kasa'nın YALNIZ PUBLIC kapıları (tekrar denetimi C-T2-01: önce 11 özel fonksiyon ithal ediliyordu)
-from evvel_yeni_kasa_api import (bakiyeler as _bakiyeler, hareket_fisi as _hareket_dto, hareket_kaydet, hareket_veri_degistir,
+from evvel_yeni_kasa_api import (adim_bakiyeleri as _adim_bakiyeleri, bakiyeler as _bakiyeler, hareket_fisi as _hareket_dto, hareket_kaydet, hareket_veri_degistir,
                                  hareket_veri_ekle,
                                  kasa_baslangic as _baslangic, kasa_hazirla as _hazirla, kasa_kayitlari as _yukle, olay_listesi as _olaylar)
 from evvel_yeni_cekirdek import (aktor as _aktor, bugun as _bugun, kilit as _kilit, kurus as _kurus, tl as _tl,
@@ -348,9 +348,21 @@ def odeme_yaz(cur, body: OdemeBody, kim: str) -> dict:
             if _konu_kimlik(h["veri"].get("konu")) != _konu_kimlik(konu):
                 continue   # E2E #13: farklı konu (ör. kart borcu ↔ toptancı) aynı tutarda olabilir — mükerrer değil
             eski = {(p["cep"], int(p["tutar"])) for p in h["veri"].get("parcalar", [])}
-            if any((x["cep"], x["tutar"]) in eski for x in nakit_parca):
+            eski_k = {(str(p["kart_id"]), int(p["tutar"])) for p in h["veri"].get("kart_parcalar") or []}   # kartla ödeme de iki kez girilmesin
+            if any((x["cep"], x["tutar"]) in eski for x in nakit_parca) or any((str(x["kart_id"]), x["tutar"]) in eski_k for x in kart_parca):
                 raise HTTPException(409, f"BENZER KAYIT: aynı gün, aynı yerden, aynı tutarda bir ödeme zaten var — "
                                          f"\"{h['veri'].get('aciklama') or 'Ödeme'}\". Aynı harcamayı iki kez girmiyorsan yine de kaydedebilirsin.")
+    if not body.tekrar_onay and body.konu in ("kira", "kredi") and not konu.get("borc_ref"):   # aynı ayın kirası / taksiti ikinci kez ödenmesin
+        try:
+            from evvel_yeni_vt import savepoint as _sp
+            with _sp(cur, "sp_ey_odeme_kalan"):
+                kalan_ = _ay_kalani(cur, body.konu, konu, ait_ay)
+        except Exception:  # noqa: BLE001 — uyarı okunamazsa ödeme engellenmez
+            log.warning("ödeme: ay kalanı okunamadı", exc_info=True)
+            kalan_ = None
+        if kalan_ is not None and toplam > kalan_ + 100:
+            raise HTTPException(409, f"KALANI AŞIYOR: {etiket} · {ait_ay} için kalan {_tl(kalan_)} — girilen {_tl(toplam)}. "
+                                     + ("Bu ay zaten ödenmiş görünüyor; başka ay içinse ayı değiştir. " if kalan_ <= 0 else "") + "Doğruysa yine de kaydedebilirsin.")
     if body.konu == "personel" and body.personel_kalemi in ("Maaş", "Yemek ücreti") and (not body.tekrar_onay or hareketsiz):
         try:
             from evvel_yeni_maas_api import hesapla as _maas_hesapla
@@ -377,6 +389,22 @@ def odeme_yaz(cur, body: OdemeBody, kim: str) -> dict:
         return {"ok": True, "id": None, "tekrar": True, "mesaj": "Bu ödeme zaten kaydedilmişti (ikinci kez yazılmadı)"}
     return {"ok": True, "id": hid, "gider": gider_mi, "kimin": veri["kimin"], "toplam": _tl_sayi(toplam),
             "mesaj": f"{etiket} · {_tl(toplam)}" + (" · gider olarak yazıldı" if gider_mi else " · gider değil")}
+
+
+def _ay_kalani(cur, tip: str, konu: dict, ay: str) -> Optional[int]:
+    """O ayın kira / kredi taksitinden kalan (kuruş) — kendi takviminin hesabı; tutar tanımsızsa None (uyarı yok)."""
+    from evvel_yeni_moduller import acik as _acik
+    if tip == "kredi" and konu.get("kredi_id") and _acik("kredi"):
+        from evvel_yeni_kredi_api import kredi_aylari
+        k = next((x for x in kredi_aylari(cur, int(ay[:4]), _bugun())[0] if x["id"] == konu["kredi_id"]), None)
+        a = next((x for x in (k or {}).get("aylar") or [] if x["ay"] == ay), None)
+        return None if not a or k["plan_bozuk"] else _kurus(a["kalan"])
+    if tip == "kira" and _acik("kira"):
+        from evvel_yeni_kira_api import kira_aylari
+        s = next((x for x in kira_aylari(cur, int(ay[:4]), _bugun()) if x["sube_id"] == konu.get("sube_id")), None)
+        a = next((x for x in (s or {}).get("aylar") or [] if x["ay"] == ay), None)
+        return _kurus(a["kalan"]) if a and a["beklenen"] is not None else None
+    return None
 
 
 def _kredi_listesi(cur) -> Optional[list]:
@@ -447,14 +475,18 @@ def odeme_duzelt(hid: str, body: DuzeltBody, x_evvel_oturum: Optional[str] = Hea
             v["kimin"] = subeler[body.kimin]["kisa"] if body.kimin in subeler else "Ortak"
             v["konu"] = {**(v.get("konu") or {}), "sube_id": body.kimin if body.kimin in subeler else None}   # Codex: eski şube kalmasın
         elif body.kimin is not None and body.kimin != v.get("kimin_kod"):
-            if not KONULAR.get(tip, {}).get("gider"):
+            if tip == "personel":
+                raise HTTPException(400, "Personel gideri şubelere çalıştığı günlere göre dağılır — buradan şube seçilmez")
+            if not KONULAR.get(tip, {}).get("gider") and tip != "kira":
                 raise HTTPException(400, "Bu ödeme gider değil (toptancı / kredi / kart borcu) — kimin sorusu yok")
-            izin = list(subeler) + (["ortak", "patron"] if tip in ("diger", "personel") else [])
+            izin = list(subeler) + (["ortak", "patron"] if tip == "diger" else [])
             if body.kimin not in izin:
-                raise HTTPException(400, "Geçerli bir şube seç" + (" ya da Ortak / Patron şahsi" if tip in ("diger", "personel") else ""))
+                raise HTTPException(400, "Geçerli bir şube seç" + (" ya da Ortak / Patron şahsi" if tip in ("diger",) else ""))
             v["kimin_kod"] = body.kimin
             v["kimin"] = subeler[body.kimin]["kisa"] if body.kimin in subeler else {"ortak": "Ortak", "patron": "Patron"}[body.kimin]
-            v["gider"] = body.kimin != "patron"
+            v["gider"] = v.get("gider") if tip == "kira" else body.kimin != "patron"
+            if tip in ("kira", "fatura", "anlik"):   # takvimler konudaki şubeye bakar — düzeltme oraya da işlensin (kira eski şubede ödenmiş kalıyordu)
+                v["konu"] = {**(v.get("konu") or {}), "sube_id": body.kimin}
         if body.ait_ay is not None and body.ait_ay[:7] != v.get("ait_ay"):
             if tip not in ("kira", "fatura", "personel", "vergi", "sgk", "kredi", "kart_borcu"):
                 raise HTTPException(400, "Bu ödemenin ayı ödeme gününden gelir; gün yanlışsa iptal edip yeniden gir")
@@ -488,11 +520,13 @@ def odeme_listesi(ay: Optional[str] = None):
     a_ = (ay or _bugun().strftime("%Y-%m"))[:7]
     with db() as (conn, cur):
         cep_list, C, kayit, _ = _yukle(cur, tum_donemler=True)
-    ol = _olaylar(kayit)
+        bas_ = _baslangic(cur).isoformat()
+    ayin = [h for h in kayit if h["tur"] == "odeme" and h["is_gunu"][:7] == a_]
+    ids, adim = {h["id"] for h in ayin}, {}
+    for d in ([h for h in kayit if h["is_gunu"] < bas_], [h for h in kayit if h["is_gunu"] >= bas_]):   # her dönem kendi açılışıyla
+        adim.update(_adim_bakiyeleri(_olaylar(d), C, ids))
     out = []
-    for h in kayit:
-        if h["tur"] != "odeme" or h["is_gunu"][:7] != a_:
-            continue
+    for h in ayin:
         v = h["veri"]
         nakit = [{"ad": C.get(p["cep"], {}).get("ad", p["cep"]), "tutar": _tl_sayi(int(p["tutar"]))} for p in v.get("parcalar", [])]
         kart = [{"ad": p.get("kart_ad"), "tutar": _tl_sayi(int(p["tutar"]))} for p in v.get("kart_parcalar", [])]
@@ -500,7 +534,7 @@ def odeme_listesi(ay: Optional[str] = None):
                     or ("Dükkân gideri" if v.get("kaynak") == "dukkan_gideri" else "Ödeme"),
                     "kimin": v.get("kimin"), "gider": v.get("gider"), "ait_ay": v.get("ait_ay"),
                     "nakit": nakit, "kart": kart, "toplam": _tl_sayi(int(v.get("toplam", h["tutar"]))), "kaydeden": h.get("kaydeden"),
-                    "fis": _hareket_dto(h, C, ol), "kimin_kod": v.get("kimin_kod"), "konu_tip": (v.get("konu") or {}).get("tip"),
+                    "fis": _hareket_dto(h, C, [], adim), "kimin_kod": v.get("kimin_kod"), "konu_tip": (v.get("konu") or {}).get("tip"),
                     "duzeltilebilir": v.get("kaynak") == "odeme_formu", "duzeltmeler": v.get("duzeltmeler") or [],
                     "patron": v.get("patron"), "kredi_id": (v.get("konu") or {}).get("kredi_id"),
                     "borc_ref": (v.get("konu") or {}).get("borc_ref"), "borc_ad": (v.get("konu") or {}).get("borc_ad"),
@@ -596,9 +630,9 @@ def patron_harcamalari(ay: Optional[str] = None):
             for z in g_["kalemler"]:
                 k_ = z.get("patron") or "seçilmedi"
                 kisi[k_] = round(kisi.get(k_, 0) + (z["tutar"] or 0), 2)
-    return {"ay": a_, "gruplar": out, "toplam": round(sum(g["toplam"] for g in out), 2), "patronlar": PATRONLAR,
+    return {"ay": a_, "gruplar": out, "toplam": round(sum(g["toplam"] for g in out if g["kod"] != "kart_borcu"), 2), "patronlar": PATRONLAR,
             "patron_toplam": [{"ad": k, "toplam": v} for k, v in sorted(kisi.items(), key=lambda z: (z[0] == "seçilmedi", z[0]))],
-            "not": "Şubenin gideri değil — Şube kazancına girmez. Kart borcu ödemesi kartla yapılan harcamanın borcunu kapatır."}
+            "not": "Şubenin gideri değil — Şube kazancına girmez. Kart borcu ödemesi toplama katılmaz: kartla yapılan harcama yapıldığı gün zaten sayıldı."}
 
 
 class PatronAtaBody(BaseModel):
@@ -696,13 +730,13 @@ def _pos_cihaz_istek(sid: str, ay: str) -> str:
     return f"pos_cihaz:{sid}:{ay}"
 
 
-def _pos_cihaz_eksik(cur, kayit: Optional[list] = None) -> list:
+def _pos_cihaz_eksik(cur, kayit: Optional[list] = None, ay: Optional[str] = None) -> list:
     """Bu ay için POS cihaz ücreti HİÇ yazılmamış şubeler: [(şube, kuruş)]. Yazılmış sayılır: otomatik kayıt (iptal edilmiş olsa da —
     elle düzeltme sahibin) YA DA o şube + o ay için elle girilmiş, iptal edilmemiş 'POS cihaz ücreti' ödemesi (Fable L6 🔴: elle
     "Elle gir"den sonra otomatik iş aynı ücreti ikinci kez yazmasın, Bekleyen satırı da düşsün)."""
     from evvel_yeni_kasa_api import kaynak_refleri
     from evvel_yeni_tanim_api import pos_cihaz_ucretleri
-    ay = _bugun().strftime("%Y-%m")
+    ay = ay or _bugun().strftime("%Y-%m")
     elle = {x["sube_id"] for x in konu_odemeleri(cur, "fatura", kayit=kayit)   # Fable L6-2: Bekleyen okunmuş kaydı verir
             if (x["konu"] or {}).get("fatura_turu") == POS_CIHAZ and x["ay"] == ay}   # konu_odemeleri iptalleri zaten düşer
     return [(sid, u) for sid, u in pos_cihaz_ucretleri(cur).items()
@@ -712,7 +746,7 @@ def _pos_cihaz_eksik(cur, kayit: Optional[list] = None) -> list:
 def otomatik_isler() -> dict:
     """Ödeme'nin ARKA PLAN görevi (manifest 'odeme_otomatik'): bu ayın POS cihaz ücretlerini yazar. Şube başına savepoint —
     biri yazılamazsa diğerleri yine yazılır, bir sonraki koşuda yeniden denenir."""
-    from database import savepoint
+    from evvel_yeni_vt import savepoint
     _hazirla()
     yazilan, hatalar, atlanan = 0, {}, {}
     with db() as (conn, cur):
@@ -747,19 +781,21 @@ def otomatik_isler() -> dict:
 def _pos_cihaz_isleri(cur, b) -> list:
     """Bekleyen işler › Ödeme: bu ay yazılamamış POS cihaz ücreti (ayın 2'sinden sonra — ilk koşuya fırsat). Merkez kararı:
     elle gir ya da Tanımlar'da tutarı 0 yap."""
-    bugun = _bugun()
-    if bugun.day < 2:
-        return []
+    from evvel_yeni_cekirdek import ay_kaydir, panel_baslangic
     from evvel_yeni_tanim_api import subeler
+    bugun = _bugun()
     ad = {s["id"]: s["ad"] for s in subeler(cur, hepsi=True)}   # adım 155: pasif şubenin cihazı da (Alsancak)
-    ay = bugun.strftime("%Y-%m")
+    bu_ay = bugun.strftime("%Y-%m")
+    gecen = ay_kaydir(bu_ay, -1)   # 23 Ara: yazılamadan biten ayın ücreti hiç anılmıyordu (yalnız hatırlatır, kendiliğinden yazmaz)
+    aylar = ([gecen] if gecen >= panel_baslangic(cur).strftime("%Y-%m") else []) + ([bu_ay] if bugun.day >= 2 else [])
+    kayit = (b or {}).get("kayit")
     return [{"tur": "pos_cihaz", "genel": True, "grup": "odeme", "id": f"pos_cihaz:{sid}:{ay}", "tarih": f"{ay}-01",
-             "etiket": "💳 POS cihaz ücreti yazılamadı", "ad": f"{ad.get(sid, sid)} · {_tl_sayi(u):,.0f} ₺".replace(",", "."),
+             "etiket": "💳 POS cihaz ücreti yazılamadı", "ad": f"{ad.get(sid, sid)} · {ay} · {_tl_sayi(u):,.0f} ₺".replace(",", "."),
              "alt": "banka o gün sayılmış ya da bakiye yetmemiş olabilir — elle gir (Fatura / abonelik › POS cihaz ücreti)",
              "sayfa": "odemeler", "dugme": "Elle gir",
              "on": {"anahtar": "ey_odeme_on", "deger": {"konu": "fatura", "sube_id": sid, "ait_ay": ay, "fatura_turu": POS_CIHAZ,
                                                          "tutar": _tl_sayi(u)}}}
-            for sid, u in _pos_cihaz_eksik(cur, (b or {}).get("kayit"))]
+            for ay in aylar for sid, u in _pos_cihaz_eksik(cur, kayit, ay)]
 
 
 from evvel_yeni_cekirdek import bekleyen_is_kaydet  # noqa: E402

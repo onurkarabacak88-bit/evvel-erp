@@ -28,7 +28,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_kasa_api import kasa_hazirla as _hazirla, pos_oranlari as _oranlar, kasa_kayitlari as _yukle
 from evvel_yeni_cekirdek import aktor as _aktor, kilit as _kilit, kurus as _kurus, tl_sayi as _tl_sayi
 from evvel_yeni_gelir_api import ay_sinirlari as _ay_sinirlari
@@ -221,15 +221,7 @@ def _tuketim_satirlari(cur, bas: date, son: date):
 # Kaynak TEK: Depo hareket defteri (yeni evren, ey_urun kimliği) × fiyat_bilgi (o gün geçerli; KDV DAHİL kuruş, sayım birimi →
 # KDV bir daha EKLENMEZ). Gün kesin = yeni panelin kapanış olayı. Depo / Toptancı modülü kapalıysa (tak-çıkar) mal satırı boş + uyarı.
 def _yeni_fiyatci(cur):
-    from evvel_yeni_toptanci_api import fiyat_bilgi
-    onbellek = {}
-
-    def f(uid, gun):
-        k = (uid, gun)
-        if k not in onbellek:
-            onbellek[k] = fiyat_bilgi(cur, uid, gun)
-        return onbellek[k]
-    return f
+    return __import__("evvel_yeni_toptanci_api").fiyat_okuyucu(cur)
 
 
 def _modul_acik(kod: str) -> bool:
@@ -266,6 +258,11 @@ def _depo_sayim_farki(cur, bas: date, son: date) -> dict:
         if f:
             sid = yon[1].split(":", 1)[1]
             out[sid] = out.get(sid, 0) + yon[0] * int(h["adet"]) * int(f["kurus"])
+    from evvel_yeni_depo_api import sevk_zayiati
+    for h in sevk_zayiati(cur, bas, son):   # yolda KAYIP yazılan mal: gönderildiği şubenin bilgisi
+        f = fiyat(h["urun_id"], h["is_gunu"]) if h["tur"] == "kayip" else None
+        if f:
+            out[str(h["sube_id"])] = out.get(str(h["sube_id"]), 0) + int(h["adet"]) * int(f["kurus"])
     return out
 
 
@@ -306,6 +303,10 @@ def _tuketim_satirlari_yeni(cur, bas: date, son: date) -> list:
                 continue   # eski (depodan düşen) tezgah firesi — sayım farkında zaten var
             k = (h["kaynak"].split(":", 1)[1], h["is_gunu"], h["urun_id"], etiket[h["hedef"]])
             top.setdefault(k, [h["urun_ad"], 0])[1] += int(h["adet"])
+    from evvel_yeni_depo_api import sevk_zayiati
+    for h in sevk_zayiati(cur, bas, son):   # yolda hasarlanıp FİRE yazılan mal da firedir (23 Ara); 'kayıp' gidere girmez, bilgi satırında
+        if h["tur"] == "hasar_fire":
+            top.setdefault((str(h["sube_id"]), h["is_gunu"], h["urun_id"], "sevkte hasarlı (fire)"), [h["urun_ad"], 0])[1] += int(h["adet"])
     satir = []
     from evvel_yeni_urun_api import urun_bilgi as _ub   # KDV oranı Ürün'ün kapısından (marj katmanı: malın KDV'si ayrılır)
     kdvler = {k: v.get("kdv_oran") for k, v in (_ub(cur, sorted({str(u) for (_s, _g, u, _t) in top})) or {}).items()} if top else {}
@@ -314,7 +315,7 @@ def _tuketim_satirlari_yeni(cur, bas: date, son: date) -> list:
         satir.append({"sube_id": sid, "gun": gun, "kalem_kodu": uid, "ad": ad or uid, "adet": adet, "kdv": kdvler.get(str(uid)),
                       "birim_kurus": f["kurus"] if f else None, "fk": f["kaynak"] if f else None, "fiyat_tarihi": f.get("tarih") if f else None,
                       "kaynak": {"ac": "ürün aç", "gununde": "gününde tüketilir (pasta — girişte)",
-                                 **{v: v for v in etiket.values()}}.get(tur, "günlük sayım (kullanılan)"),   # fire etiketleri TEK yer (Depo)
+                                 **{v: v for v in etiket.values()}, "sevkte hasarlı (fire)": "sevkte hasarlı (fire)"}.get(tur, "günlük sayım (kullanılan)"),   # fire etiketleri TEK yer (Depo)
                       "gun_kesin": (sid, gun) in kesin})
     return satir
 
@@ -626,22 +627,35 @@ def gider_hesapla(ay: Optional[str] = None, evren: Optional[str] = None, kesim: 
             S[sid]["tek"] += g["kr"] if nt == "tek" else 0
             S[sid]["satirlar"].append(satir)
     # 2b) KASA AÇIĞI (adım 183 · Fable): dükkân nakdinde "elden harcanmış" / "kayıp" diye kapatılan fark gerçek giderdir — hiçbir gidere girmiyordu
+    # 23 Ara: gider AÇIĞIN ÇIKTIĞI güne yazılır (Ekim'in açığı 1 Kasım'da kapatılınca Kasım'ın gideri görünüyordu) · banka / patron cebindeki kayıp ile
+    # "ekstre doğru — masraf / komisyon" diye kapatılan banka eksiği de giderdir (bankanın şubesine; şubesiz cep → ortak)
+    gunu = {h["id"]: h["is_gunu"] for h in kayit}
     for h in kayit:
         v = h["veri"]
-        if h["tur"] != "cozum" or v.get("sebep") not in ("harcandi", "kayip") or not (bas_i <= h["is_gunu"] <= son_i) or int(v.get("f") or 0) <= 0:
+        if h["tur"] != "cozum" or v.get("sebep") not in ("harcandi", "kayip", "ekstre_dogru") or int(v.get("f") or 0) <= 0:
             continue
-        sid = str(v.get("cep") or "").replace("sube:", "", 1)
+        f_gun = v.get("fark_gun") or gunu.get(v.get("fark_id")) or h["is_gunu"]
+        if not (bas_i <= f_gun <= son_i):
+            continue
+        sid = str((C.get(v.get("cep")) or {}).get("sube_id") or str(v.get("cep") or "").replace("sube:", "", 1))
+        cep_ad = "" if str(v.get("cep") or "").startswith("sube:") else f" · {(C.get(v.get('cep')) or {}).get('ad') or v.get('cep')}"
         if (sinif.get(h["id"]) or {}).get("tur") == "cekis":   # merkez bu açığı patrona ayırdıysa şube gideri değil
-            cekisler.append({"gun": h["is_gunu"], "tur": "dukkan", "aciklama": "Kasa açığı", "tutar": _tl_sayi(int(v["f"])), "kaynak_ref": h["id"],
+            cekisler.append({"gun": f_gun, "tur": "dukkan", "aciklama": "Kasa açığı" + cep_ad, "tutar": _tl_sayi(int(v["f"])), "kaynak_ref": h["id"],
                              "kim": sinif[h["id"]].get("kimin") or "Patron", "sube": subeler.get(sid, {}).get("kisa")})
             continue
+        t = int(v["f"])
+        satir = {"gun": f_gun, "tur": "dukkan", "adet": None, "birim": None, "tutar": _tl_sayi(t), "nitelik": "tek", "nitelik_elle": True,
+                 "kaynak_ref": h["id"], "aciklama": ("Banka ekstre farkı (masraf / komisyon)" if v["sebep"] == "ekstre_dogru" else
+                                                     "Kasa açığı · " + ("elden harcanmış" if v["sebep"] == "harcandi" else "kayıp")) + cep_ad
+                 + (f" — {v['not'][:60]}" if v.get("not") else ""), "not": "kasa farkı böyle kapatıldı"}
         if sid in S:
-            t = int(v["f"])
             S[sid]["dukkan"] += t
             S[sid]["tek"] += t
-            S[sid]["satirlar"].append({"gun": h["is_gunu"], "tur": "dukkan", "adet": None, "birim": None, "tutar": _tl_sayi(t), "nitelik": "tek", "nitelik_elle": True,
-                                       "kaynak_ref": h["id"], "aciklama": "Kasa açığı · " + ("elden harcanmış" if v["sebep"] == "harcandi" else "kayıp")
-                                       + (f" — {v['not'][:60]}" if v.get("not") else ""), "not": "kasa farkı böyle kapatıldı"})
+            S[sid]["satirlar"].append(satir)
+        else:
+            ORTAK["toplam"] += t
+            ORTAK["tek"] += t
+            ORTAK["satirlar"].append(satir)
     # 3) KOMİSYON (kapanıştaki POS/online × şube oranı — tahmini; gerçek kesinti belgesi gelince değişir)
     for h in kayit:
         if h["tur"] != "kapanis" or not (bas_i <= h["is_gunu"] <= son_i):
@@ -730,55 +744,7 @@ class SinifBody(BaseModel):
 # 🩹 ÜRÜN AÇ DÜZELTMESİ (sahip onayıyla) — yeni panelin depo hareketinde yanlış adet (kapak / pipet "100" tane = 1–2 paket).
 # 1 Kasım kesimi: eski operasyon_defter bölümü SİLİNDİ (31 Eki koşusu yapıldı; eski tablo artık okunmaz). Her satır KENDİ izini taşır —
 # daha önce düzeltilen satır "zaten" sayılır, ikinci koşu hiçbir şey yazmaz. Eşleşme Depo PUBLIC ac_adet_duzelt (şube + gün + ad + YANLIŞ adet).
-URUN_AC_DUZELTME_YENI = (   # (şube, gün, ürün adı, bugünkü YANLIŞ adet, doğru adet, iz)
-    ("sube-koycegiz", "2026-10-29", "14oz Kapak", 100, 2, "DUZELTME 31.10 sahip onayı"),
-    ("sube-koycegiz", "2026-10-30", "8oz Kapak", 100, 2, "DUZELTME 31.10 sahip onayı"),
-    ("sube-koycegiz", "2026-10-30", "14oz Kapak", 100, 2, "DUZELTME 31.10 sahip onayı"),
-    ("sube-tema", "2026-10-31", "14oz Kapak", 100, 2, "DUZELTME 31.10 sahip onayı"),
-    ("sube-tema", "2026-10-31", "Plastik Kapak", 100, 1, "DUZELTME 31.10 sahip onayı"),
-    ("sube-zafer", "2026-10-31", "14oz Kapak", 100, 2, "DUZELTME 03.11 sahip onayı"),        # sahip 3 Kas "düzelt" (5.700 → 114 ₺)
-    ("sube-koycegiz", "2026-11-02", "Plastik Kapak", 100, 1, "DUZELTME 03.11 sahip onayı"),  # sahip 3 Kas "düzelt" (7.560 → 75,6 ₺)
-    # sahip 19 Ara "gerekli bütün düzenlemeleri yap" — Tema 13.12 "100 tane" Eldiven = 1 KUTU (defter 11 → ertesi gün sayım 10; 15.797 → 157,97 ₺)
-    ("sube-tema", "2026-12-13", "Eldiven", 100, 1, "DUZELTME 19.12 sahip onayı", "fab7454d-0029-4bda-9750-66636bbb71da"),
-)
 # Yanlış Ürün Aç eksiye düşürdükten SONRA yapılan sayım farkı (Fable L6 adım 148): düzeltilmezse bakiye çift şişer — canlı izle doğrulandı
-URUN_AC_SAYIM_DUZELTME = (   # (konum, gün, ürün adı, bugünkü YANLIŞ fark, doğru fark, iz)
-    ("depo:sube-zafer", "2026-11-01", "14oz Kapak", 100, 2, "DUZELTME 03.11 sahip onayı"),   # "defter −100, sayılan 0" → defter −2
-    ("depo:sube-tema", "2026-12-14", "Eldiven", 99, 0, "DUZELTME 19.12 sahip onayı", "fab7454d-0029-4bda-9750-66636bbb71da"),   # "defter −89, sayılan 10" (+99) → defter 10, sayılan 10 (fark 0)
-)
-
-
-@router.post("/urun-ac-duzelt")
-def urun_ac_duzelt(kuru: bool = True, x_evvel_oturum: Optional[str] = Header(default=None)):
-    """Kuru (varsayılan) yalnız gösterir · eşleşmeyen satır varsa HİÇBİR ŞEY yazılmaz · iz hareket açıklamasına + arşive (koşu günüyle)."""
-    from evvel_yeni_cekirdek import arsiv_yaz, is_gunu as _bugun
-    from evvel_yeni_depo_api import ac_adet_duzelt, sayim_adet_duzelt, konum_kilitle
-    _7 = lambda t: tuple(t) + (None,) * (7 - len(t))   # 7. alan: ürün kimliği (adım 180 · Codex 7. tur P1-2 — eski satırlarda yok)
-    isler = [(ac_adet_duzelt, "ürün aç", *_7(t)) for t in URUN_AC_DUZELTME_YENI] + \
-            [(sayim_adet_duzelt, "sayım farkı", *_7(t)) for t in URUN_AC_SAYIM_DUZELTME]
-    with db() as (conn, cur):
-        kim = _aktor(cur, x_evvel_oturum)
-        # Codex 7. tur P2-1: planlama ile yazma arasında defter değişmesin — ilgili depo konumları ÖNCE kilitlenir (Depo'nun kilit sırası)
-        konum_kilitle(cur, *sorted({(y if str(y).startswith("depo:") else f"depo:{y}") for _f, _t, y, *_r in isler}))
-        plan, eksik, yapilmis = [], [], []
-        for fn, tur, yer, gun, ad, eski, yeni, iz, uid in isler:
-            d = fn(cur, yer, gun, ad, eski, yeni, iz, yaz=False, urun_id=uid)
-            if d["durum"] == "zaten":
-                yapilmis.append(f"{yer} {gun} {ad} ({tur})")
-            elif d["durum"] != "bulundu":
-                eksik.append(f"{yer} {gun} {ad} {eski} ({tur}): {d['durum']} ({d['sayi']})")
-            else:
-                plan.append((fn, tur, yer, gun, ad, eski, yeni, iz, uid))
-        rapor = [{"yer": p[2], "gun": p[3], "urun": p[4], "tur": p[1], "eski": p[5], "yeni": p[6]} for p in plan]
-        if eksik:
-            raise HTTPException(409, "Eşleşme tutmadı — hiçbir şey yazılmadı: " + " · ".join(eksik))
-        if kuru or not plan:
-            return {"ok": True, "kuru": kuru, "duzeltilecek": rapor, "zaten_duzeltilmis": yapilmis}
-        for fn, _tur, yer, gun, ad, eski, yeni, iz, uid in plan:
-            if fn(cur, yer, gun, ad, eski, yeni, iz, yaz=True, urun_id=uid)["durum"] != "bulundu":   # işlem geri alınır — yarım düzeltme yok
-                raise HTTPException(409, f"{yer} {gun} {ad}: yazarken eşleşme değişti — hiçbir şey yazılmadı, yeniden dene")
-        arsiv_yaz(cur, "gider", f"duzeltme:urun_ac:yeni:{_bugun().isoformat()}", {"duzeltilen": rapor}, kim)
-    return {"ok": True, "kuru": False, "duzeltilen": rapor, "zaten_duzeltilmis": yapilmis}
 
 
 @router.post("/siniflandir")

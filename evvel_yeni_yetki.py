@@ -22,7 +22,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db
+from evvel_yeni_vt import db
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +103,8 @@ _S = [
     ("vardiya.plan", "vardiya", "Vardiya planı", "e", 0, None, ["vardiya_plani"]),
     ("vardiya.islem", "vardiya", "Vardiya yaz / yayınla / izin gir", "i", 0, "vardiya.plan", []),
     ("vardiya.ayar", "vardiya", "Vardiya ayarları", "i", 0, "vardiya.plan", []),
+    ("basvuru.liste", "basvuru", "İş başvuruları", "e", 1, None, ["is_basvurulari"]),
+    ("basvuru.islem", "basvuru", "Başvuru durumu / arşiv / sil", "i", 1, "basvuru.liste", []),
     ("yoklama.telefon", "yoklama", "Telefonlar (cihaz bağlama)", "e", 0, None, ["personel_telefon"]),
     ("yoklama.telefon.islem", "yoklama", "Link üret / cihaz onayla / iptal, konum muafiyeti, çıkışı yaz", "i", 0, "yoklama.telefon", []),
     ("yoklama.mola", "yoklama", "Yemek molaları", "e", 0, None, ["personel_mola"]),
@@ -130,7 +132,7 @@ _S = [
     ("urun.katalog", "urun", "Ürünler", "e", 0, None, ["urunler"]),
     ("urun.islem", "urun", "Ürün / kategori kaydet", "i", 0, "urun.katalog", []),
     ("sistem.durum", "cekirdek", "Sistem durumu", "e", 0, None, ["sistem_durumu"]),
-    ("sistem.islem", "cekirdek", "Son aktarım, pilot şube, arka plan işini çalıştır", "i", 1, "sistem.durum", []),
+    ("sistem.islem", "cekirdek", "Son aktarım, arka plan işini çalıştır", "i", 1, "sistem.durum", []),
 ]
 SOZLUK: List[dict] = [{"anahtar": a, "mod": m, "ad": ad, "tur": "ekran" if t == "e" else "islem", "hassas": bool(h), "bagli": b, "sayfa": s}
                       for a, m, ad, t, h, b, s in _S]
@@ -148,13 +150,15 @@ IS_GRUP_ANAHTAR = {"kasa": "isler.kasa", "siparis": "isler.siparis", "odeme": "i
 # ───────────────────────── SUNUCU YOLLARI ─────────────────────────
 # (yöntem, kalıp /api/evvel-yeni sonrası, gereken anahtar(lar) "a|b" = biri yeter · "*" ortak · None kapı dışı)
 _Y = [
-    ("GET", "/moduller", "*"), ("GET", "/moduller/pilot", "sistem.durum"), ("POST", "/moduller/pilot", "sistem.islem"),
-    ("GET", "/moduller/gecis", None), ("GET", "/moduller/gecis/{x}", None), ("GET", "/moduller/eski-kullanim", "sistem.durum"),
+    ("GET", "/moduller", "*"), 
     ("GET", "/moduller/gorevler", "sistem.durum"), ("POST", "/moduller/gorevler/{x}/calistir", "sistem.islem"),
+    ("GET", "/moduller/eski-tablolar", "sistem.durum"), ("GET", "/moduller/kesim-sagla", "sistem.durum"),
     ("GET", "/moduller/kesim", "sistem.durum"), ("POST", "/moduller/kesim/calistir", "sistem.islem"),
     ("GET", "/yetki/ben", "*"), ("GET", "/yetki/sozluk", "*"), ("GET", "/yetki/kullanicilar", "*"), ("POST", "/yetki/kisi/{x}", "*"),
     ("GET", "/yetki/gozlem", "*"), ("POST", "/yetki/kip", "*"),   # sahiplik ucun İÇİNDE denetlenir
-    ("GET", "/olay/kontrol", "sistem.durum"),
+    ("*", "/oturum/{x}", "*"), ("*", "/oturum/{x}/{y}", "*"),   # sahiplik ucun içinde denetlenir
+    ("POST", "/basvuru/gonder", None), ("GET", "/basvuru/liste", "basvuru.liste"), ("GET", "/basvuru/qr.png", "basvuru.liste"),
+    ("POST", "/basvuru/goruldu", "basvuru.liste"), ("POST", "/basvuru/duzelt", "basvuru.islem"), ("POST", "/basvuru/{x}/sil", "basvuru.islem"), ("POST", "/basvuru/{x}/ise-al", "tanim.personel.islem"),
     # avans
     ("GET", "/avans/talepler", "avans.liste|isler.personel"), ("POST", "/avans/{x}/{y}", "avans.islem"),
     ("GET", "/bar/ozet", "bar.sayim"),
@@ -164,9 +168,12 @@ _Y = [
     # depo
     ("GET", "/depo/ozet", "depo.nerede|depo.sevk|depo.yolda|depo.fark|depo.sayim"), ("GET", "/depo/iz", "depo.nerede|depo.sayim"),
     ("GET", "/depo/yolda", "depo.yolda|depo.fark|isler.tedarik"), ("GET", "/depo/sevkler", "depo.sevk|depo.yolda|depo.fark"),
+    ("GET", "/depo/sayim/bekleyenler", "depo.nerede|depo.sayim"), ("GET", "/depo/sayim-farklari", "depo.nerede|depo.sayim"),
+    ("GET", "/depo/sayim/{x}", "depo.nerede|depo.sayim"), ("POST", "/depo/sayim/{x}/onayla", "depo.sayim.islem"),
+    ("POST", "/depo/sayim/{x}/reddet", "depo.sayim.islem"), ("POST", "/depo/sevk/{x}/merkez-kabul", "depo.yolda.islem"),
     ("POST", "/depo/sayim", "depo.sayim.islem"), ("POST", "/depo/yolda/{x}/merkez-kabul", "depo.yolda.islem"),
     ("POST", "/depo/yolda/{x}/fark-coz", "depo.fark.islem"), ("POST", "/depo/sevk", "depo.sevk.islem"),
-    ("POST", "/depo/sevk/{x}/iptal", "depo.sevk.islem"), ("POST", "/depo/senkron", "sistem.islem"),
+    ("POST", "/depo/sevk/{x}/iptal", "depo.sevk.islem"),
     # fatura / fiş
     ("POST", "/fatura/oku", "fatura.islem"), ("POST", "/fatura/kaydet", "fatura.islem"), ("GET", "/fatura/kurallar", "fatura.dagit"),
     ("POST", "/fatura/kural-sil", "fatura.islem"), ("GET", "/fis/liste", "fis.kontrol"), ("POST", "/fis/isaretle", "fis.isaretle"),
@@ -181,18 +188,18 @@ _Y = [
     ("GET", "/kasa/acik-defter", "kasa.fark"), ("GET", "/kasa/fark/{x}", "kasa.fark"),
     ("POST", "/kasa/hareket", "kasa.islem"), ("GET", "/kasa/giris/listeler", "gelir.giris|kasa.islem|kasa.hareket"),
     ("POST", "/kasa/giris", "gelir.giris.islem|kasa.islem"), ("POST", "/kasa/hareket/{x}/onay", "kasa.teslim.islem|kasa.islem"),
-    ("POST", "/kasa/hareket/{x}/iptal", "kasa.iptal|odeme.gir"), ("POST", "/kasa/aktar", "kasa.donem"),
+    ("POST", "/kasa/hareket/{x}/iptal", "kasa.iptal|odeme.gir"),
     ("POST", "/kasa/hareket/{x}/teslim-duzelt", "kasa.teslim.islem"), ("POST", "/kasa/onay-toplu", "kasa.islem"),
     ("POST", "/kasa/donem", "kasa.donem"),
-    ("POST", "/kasa/evo-kabul", "isler.kasa.islem"), ("POST", "/kasa/pos-sifir-kabul", "isler.kasa.islem"),
-    ("POST", "/kasa/panel-sayim", "isler.kasa.islem"), ("POST", "/kasa/gec-kapanis", "isler.kasa.islem"),
-    ("POST", "/kasa/kapanis-uyari-gordum", "isler.kasa.islem"), ("POST", "/kasa/kapanis-sonradan-gordum", "isler.kasa.islem"),
+    ("POST", "/kasa/pos-sifir-kabul", "isler.kasa.islem"),
+    ("POST", "/kasa/panel-sayim", "isler.kasa.islem"),
+    ("POST", "/kasa/kapanis-sonradan-gordum", "isler.kasa.islem"),
     ("GET", "/kazanc/ozet", "kazanc.liste"),
     # kira / kredi
     ("GET", "/kira/tutar", "kira.takvim|odeme.defter"), ("GET", "/kira/takvim", "kira.takvim|isler.odeme"),
-    ("POST", "/kira/{x}", "odeme.gir"),
-    ("GET", "/kredi/liste", "kredi.takvim"), ("GET", "/kredi/takvim", "kredi.takvim|isler.odeme"),
-    ("POST", "/kredi", "kredi.islem"), ("POST", "/kredi/{x}", "kredi.islem"),
+    ("POST", "/kira/{x}", "tanim.sube.islem"),
+    ("GET", "/kredi/liste", "kredi.takvim|odeme.gir"), ("GET", "/kredi/takvim", "kredi.takvim|isler.odeme"),
+    ("POST", "/kredi/plan/onizleme", "kredi.islem"), ("POST", "/kredi", "kredi.islem"), ("POST", "/kredi/{x}", "kredi.islem"),
     # maaş
     ("GET", "/maas/liste", "maas.maaslar"), ("POST", "/maas/{x}/{y}/gec-karar", "maas.kestam"),
     ("POST", "/maas/{x}/{y}/onay", "maas.onay"), ("POST", "/maas/{x}/{y}", "maas.duzelt"),
@@ -203,7 +210,7 @@ _Y = [
     ("POST", "/mulk", "mulk.islem"), ("POST", "/mulk/tahsilat", "mulk.islem"),
     ("POST", "/mulk/karar", "mulk.islem"), ("POST", "/mulk/bagla", "mulk.islem"), ("POST", "/mulk/dagit", "mulk.islem"),
     # ödeme
-    ("GET", "/odeme/listeler", "odeme.defter|odeme.patron|avans.islem"), ("GET", "/odeme/liste", "odeme.defter"),
+    ("GET", "/odeme/listeler", "odeme.defter|odeme.patron|avans.islem|fatura.dagit"), ("GET", "/odeme/liste", "odeme.defter"),
     ("GET", "/odeme/personel-durum", "odeme.defter|maas.maaslar"), ("GET", "/odeme/patron", "odeme.patron"),
     ("POST", "/odeme", "odeme.gir"), ("POST", "/odeme/{x}/duzelt", "odeme.gir"),
     ("POST", "/odeme/personel-ucret", "tanim.personel.islem"), ("POST", "/odeme/patron-ata", "odeme.patron.islem"),
@@ -216,13 +223,14 @@ _Y = [
     ("POST", "/panel/kapanis-uyari-gordum", "isler.kasa.islem"), ("POST", "/panel/not-gordum", "isler.notlar.islem"),
     ("*", "/panel/{x}", None), ("*", "/panel/{x}/{y}", None), ("*", "/panel/{x}/{y}/{z}", None), ("*", "/panel/{x}/{y}/{z}/{w}", None),
     # satış
-    ("GET", "/satis/kontrol", "satis.kontrol"), ("GET", "/satis/gun", "satis.beklenen"), ("GET", "/satis/devir-defteri", "satis.devir"),
+    ("GET", "/satis/kontrol", "satis.beklenen"), ("GET", "/satis/gun", "satis.kontrol"), ("GET", "/satis/devir-defteri", "satis.devir"),
     # sipariş
-    ("GET", "/siparis/liste", "siparis.liste|isler.siparis"), ("POST", "/siparis/deneme-temizle", "sistem.islem"),
+    ("GET", "/siparis/liste", "siparis.liste|isler.siparis"),
     ("POST", "/siparis/{x}/{y}", "siparis.islem"), ("POST", "/siparis/{x}/kalem/{y}/{z}", "siparis.islem"),
     # tanımlar (liste ortak: içerik BUDANIR)
     ("GET", "/tanim/liste", "*"),
     ("POST", "/tanim/sube", "tanim.sube.islem"), ("POST", "/tanim/sube/{x}", "tanim.sube.islem"),
+    ("POST", "/tanim/saatlik-taban", "tanim.personel.islem"),
     ("POST", "/tanim/personel", "tanim.personel.islem"), ("POST", "/tanim/personel/{x}", "tanim.personel.islem"),
     ("POST", "/tanim/kart", "tanim.kart.islem"), ("POST", "/tanim/kart/{x}", "tanim.kart.islem|kart.islem"),
     ("POST", "/tanim/banka", "tanim.banka.islem"), ("POST", "/tanim/banka/{x}", "tanim.banka.islem"),
@@ -236,8 +244,8 @@ _Y = [
     ("POST", "/toptanci/teslim/{x}/iptal", "toptanci.teslim"), ("GET", "/toptanci/fiyatlar", "toptanci.fiyat|urun.katalog"),
     ("POST", "/toptanci/fiyat", "toptanci.fiyat.islem"),
     ("GET", "/toptanci/fiyat/{x}/gecmis", "toptanci.fiyat|urun.katalog"),   # adım 169: fiyat izi
+    ("GET", "/toptanci/fiyat-degisimleri", "toptanci.fiyat|urun.katalog"),   # adım 185: zam takibi
     ("POST", "/toptanci/teslim/{x}/kalem-fiyat", "toptanci.fiyat.islem"),   # adım 169: faturadaki kalem fiyatları
-    ("POST", "/toptanci/fiyat-temizle", "toptanci.fiyat.islem"),   # adım 169: oranla öğrenilmiş fiyatları iptal (önce deneme)
     # ürün (katalog ortak liste — sipariş / depo / sayım seçicileri)
     ("GET", "/urun/katalog", "*"), ("GET", "/urun/{x}/iz", "urun.katalog|depo.nerede"),
     ("POST", "/urun/kategori", "urun.islem"), ("POST", "/urun/kategori/{x}", "urun.islem"),
@@ -248,7 +256,7 @@ _Y = [
     ("POST", "/vardiya/geri-al", "vardiya.islem"), ("POST", "/vardiya/plan", "vardiya.islem"), ("POST", "/vardiya/izin", "vardiya.islem"),
     ("POST", "/vardiya/izin/{x}/kaldir", "vardiya.islem"), ("POST", "/vardiya/taslak-temizle", "vardiya.islem"),
     ("POST", "/vardiya/plan/{x}/degistir", "vardiya.islem"), ("POST", "/vardiya/plan/{x}/iptal", "vardiya.islem"),
-    ("POST", "/vardiya/hafta-kopyala", "vardiya.islem"), ("POST", "/vardiya/yayinla", "vardiya.islem"), ("POST", "/vardiya/eski-kopya", "vardiya.islem"),
+    ("POST", "/vardiya/hafta-kopyala", "vardiya.islem"), ("POST", "/vardiya/yayinla", "vardiya.islem"),
     # yoklama — merkez uçları kapıda (önek istisnası yetki değildir — Codex); telefon / şube uçları kapı dışı
     ("POST", "/yoklama/cihaz/davet", "yoklama.telefon.islem"), ("POST", "/yoklama/cihaz/{x}/onayla", "yoklama.telefon.islem"),
     ("POST", "/yoklama/cihaz/{x}/iptal", "yoklama.telefon.islem"), ("GET", "/yoklama/cihazlar", "yoklama.telefon"),
@@ -286,6 +294,12 @@ _HAZIR = False
 
 
 def _hazirla(cur) -> None:
+    from evvel_yeni_oturum import hesap_hazirla
+    hesap_hazirla(cur)
+    _yetki_tablosu(cur)
+
+
+def _yetki_tablosu(cur) -> None:
     """Çekirdeğin TEK DDL modeli (ddl_kur: çağıranın işleminde savepoint + kısa lock_timeout). Bayrak yalnız tablo BAŞKA işlemde
     kurulmuş görülünce açılır (ddl_bu_islemde — kuran işlem geri alınırsa bayrak açık kalmasın · Codex P2)."""
     global _HAZIR
@@ -309,17 +323,19 @@ def _hazirla(cur) -> None:
 
 
 
-def _kisi_oku(kid: str) -> dict:
+def _kisi_oku(kid: str, jeton: Optional[str] = None) -> dict:
     """{hepsi, sahip, izinler, kayit, aktif, hata}. Okunamazsa hata=True (erişim AÇMAZ)."""
     # Codex L6 2. tur: önbellek YOK — aktiflik / izin değişikliği bir sonraki istekte geçerli
     try:
         with db() as (_c, cur):
             _hazirla(cur)
-            cur.execute("SELECT aktif FROM kullanici WHERE id=%s", (kid,))
+            from evvel_yeni_oturum import hesap_acik
+            cur.execute("SELECT aktif FROM ey_hesap WHERE id=%s", (kid,))
             k = cur.fetchone()
+            acik_ = hesap_acik(cur, jeton) if jeton else True   # şifre değişince eski oturum da düşer
             cur.execute("SELECT sahip, izinler FROM ey_yetki WHERE kullanici_id=%s", (kid,))
             r = cur.fetchone()
-        aktif = bool(k and dict(k).get("aktif"))
+        aktif = bool(k and dict(k).get("aktif")) and acik_
         if r:
             r = dict(r)
             iz = r["izinler"] if isinstance(r["izinler"], dict) else json.loads(r["izinler"] or "{}")
@@ -347,7 +363,7 @@ def _gecerli(iz: dict) -> dict:
 def jeton_kisi(jeton: Optional[str]) -> Optional[dict]:
     """PUBLIC — None: oturum geçersiz. Ortak yönetim girişi (kimliksiz jeton) → hepsi (sahibin acil kapısı · Opus)."""
     try:
-        from admin_oturum import jeton_coz
+        from evvel_yeni_oturum import jeton_coz
         gecerli, _, kid = jeton_coz(jeton or "")
     except Exception:  # noqa: BLE001
         return None
@@ -355,7 +371,7 @@ def jeton_kisi(jeton: Optional[str]) -> Optional[dict]:
         return None
     if not kid:
         return {"kid": None, "hepsi": True, "sahip": True, "izinler": {}, "kayit": True, "aktif": True, "hata": False, "ortak": True}
-    return {"kid": kid, "ortak": False, **_kisi_oku(kid)}
+    return {"kid": kid, "ortak": False, **_kisi_oku(kid, jeton)}
 
 
 def var_mi(kisi: Optional[dict], anahtar_ifade: Optional[str]) -> bool:
@@ -421,6 +437,8 @@ def _karar(yontem: str, yol: str, jeton: Optional[str], gozle: bool):
     kisi = jeton_kisi(jeton)
     if not kisi or kisi.get("hepsi"):
         return None
+    if not kisi.get("aktif") and not kisi.get("hata"):   # kip ne olursa olsun: kapatılan hesap / değişen şifre → oturum biter
+        return (401, "Bu hesabın oturumu kapandı — yeniden giriş yap")
     anahtar, eslesti = yol_anahtari(yontem, yol)
     if eslesti and anahtar is None:
         return None   # kapı dışı (cihaz)
@@ -461,6 +479,9 @@ def _sahip_kapisi(jeton: Optional[str]) -> dict:
     return kisi
 
 
+sahip_kapisi = _sahip_kapisi   # PUBLIC — hesap yönetimi (evvel_yeni_oturum) aynı kapıyı kullanır
+
+
 def _acik_modul(mod: str) -> bool:
     if mod in ("genel", "cekirdek"):
         return True
@@ -499,7 +520,7 @@ def kullanicilar(x_evvel_oturum: Optional[str] = Header(default=None)):
     with db() as (_c, cur):
         _hazirla(cur)
         cur.execute("""SELECT k.id, k.ad, k.kullanici_adi, k.rol, k.aktif, y.sahip, y.izinler, y.surum, y.degistiren, y.zaman
-                         FROM kullanici k LEFT JOIN ey_yetki y ON y.kullanici_id = k.id ORDER BY k.aktif DESC, k.ad""")
+                         FROM ey_hesap k LEFT JOIN ey_yetki y ON y.kullanici_id = k.id ORDER BY k.aktif DESC, k.ad""")
         rows = [dict(r) for r in cur.fetchall() or []]
     out = []
     for r in rows:
@@ -534,7 +555,7 @@ def kisi_yaz(kid: str, b: KisiBody, x_evvel_oturum: Optional[str] = Header(defau
         _hazirla(cur)
         cur.execute("SELECT pg_advisory_xact_lock(7012121)")   # Codex: iki sahip aynı anda düşürülürse sıfır sahip kalmasın
         kim = aktor(cur, x_evvel_oturum)
-        cur.execute("SELECT id FROM kullanici WHERE id=%s", (kid,))
+        cur.execute("SELECT id FROM ey_hesap WHERE id=%s", (kid,))
         if not cur.fetchone():
             raise HTTPException(404, "Kullanıcı yok")
         cur.execute("SELECT surum FROM ey_yetki WHERE kullanici_id=%s FOR UPDATE", (kid,))
@@ -543,7 +564,7 @@ def kisi_yaz(kid: str, b: KisiBody, x_evvel_oturum: Optional[str] = Header(defau
         if eski is not None and b.surum != eski:
             raise HTTPException(409, "Bu hesabın izinleri başka yerde değişti — sayfayı yenile")
         if not b.sahip:   # Codex: son AKTİF sahip düşürülemez (zorla'da kimse yönetemez olmasın; ortak şifre yine açık)
-            cur.execute("""SELECT COUNT(*) AS n FROM ey_yetki y JOIN kullanici k ON k.id = y.kullanici_id
+            cur.execute("""SELECT COUNT(*) AS n FROM ey_yetki y JOIN ey_hesap k ON k.id = y.kullanici_id
                             WHERE y.sahip AND k.aktif AND y.kullanici_id <> %s""", (kid,))
             diger = int(dict(cur.fetchone())["n"])
             cur.execute("SELECT sahip FROM ey_yetki WHERE kullanici_id=%s", (kid,))

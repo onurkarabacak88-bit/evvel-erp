@@ -3,15 +3,14 @@
 //
 // Sahip (2026-10-15): "Bunu kadife tasarımda değil, başka bir alanda ayrı olarak yap;
 // sonra (eskiyi) tamamen kaldırsak."
-// → Evvel'in kadife kabuğuna (v2) hiçbir bağı yok. Yalnız ortak `api` yardımcısını ve
-//   Evvel'in oturum jetonunu kullanır: Evvel'e girmiş tarayıcıda yeniden şifre sormaz.
+// adım 185: eski Evvel tamamen kaldırıldı; bütün ekran bu uygulamadır.
 // Adresler: /evvel-yeni · /evvel-yeni/<sayfa>
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../utils/api';
 import { MODULLER, TUM_SAYFALAR } from './moduller';
 import { kabukDegiskenleri } from './tema';   // renkler TEK kaynak (T4-16)
-import { IS_GRUPLARI, SorKatmani } from './KasaModulu';
+import { IS_GRUPLARI, SorKatmani, soruOnay } from './KasaModulu';
 import { izinAyarla, sayfaGorunur } from './yetki';   // 🔐 izin TEK kaynak
 
 const OTURUM_ANAHTAR = 'evvel_oturum';   // Evvel ile aynı jeton
@@ -56,6 +55,8 @@ const KABUK_CSS = `
 .piapp-sol a[aria-current="page"]{background:var(--accent);color:var(--on)}
 .piapp-sol small{display:block;font-weight:400;font-size:11.5px;color:var(--ink3)}
 .piapp-sol a[aria-current="page"] small{color:var(--on);opacity:.8}
+.piapp-cikis{margin-top:auto;border:0;background:none;font:inherit;font-size:13px;color:var(--ink3);text-align:left;padding:14px 10px 4px;cursor:pointer}
+.piapp-cikis:hover{color:var(--ink);text-decoration:underline}
 .piapp-ic{padding:12px 18px 40px;min-width:0}
 /* Dar ekran (sahip: "menü bütün sayfayı kaplıyor"): üstte ☰ Menü çubuğu; menü üstte açılan katman, sayfa seçince kapanır */
 .piapp-ust{display:none}
@@ -84,10 +85,7 @@ function Giris({ onTamam }) {
     e.preventDefault();
     setHata(''); setMesgul(true);
     try {
-      const r = kadi.trim()
-        ? await api('/kullanici-giris', { method: 'POST', body: { kullanici_adi: kadi.trim(), sifre } })
-        : await api('/admin-giris', { method: 'POST', body: { sifre } });
-      const jeton = r?.jeton || r?.token;
+      const { jeton } = await api('/evvel-yeni/oturum/giris', { method: 'POST', body: { kullanici_adi: kadi.trim() || null, sifre } });
       if (!jeton) throw new Error('Giriş yapılamadı');
       try { localStorage.setItem(OTURUM_ANAHTAR, jeton); } catch { /* yut */ }
       onTamam();
@@ -186,9 +184,9 @@ export default function EvvelYeniApp() {
     let jeton = null;
     try { jeton = localStorage.getItem(OTURUM_ANAHTAR); } catch { /* yut */ }
     if (!jeton) { setDurum('giris'); return; }
-    api(`/admin-oturum?jeton=${encodeURIComponent(jeton)}`)
+    api('/evvel-yeni/oturum/durum')
       .then((d) => setDurum(d?.gecerli ? 'tamam' : 'giris'))
-      .catch(() => setDurum('giris'));
+      .catch(() => setDurum('ulasilamadi'));   // bağlantı hatası ≠ oturum bitti: şifre istenmez
   }, []);
   useEffect(() => {
     const f = () => setSekme(sekmeAdresten());
@@ -210,6 +208,12 @@ export default function EvvelYeniApp() {
     return y;
   });
 
+  const cikis = async () => {
+    if (!(await soruOnay('Bu bilgisayardan çıkış yapılsın mı?', 'Evet, çık'))) return;
+    try { localStorage.removeItem(OTURUM_ANAHTAR); } catch { /* yut */ }
+    window.location.assign(TABAN);
+  };
+
   const sekmeDegis = (k) => {
     const yol = k === 'kasam' ? TABAN : `${TABAN}/${k}`;
     if (window.location.pathname !== yol) window.history.pushState(null, '', yol);
@@ -221,6 +225,7 @@ export default function EvvelYeniApp() {
       <style>{KABUK_CSS}</style>
       <SorKatmani />
       {durum === 'soruluyor' && <div style={{ padding: 40, color: 'var(--ink3)' }}>Evvel Yeni açılıyor…</div>}
+      {durum === 'ulasilamadi' && <div style={{ padding: 40 }}>Sunucuya ulaşılamadı. <button type="button" onClick={() => window.location.reload()}>Yeniden dene</button></div>}
       {durum === 'giris' && <Giris onTamam={() => setDurum('tamam')} />}
       {durum === 'tamam' && (
         <div className="piapp-duzen">
@@ -263,6 +268,7 @@ export default function EvvelYeniApp() {
               </a>
             ))}</React.Fragment>);
             })}
+            <button type="button" className="piapp-cikis" onClick={cikis}>Çıkış yap</button>
           </nav>
           <main className="piapp-ic">
             {(() => {

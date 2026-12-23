@@ -4,6 +4,7 @@
 // durdurur (409). Görev, onay ve kayıt sunucuda: evvel_yeni_panel_api ara_sayim_* (yeni tablo yok).
 import React, { useEffect, useState } from 'react';
 import { api } from '../../utils/api';
+import { paraGecerli } from '../../utils/trSayi';
 import { C, panelHata, panelYaz, qrBoyut, TabletQR, tutar, tutarNum, tl } from './ortak';
 
 export default function AraSayim({ subeId, a, tabletVar, yenile }) {
@@ -23,7 +24,7 @@ export default function AraSayim({ subeId, a, tabletVar, yenile }) {
 
   const gonder = async () => {
     if (mesgul) return;
-    if (deger === '' || Number.isNaN(tutarNum(deger))) { setHata('Çekmecedeki TÜM parayı say ve yaz (boşsa 0)'); return; }
+    if (!paraGecerli(deger)) { setHata(deger === '' ? 'Çekmecedeki TÜM parayı say ve yaz (boşsa 0)' : 'Tutarı 1250,50 gibi yaz'); return; }
     setMesgul(true); setHata('');
     try {
       const r = await panelYaz(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/ara-sayim`, 'POST', { sayilan: tutarNum(deger) });

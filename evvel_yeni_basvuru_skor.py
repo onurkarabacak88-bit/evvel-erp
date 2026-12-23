@@ -1,0 +1,442 @@
+"""👤 EVVEL YENİ · İŞ BAŞVURUSU PUANLAMASI — adayın cevaplarından 5 × 20 = 100 puan ve mülakat notları.
+
+Kurallar eski sistemden aynen taşındı (sahip 23 Ara: "bütün şekilde taşı"). Puan yalnız sıralamaya ve mülakata yardım eder; karar sahibindir.
+Saf hesap: veritabanına dokunmaz."""
+
+
+def skor(row: dict) -> dict:
+    """
+    5 boyut × 20 puan = 100 puan toplam.
+    Her boyut 10'dan başlar, cevaplara göre artar/azalır, 0-20 arasında kalır.
+
+    Boyutlar:
+      sabah    — Sabah uyumu & devam güvenilirliği
+      duzen    — Temizlik & standart farkındalığı
+      enerji   — Müşteri iletişimi & pozitif enerji
+      esneklik — Vardiya esnekliği & mesai toleransı
+      gecmis   — Deneyim & motivasyon
+    """
+    s = {'sabah': 10, 'duzen': 10, 'enerji': 10, 'esneklik': 10, 'gecmis': 10}
+    sinyaller = []
+
+    # ── 1. Sabah Uyumu ──────────────────────────────────────────────────────
+    en_erken = row.get('en_erken_saat')
+    if   en_erken == '07:00': s['sabah'] += 6; sinyaller.append({'tip':'olumlu','mesaj':'🌅 07:00\'de işe gelebiliyor'})
+    elif en_erken == '08:00': s['sabah'] += 4
+    elif en_erken == '09:00': s['sabah'] += 2
+    elif en_erken == '10:00': s['sabah'] -= 2
+    elif en_erken == 'ogle':  s['sabah'] -= 6; sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Sabah vardiyasına uygun değil'})
+
+    yasam = row.get('yasam_durumu')
+    if   yasam == 'aile':    s['sabah'] += 3
+    elif yasam == 'yurt':    s['sabah'] += 2
+    elif yasam == 'tek':     s['sabah'] -= 2; sinyaller.append({'tip':'dikkat','mesaj':'Tek yaşıyor — sabah güvenilirliği düşük olabilir'})
+
+    sabah_h = row.get('sabah_hazirlik')
+    if   sabah_h == 'kahve_icer':    s['sabah'] += 5; sinyaller.append({'tip':'olumlu','mesaj':'💪 Sabah direnci güçlü'})
+    elif sabah_h == 'zor_gelir':     s['sabah'] += 1
+    elif sabah_h == 'izin_dusunur':  s['sabah'] -= 6; sinyaller.append({'tip':'dikkat','mesaj':'🚩 Devamsızlık riski yüksek'})
+    elif sabah_h == 'duruma_gore':   s['sabah'] -= 3
+
+    egitim = row.get('egitim_durumu')
+    if   egitim == 'lise':       s['sabah'] += 2  # okul saatleri var, erken kalkmaya alışık
+    elif egitim == 'universite': s['sabah'] += 1
+    elif egitim == 'mezun':      s['sabah'] += 1  # tam zamanlı uygun, ders programı kısıtı yok
+
+    # ── 2. Düzen & Standart ─────────────────────────────────────────────────
+    makine = row.get('makine_sonrasi')
+    if   makine == 'hemen_siler':   s['duzen'] += 8; sinyaller.append({'tip':'olumlu','mesaj':'🧹 Temizlik refleksi mükemmel'})
+    elif makine == 'vardiya_sonu':  s['duzen'] += 2
+    elif makine == 'kime_duserse':  s['duzen'] -= 3
+    elif makine == 'pek_dusunmem':  s['duzen'] -= 7; sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Temizlik farkındalığı düşük'})
+
+    yogun = row.get('yogun_duzen')
+    if   yogun == 'araliklarda':  s['duzen'] += 6; sinyaller.append({'tip':'olumlu','mesaj':'✨ Yoğunlukta bile düzenini koruyor'})
+    elif yogun == 'rush_bitti':   s['duzen'] += 2
+    elif yogun == 'oldugu_gibi':  s['duzen'] -= 2
+    elif yogun == 'fark_etmez':   s['duzen'] -= 5; sinyaller.append({'tip':'dikkat','mesaj':'Yoğunlukta düzen tamamen bozuluyor'})
+
+    # ── 3. Enerji & İletişim ────────────────────────────────────────────────
+    sosyal = row.get('sosyal_yaklasim')
+    if   sosyal == 'dogal_isinirim':   s['enerji'] += 8; sinyaller.append({'tip':'olumlu','mesaj':'⚡ Doğal sosyal enerji güçlü'})
+    elif sosyal == 'zaman_lazim':      s['enerji'] += 2
+    elif sosyal == 'karsi_baslasın':   s['enerji'] -= 3
+    elif sosyal == 'pek_rahat_degil':  s['enerji'] -= 7; sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Müşteri iletişimi zayıf olabilir'})
+
+    musteri = row.get('musteri_bagli')
+    if   musteri == 'adini_ogrenip':     s['enerji'] += 7; sinyaller.append({'tip':'olumlu','mesaj':'🌟 Müşteri bağı kuruyor — satış yeteneği var'})
+    elif musteri == 'selam_sorar':       s['enerji'] += 3
+    elif musteri == 'hizlica_hazirlar':  s['enerji'] -= 1
+    elif musteri == 'hepsi_ayni':        s['enerji'] -= 5; sinyaller.append({'tip':'dikkat','mesaj':'Müşteri deneyimine ilgisiz'})
+
+    tempo = row.get('tempo_tercihi')
+    if   tempo == 'hizli':  s['enerji'] += 3
+    elif tempo == 'ikisi':  s['enerji'] += 2
+    elif tempo == 'sakin':  s['enerji'] -= 1
+
+    # ── 4. Vardiya Esnekliği ────────────────────────────────────────────────
+    gun_plan = row.get('gun_planlama')
+    if   gun_plan == 'esnek_akis':        s['esneklik'] += 4; sinyaller.append({'tip':'olumlu','mesaj':'🔄 Vardiya esnekliği yüksek'})
+    elif gun_plan == 'plan_degisir':      s['esneklik'] += 7; sinyaller.append({'tip':'olumlu','mesaj':'📅 Planlı ama esnek — düzen kurmuş, uzun vadeli kalma ihtimali yüksek'})
+    elif gun_plan == 'saatler_belli':     s['esneklik'] -= 3
+    elif gun_plan == 'onceden_netlesin':  s['esneklik'] -= 7; sinyaller.append({'tip':'dikkat','mesaj':'🚩 Katı saat beklentisi — gece kapanışa uygun değil'})
+
+    arkadaslar = row.get('arkadaslar_tanim')
+    if   arkadaslar == 'her_an_hazir':     s['esneklik'] += 7; sinyaller.append({'tip':'olumlu','mesaj':'💫 Güvenilir, her an hazır profili'})
+    elif arkadaslar == 'sakin_olculu':     s['esneklik'] += 2
+    elif arkadaslar == 'kendi_isine':      s['esneklik'] -= 2
+    elif arkadaslar == 'haklarini_bilen':  s['esneklik'] -= 8; sinyaller.append({'tip':'dikkat','mesaj':'🚩 Mesai hassasiyeti yüksek — gece kapanış riski'})
+
+    yorucu = row.get('yorucu_an')
+    if   yorucu == 'beklenmedik':     s['esneklik'] += 2
+    elif yorucu == 'isler_uzayinca':  s['esneklik'] -= 4; sinyaller.append({'tip':'dikkat','mesaj':'Uzayan mesaiye direnç var'})
+    elif yorucu == 'plan_disi':       s['esneklik'] -= 5; sinyaller.append({'tip':'dikkat','mesaj':'Ekstra yüke kapalı görünüyor'})
+    elif yorucu == 'gunun_sonu':      s['esneklik'] += 1
+
+    # ── 5. Deneyim & Motivasyon ─────────────────────────────────────────────
+    # NOT: Bu boyut eskiden hep pozitif uçlu sorulardan oluşuyordu (ortalama ~+9),
+    # bu yüzden "hiç tecrübesi yok" ile "3+ yıl tecrübe" arasındaki fark 20/20 tavanında
+    # kayboluyordu. Aşağıdaki puanlar, az/yok tecrübe ve düşük motivasyonun da gerçekten
+    # eksiye düşmesi için yeniden kalibre edildi (ortalama ~0'a yakın).
+    kahve = row.get('kahve_deneyim')
+    nerede_erken = row.get('nerede_calistim')  # nerede_calistim aşağıda da okunuyor, burada erken erişim için
+    if kahve == 'var_uzun':
+        s['gecmis'] += 7; sinyaller.append({'tip':'olumlu','mesaj':'☕ 3+ yıl kahve deneyimi'})
+    elif kahve == 'var_2yil':
+        s['gecmis'] += 4
+    elif kahve in ('var_1yil', 'kismi'):
+        # Az deneyim — bağlama göre ceza farklılaşır, ama her durumda eksiye düşer
+        if tempo == 'hizli':
+            s['gecmis'] -= 6
+            sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Az kahve deneyimi — ama yoğun/rush ortama açık, ceza hafifletildi'})
+        elif nerede_erken == 'kurumsal':
+            s['gecmis'] -= 10
+            sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Az kahve deneyimi — kurumsal geçmişi var ama kafe pratiği sınırlı'})
+        elif nerede_erken == 'yerel_bagimsiz':
+            s['gecmis'] -= 12
+            sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Az kahve deneyimi — küçük/yerel işletmede de pratiği sınırlı kalmış'})
+        else:
+            s['gecmis'] -= 12
+            sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Az kahve deneyimi — eğitim süresi ve yakın takip gerekecek'})
+    elif kahve == 'yok_ogreneyim':
+        s['gecmis'] -= 15
+        sinyaller.append({'tip':'dikkat','mesaj':'🚩 Kahve/kafe deneyimi hiç yok — diğer cevaplar ne olursa olsun ciddi eğitim yükü olacak'})
+
+    neden = row.get('neden_bu_is')
+    if   neden == 'barista':      s['gecmis'] += 5; sinyaller.append({'tip':'olumlu','mesaj':'🎯 Barista olmak istiyor — motivasyon güçlü'})
+    elif neden == 'insan':        s['gecmis'] += 3
+    elif neden == 'deneyim':      s['gecmis'] += 1
+    elif neden == 'tam_zamanli':  s['gecmis'] -= 1
+    elif neden == 'part_time':    s['gecmis'] -= 3; sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Sadece part-time arayışı — bağlılık düşük olabilir'})
+
+    # ── 5b. Nerede Çalıştı → gecmis + çapraz ──────────────────────────────
+    nerede = row.get('nerede_calistim')
+    if nerede == 'kurumsal':
+        s['gecmis'] += 4; s['duzen'] += 3
+        sinyaller.append({'tip':'olumlu','mesaj':'🏢 Kurumsal deneyim — standartlara alışık'})
+    elif nerede == 'yerel_bagimsiz':
+        s['gecmis'] += 3; s['enerji'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'☕ Yerel işletme — bireysel müşteri ilişkisine alışık'})
+    elif nerede == 'sektor_disi':
+        s['gecmis'] += 0
+        sinyaller.append({'tip':'dikkat','mesaj':'🔄 F&B dışı deneyim — sektör adaptasyonu gerekebilir'})
+    elif nerede == 'hic_calismadim':
+        s['gecmis'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Hiç iş deneyimi yok — temel iş alışkanlıkları sıfırdan oluşacak'})
+
+    # ── 5c. O işte ne öğrendi → gecmis + çapraz ───────────────────────────
+    ogrenilen = row.get('is_ogrenilen')
+    if ogrenilen == 'musteri_iletisim':
+        s['gecmis'] += 1; s['enerji'] += 3
+        sinyaller.append({'tip':'olumlu','mesaj':'💬 Öğrendikleri müşteri iletişimini destekliyor'})
+    elif ogrenilen == 'hiz_tempo':
+        s['gecmis'] += 1; s['esneklik'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'⚡ Tempolu çalışma alışkanlığı kazanmış'})
+    elif ogrenilen == 'duzen_temizlik':
+        s['gecmis'] += 1; s['duzen'] += 4
+        sinyaller.append({'tip':'olumlu','mesaj':'🧹 Düzen ve temizliği bilinçli öğrenmiş — güçlü sinyal'})
+    elif ogrenilen == 'takim':
+        s['gecmis'] += 1; s['enerji'] += 2
+    elif ogrenilen == 'tek_sorumluluk':
+        s['gecmis'] += 1; s['esneklik'] += 1
+    elif ogrenilen == 'cok_ogrenmedim':
+        s['gecmis'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Önceki deneyimden verim alamamış'})
+
+    # ── 5d. En iyi neydi → çapraz teyit ────────────────────────────────────
+    en_iyi = row.get('isten_en_iyi')
+    if en_iyi == 'musteri_insan':
+        s['enerji'] += 3
+        sinyaller.append({'tip':'olumlu','mesaj':'👥 Müşteri sevgisi iş deneyimiyle teyit edildi'})
+    elif en_iyi == 'tempolu_ortam':
+        s['esneklik'] += 3; s['sabah'] += 1
+        sinyaller.append({'tip':'olumlu','mesaj':'🏃 Yoğun tempo seviyor — sabah/mesai uyumu yüksek'})
+    elif en_iyi == 'ogrenme':
+        s['gecmis'] += 2
+    elif en_iyi == 'ekip':
+        s['enerji'] += 1
+    elif en_iyi == 'para_bagimsizlik':
+        pass  # nötr, gerçekçi motivasyon
+
+    # ── 5e. En zor neydi → risk sinyalleri ─────────────────────────────────
+    en_zor = row.get('isten_en_zor')
+    if en_zor == 'uzun_saatler':
+        s['esneklik'] -= 5
+        sinyaller.append({'tip':'dikkat','mesaj':'🚩 Uzun saatler zor gelmiş — gece kapanış/mesai riski'})
+    elif en_zor == 'zor_musteriler':
+        s['enerji'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'😤 Zor müşterilerle başa çıkmakta zorlanmış'})
+    elif en_zor == 'dusuk_ucret':
+        pass  # yaygın, nötr
+    elif en_zor == 'yonetim_sorun':
+        s['esneklik'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'🚧 Yönetimle geçinme geçmişi — takım uyumu izlenecek'})
+    elif en_zor == 'monoton':
+        s['esneklik'] += 1  # yoğun ortam arayışında → bizim için iyi
+
+    # ── 6. Kullanılmayan tek-alan sinyalleri ────────────────────────────────
+
+    ulasim = row.get('ulasim')
+    if   ulasim == 'arac':    s['esneklik'] += 2
+    elif ulasim == 'toplu':   s['esneklik'] += 1
+    elif ulasim == 'yurume':  s['sabah'] -= 1  # kötü havada risk
+
+    calisma = row.get('calisma_tercihi')
+    if   calisma == 'tam':    s['gecmis'] += 2
+    elif calisma == 'esnek':  s['esneklik'] += 1
+
+    baslangic = row.get('baslangic')
+    if   baslangic == 'hemen': s['enerji'] += 2; s['gecmis'] += 1
+    elif baslangic == '1ay':   s['gecmis'] -= 1
+
+    gunler = row.get('musait_gunler') or []
+    has_ctesi = 'Cumartesi' in gunler
+    has_pazar  = 'Pazar'     in gunler
+    if has_ctesi and has_pazar:
+        s['esneklik'] += 4
+        sinyaller.append({'tip':'olumlu','mesaj':'📅 Hafta sonu tam müsait — kafe için ideal'})
+    elif has_ctesi or has_pazar:
+        s['esneklik'] += 2
+    elif gunler and not has_ctesi and not has_pazar:
+        s['esneklik'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Hafta sonu müsait değil — kafe için kritik eksik'})
+
+    if egitim in ['universite']:
+        s['gecmis'] += 1  # öğrenme odaklı
+    elif egitim == 'calisiyor':
+        s['gecmis'] += 1; s['esneklik'] -= 1  # başka işi var, esneklik kısıtlı
+
+    # ── 7. COMPOUND SİNYALLER — çoklu soru kombinasyonu ────────────────────
+    # Her biri en az 2 bağımsız sorunun aynı yönü göstermesi durumunda tetiklenir.
+    # Yanıltıcı olmaması için sadece anlamlı çakışmalar dahil edildi.
+
+    # ① Sosyal izolasyon + ekip kopukluğu → disiplin riski
+    # (kullanıcı örneği: tek yaşıyor + öğrenci değil + ekip ruhunu yakalayamamış)
+    if (yasam == 'tek'
+            and egitim not in ['universite', 'lise']
+            and arkadaslar in ['kendi_isine', 'haklarini_bilen']
+            and ogrenilen not in ['takim', 'musteri_iletisim']):
+        s['duzen'] -= 3; s['esneklik'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Disiplin riski: Tek yaşıyor + öğrenci değil + iş geçmişinde ekip bağı kuramadı — dışsal sorumluluk yok'})
+
+    # ② Para odaklı + müşteriler zor → ilk çatışmada terk riski
+    if en_iyi == 'para_bagimsizlik' and en_zor == 'zor_musteriler':
+        s['enerji'] -= 4; s['gecmis'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Terk riski: Para motivasyonu + zor müşterilerden kaçınma — ilk yoğun günde bırakabilir'})
+
+    # ③ Yönetim sorunu + haklarını bilen → otorite çatışması
+    if en_zor == 'yonetim_sorun' and arkadaslar == 'haklarini_bilen':
+        s['esneklik'] -= 5
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Otorite çatışması: İki ayrı sorudan yönetim/kural sürtüşmesi sinyali'})
+
+    # ④ Her şey önceden netleşmeli + uzun saatler zor → kafe uyumsuzluğu
+    if gun_plan == 'onceden_netlesin' and en_zor == 'uzun_saatler':
+        s['esneklik'] -= 4
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Kafe uyumsuzluğu: Belirsizliğe tolerans yok + uzun saatler zor — vardiya esnekliği kritik eksik'})
+
+    # ⑤ Düşük ücret zor + para motivasyonu → ilk teklif gelince ayrılır
+    if en_zor == 'dusuk_ucret' and en_iyi == 'para_bagimsizlik':
+        s['gecmis'] -= 3; s['esneklik'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Yüksek dönüş riski: Para hem en iyi hem en zor — daha iyi ücret geldiğinde ayrılır'})
+
+    # ⑥ Sabah zor + yürüme + tek yaşıyor → sabah devamsızlık üçlüsü
+    if (sabah_h in ['zor_gelir', 'izin_dusunur']
+            and ulasim == 'yurume'
+            and yasam == 'tek'):
+        s['sabah'] -= 4
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Sabah devamsızlık üçlüsü: Kalkmakta zorlanıyor + yürüme mesafesi + uyandıracak kimse yok'})
+
+    # ⑦ Yoğunlukta düzen yok + makine kimse temizlesin → baskı altında düzen çöküyor
+    if yogun in ['oldugu_gibi', 'fark_etmez'] and makine in ['kime_duserse', 'pek_dusunmem']:
+        s['duzen'] -= 5
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Düzen çöküşü: İki ayrı bağlamda baskı altında temizliği erteliyor'})
+
+    # ⑧ Sosyal çekilme çifti → kafe uyumsuzluğu
+    if arkadaslar == 'kendi_isine' and sosyal == 'pek_rahat_degil':
+        s['enerji'] -= 3; s['esneklik'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Sosyal çekilme: Hem takımda hem müşteride içe kapanık — kafe ortamına uyum soru işareti'})
+
+    # ⑨ Hızlı tempo istiyor AMA plan önceden netleşmeli → çelişkili beklenti
+    if tempo == 'hizli' and gun_plan == 'onceden_netlesin':
+        s['esneklik'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Çelişkili beklenti: Rush ortamı istiyor ama belirsizliğe toleranssız'})
+
+    # ─── POZİTİF COMPOUND ───────────────────────────────────────────────────
+
+    # ⑩ Müşteri sevgisi üçlü onay → çok güçlü enerji sinyali
+    if en_iyi == 'musteri_insan' and sosyal == 'dogal_isinirim' and musteri == 'adini_ogrenip':
+        s['enerji'] += 5
+        sinyaller.append({'tip':'olumlu','mesaj':'🌟 Müşteri sevgisi üçlü onay: 3 farklı sorudan teyit — sahici müşteri odağı'})
+
+    # ⑪ Sabah güvenilirliği çift onay
+    if sabah_h == 'kahve_icer' and en_erken in ['07:00', '08:00'] and yasam == 'aile':
+        s['sabah'] += 3
+        sinyaller.append({'tip':'olumlu','mesaj':'☀️ Sabah üçlüsü: Kalkıyor + erkenci + aile çatısı — en güvenilir profil'})
+    elif sabah_h == 'kahve_icer' and en_erken in ['07:00', '08:00']:
+        s['sabah'] += 2
+
+    # ⑫ Düzen çift onay (baskı altında da temiz)
+    if makine == 'hemen_siler' and yogun == 'araliklarda':
+        s['duzen'] += 3
+        if ogrenilen == 'duzen_temizlik':
+            s['duzen'] += 2
+            sinyaller.append({'tip':'olumlu','mesaj':'🧹 Düzen üçlü onay: Makine + yoğunluk + öğrenme — temizlik karakter özelliği'})
+        else:
+            sinyaller.append({'tip':'olumlu','mesaj':'🧹 Düzen çift onay: Baskı altında bile temizliği koruyor'})
+
+    # ⑬ Ekip ruhu çift onay
+    if arkadaslar == 'her_an_hazir' and (en_iyi == 'ekip' or ogrenilen == 'takim'):
+        s['esneklik'] += 3; s['gecmis'] += 1
+        sinyaller.append({'tip':'olumlu','mesaj':'🤝 Ekip uyumu çift onay: Güvenilir + ekip odaklı geçmiş'})
+
+    # ⑭ Tam bağlılık üçlüsü
+    if calisma == 'tam' and baslangic == 'hemen' and has_ctesi and has_pazar:
+        s['gecmis'] += 2; s['esneklik'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'💪 Tam bağlılık üçlüsü: Tam zamanlı + hemen başlar + hafta sonu müsait'})
+
+    # ⑮ Kahve tutkusu + kariyer motivasyonu
+    if neden == 'barista' and kahve in ['var_1yil', 'var_2yil', 'var_uzun']:
+        s['gecmis'] += 3; s['enerji'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'☕ Tutkuyla gelmiş: Barista olmak istiyor + deneyimi var'})
+
+    # ⑯ Düşük riskli, güvenilir profil — araç + 2+ yıl tecrübe + yönetim sorunu yok + mesai esnekliği var
+    # Tek başına her biri küçük bir artı, ama dördü birden işletme için gerçek bir "az risk" sinyali.
+    if (ulasim == 'arac'
+            and kahve in ['var_2yil', 'var_uzun']
+            and en_zor not in ['yonetim_sorun', 'uzun_saatler']
+            and gun_plan != 'onceden_netlesin'):
+        s['esneklik'] += 4; s['gecmis'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'🚗 Düşük riskli profil: Aracı var + 2+ yıl tecrübe + yönetimle sorun yaşamamış + mesai esnek — işletme için çoklu güvence'})
+
+    # ⑰ Çakışma riski — başka işte çalışıyor + katı saat bekliyor + hafta sonu uygun değil
+    if (egitim == 'calisiyor'
+            and gun_plan in ['saatler_belli', 'onceden_netlesin']
+            and gunler and not has_ctesi and not has_pazar):
+        s['esneklik'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Vardiya çakışma riski: Başka işte çalışıyor + katı saat bekliyor + hafta sonu uygun değil'})
+
+    # ⑱ Geçici/yan iş arayışı — ücret hassasiyeti + yarı zamanlı yaklaşım + acele yok
+    if en_zor == 'dusuk_ucret' and calisma == 'esnek' and baslangic == '1ay':
+        s['gecmis'] -= 2; s['esneklik'] -= 1
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Düşük bağlılık sinyali: Ücret hassasiyeti + yarı zamanlı yaklaşım + acele yok — yan iş/geçici arayış olabilir'})
+
+    # ⑲ Sabah devamsızlık riski — toplu taşımaya bağımlı + geç başlangıç + yalnız yaşıyor
+    if ulasim == 'toplu' and en_erken in ['10:00', 'ogle'] and yasam == 'tek':
+        s['sabah'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Sabah devamsızlık riski: Toplu taşımaya bağımlı + geç başlangıç istiyor + yalnız yaşıyor'})
+
+    # ⑳ Tam esneklik üçlü onay — hafta sonu müsait + esnek akış + her an hazır
+    if has_ctesi and has_pazar and gun_plan == 'esnek_akis' and arkadaslar == 'her_an_hazir':
+        s['esneklik'] += 3
+        sinyaller.append({'tip':'olumlu','mesaj':'🔄 Tam esneklik üçlü onay: Hafta sonu müsait + esnek akış + her an hazır — ideal vardiya profili'})
+
+    # ㉑ Profesyonel servis standardı — kurumsal geçmiş + temizlik refleksi + müşteri bağı
+    if nerede == 'kurumsal' and makine == 'hemen_siler' and musteri == 'adini_ogrenip':
+        s['enerji'] += 2; s['duzen'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'🌟 Profesyonel servis standardı: Kurumsal geçmiş + temizlik refleksi + müşteri bağı kurma — yüksek standart'})
+
+    # ㉒ Deneyimli + yoğunluk arayan — monotonluktan sıkılıyor + hızlı tempo seviyor
+    if kahve in ['var_1yil', 'var_2yil', 'var_uzun'] and en_zor == 'monoton' and tempo == 'hizli':
+        s['gecmis'] += 2; s['esneklik'] += 1
+        sinyaller.append({'tip':'olumlu','mesaj':'⚡ Deneyimli + monotonluktan sıkılıyor + hızlı tempo seviyor — yoğun ortamda verimli olabilir'})
+
+    # ㉓ Çelişkili profil — üniversiteli + tam zamanlı istiyor + katı saat bekliyor
+    if egitim == 'universite' and calisma == 'tam' and gun_plan in ['saatler_belli', 'onceden_netlesin']:
+        s['esneklik'] -= 2
+        sinyaller.append({'tip':'dikkat','mesaj':'⚠️ Çelişkili profil: Üniversiteli + tam zamanlı istiyor + katı saat bekliyor — ders programıyla çakışma riski'})
+
+    # ── 8. TUTARSIZLIK SİNYALLERİ — maskeli sorular arası çelişki tespiti ──
+    # Aynı konuda (mesai esnekliği / sabah uyumu / iş yükü toleransı) iki ayrı
+    # maskeli soruya zıt yönde cevap verilmişse, "sosyal beklenen cevap" verme
+    # ihtimaline karşı puanı hafifçe düşür ve mülakatçıya not düş.
+
+    # T1 — "Mesaim tamamen esnek" diyor AMA "haklarını bilen, mesai hassas" profili işaretliyor
+    if gun_plan == 'esnek_akis' and arkadaslar == 'haklarini_bilen':
+        s['esneklik'] -= 2
+        sinyaller.append({'tip':'tutarsizlik','mesaj':'🔍 Tutarsızlık: "Mesaim tamamen esnek" diyor ama mesai hassasiyeti yüksek profili işaretlemiş — mülakatta netleştir'})
+
+    # T2 — "Her an hazırım" diyor AMA katı/önceden netleşen saat bekliyor
+    if arkadaslar == 'her_an_hazir' and gun_plan in ['saatler_belli', 'onceden_netlesin']:
+        s['esneklik'] -= 2
+        sinyaller.append({'tip':'tutarsizlik','mesaj':'🔍 Tutarsızlık: "Her an hazırım" diyor ama katı/önceden belli saat bekliyor — mülakatta netleştir'})
+
+    # T3 — Sabah enerjisi yüksek diyor AMA en erken müsaitlik öğleye sarkıyor
+    if sabah_h == 'kahve_icer' and en_erken in ['10:00', 'ogle']:
+        s['sabah'] -= 2
+        sinyaller.append({'tip':'tutarsizlik','mesaj':'🔍 Tutarsızlık: Sabah enerjisi yüksek diyor ama en erken müsaitliği öğleye sarkıyor — mülakatta netleştir'})
+
+    # T4 — "Beni sadece beklenmedik işler yorar" diyor AMA uzun saatleri en zor yan olarak işaretlemiş
+    if yorucu == 'beklenmedik' and en_zor == 'uzun_saatler':
+        s['gecmis'] -= 2
+        sinyaller.append({'tip':'tutarsizlik','mesaj':'🔍 Tutarsızlık: "Beni sadece beklenmedik işler yorar" diyor ama uzun saatleri en zor yanı olarak belirtmiş — mülakatta netleştir'})
+
+    # ── 9. GECE / KAPANIŞ VARDİYASI UYUMU ───────────────────────────────────
+    # "Sabah" boyutu erken saatlere büyük ağırlık veriyor; akşamcı/kapanışa uygun
+    # profil için simetrik bir karşılığı yoktu — "öğleden sonra müsait" diyen biri
+    # sadece sabah puanı kaybediyor, kapanış için güçlü olabileceği hiç ölçülmüyordu.
+
+    # ㉔ Kapanışa uygun profil — sabaha uygun değil ama işler uzamasına tolerant + gece güvenli dönüş
+    if en_erken in ('10:00', 'ogle') and yorucu == 'beklenmedik' and ulasim != 'yurume':
+        s['esneklik'] += 4
+        sinyaller.append({'tip':'olumlu','mesaj':'🌙 Kapanış vardiyasına uygun profil: Sabaha uygun değil ama işler uzamasına tolerant + gece güvenli dönüş — akşam/kapanış için güçlü aday'})
+
+    # ㉕ Yalnız yaşıyor + akşamcı — sabah baskısı yok, kapanışa kalabilir
+    if yasam == 'tek' and en_erken in ('10:00', 'ogle'):
+        s['esneklik'] += 2
+        sinyaller.append({'tip':'olumlu','mesaj':'🌙 Yalnız yaşıyor + akşamcı profil — evde bekleyen yok, kapanışa kalabilir'})
+
+    # ㉖ Kapanış riski — işler uzayınca yoruluyor + gece yürüyerek dönecek
+    if yorucu == 'isler_uzayinca' and ulasim == 'yurume':
+        s['esneklik'] -= 3
+        sinyaller.append({'tip':'dikkat','mesaj':'🔴 Kapanış riski: İşler uzayınca yoruluyor + gece yürüyerek dönecek — kapanış vardiyasında güvenlik/motivasyon sorunu olabilir'})
+
+    # ── Clamp & Toplam ──────────────────────────────────────────────────────
+    for k in s:
+        s[k] = max(0, min(20, s[k]))
+
+    toplam = sum(s.values())
+    dikkat_sayisi = len([x for x in sinyaller if x['tip'] == 'dikkat'])
+    olumlu_sayisi = len([x for x in sinyaller if x['tip'] == 'olumlu'])
+    tutarsizlik_sayisi = len([x for x in sinyaller if x['tip'] == 'tutarsizlik'])
+
+    if   toplam >= 85: genel = 'guclu';  genel_label = '🌟 Güçlü Aday'
+    elif toplam >= 68: genel = 'iyi';    genel_label = '👍 İyi Aday'
+    elif toplam >= 50: genel = 'orta';   genel_label = '🤔 Orta Aday'
+    else:              genel = 'zayif';  genel_label = '⚠️ Dikkatli Ol'
+
+    return {
+        'toplam': toplam,
+        'boyutlar': {
+            'sabah':    {'puan': s['sabah'],    'label': '🌅 Sabah Uyumu'},
+            'duzen':    {'puan': s['duzen'],    'label': '🧹 Düzen & Standart'},
+            'enerji':   {'puan': s['enerji'],   'label': '⚡ Enerji & İletişim'},
+            'esneklik': {'puan': s['esneklik'], 'label': '🔄 Vardiya Esnekliği'},
+            'gecmis':   {'puan': s['gecmis'],   'label': '📈 Deneyim & Motivasyon'},
+        },
+        'genel':         genel,
+        'genel_label':   genel_label,
+        'sinyaller':     sinyaller,
+        'dikkat_sayisi': dikkat_sayisi,
+        'olumlu_sayisi': olumlu_sayisi,
+        'tutarsizlik_sayisi': tutarsizlik_sayisi,
+    }

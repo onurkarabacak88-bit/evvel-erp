@@ -30,7 +30,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_olay import panel_kok   # kök biçimi tek yerde (K9)
 from evvel_yeni_cekirdek import merkez_aktor
 from evvel_yeni_cekirdek import tl as _tl_tr   # Türkçe para biçimi TEK yer (f-string içinde iç içe tırnak YOK — canlı Python 3.11)
@@ -380,9 +380,15 @@ def acik_mi(cur, sube_id: str, personel_id: str) -> bool:
     return bool(cur.fetchone())
 
 
-def acik_giris_id(cur, sube_id: str, personel_id: str) -> Optional[str]:
-    """PUBLIC: kişinin bu şubede BUGÜN açık girişinin kimliği (yoksa None) — K-5 telefonsuz gönderimde sabitlenir."""
+def acik_giris_id(cur, sube_id: str, personel_id: str, gecmis_gun: Optional[date] = None) -> Optional[str]:
+    """PUBLIC: kişinin bu şubede BUGÜN açık girişinin kimliği (yoksa None) — K-5 telefonsuz gönderimde sabitlenir.
+    gecmis_gun: 02:00'den sonra gönderilen form → o günün gece kapatılmış (saati bilinmeyen) girişi."""
     yoklama_hazirla()
+    if gecmis_gun:
+        cur.execute("""SELECT id FROM ey_yoklama WHERE personel_id=%s AND sube_id=%s AND is_gunu=%s AND (cikis_ts IS NULL OR cikis_tur='gece_otomatik')
+                       ORDER BY giris_ts DESC LIMIT 1""", (personel_id, sube_id, gecmis_gun))
+        r = cur.fetchone()
+        return dict(r)["id"] if r else None
     cur.execute("""SELECT id FROM ey_yoklama WHERE personel_id=%s AND sube_id=%s AND cikis_ts IS NULL AND is_gunu >= %s
                    ORDER BY giris_ts DESC LIMIT 1""", (personel_id, sube_id, is_gunu()))
     r = cur.fetchone()
@@ -553,6 +559,13 @@ def yemek_ozet(cur, bas: date, son: date) -> dict:
         log.warning("yemek özeti: panel izi okunamadı", exc_info=True)
     hak: dict = {}
     dusen: dict = {}
+    bugun_ = is_gunu()
+    if bas <= bugun_ <= son:   # 23 Ara: gün bitmeden, molasını henüz yapmamış kişinin yemek hakkı o gün boyunca düşük görünüyordu
+        cur.execute("SELECT personel_id FROM ey_mola WHERE is_gunu=%s AND bitis_ts IS NOT NULL", (bugun_,))
+        bitti = {dict(r)["personel_id"] for r in cur.fetchall() or []}
+        for pid, g in gunler.items():
+            if pid not in bitti and len(g) > 1:
+                g.discard(bugun_)
     cur.execute("""SELECT personel_id, is_gunu, sure_dk, yemek_hakki, hak_elle FROM ey_mola
                     WHERE is_gunu BETWEEN %s AND %s AND bitis_ts IS NOT NULL ORDER BY is_gunu""", (bas, son))
     for r in [dict(x) for x in cur.fetchall() or []]:
@@ -691,6 +704,10 @@ def _cihaz_bagla(b: BaglaBody, basliklar, yol: str, govde: bytes):
         cur.execute("SELECT * FROM ey_cihaz WHERE davet_hash=%s FOR UPDATE", (h,))
         c = cur.fetchone()
         if not c:
+            # 23 Ara: bağlandı ama cevap telefona ulaşmadı → aynı telefon (aynı anahtar) yeniden basınca 'link kullanıldı' deyip kilitliyordu
+            t = _az_once_baglandi(cur, b)
+            if t:
+                return t
             raise HTTPException(404, "Bağlantı geçersiz — merkezden yeni link iste")
         c = dict(c)
         if c["durum"] != "davet":
@@ -747,6 +764,26 @@ def _cihaz_bagla(b: BaglaBody, basliklar, yol: str, govde: bytes):
         ad = (tanim_oku(cur, "ey_personel", c["personel_id"], ("ad",)) if c["personel_id"]
               else tanim_oku(cur, "ey_sube", c["sube_id"], ("ad",)) or {}) or {}
         ad = ad.get("ad")
+    return _bagla_yanit(c, durum, ad, guc)
+
+
+def _az_once_baglandi(cur, b: BaglaBody) -> Optional[dict]:
+    if b.acik_anahtar and b.acik_anahtar.get("x") and b.acik_anahtar.get("y"):
+        cur.execute("""SELECT * FROM ey_cihaz WHERE durum IN ('aktif','onay') AND acik_anahtar->>'x'=%s AND acik_anahtar->>'y'=%s LIMIT 1""",
+                    (str(b.acik_anahtar["x"]), str(b.acik_anahtar["y"])))
+    elif b.jeton and len(b.jeton) >= 32:
+        cur.execute("SELECT * FROM ey_cihaz WHERE durum IN ('aktif','onay') AND jeton_hash=%s LIMIT 1", (hashlib.sha256(b.jeton.encode()).hexdigest(),))
+    else:
+        return None
+    c = cur.fetchone()
+    if not c:
+        return None
+    c = dict(c)
+    ad = tanim_oku(cur, "ey_personel", c["personel_id"], ("ad",)) if c["personel_id"] else tanim_oku(cur, "ey_sube", c["sube_id"], ("ad",))
+    return _bagla_yanit(c, c["durum"], (ad or {}).get("ad"), c.get("guc"))
+
+
+def _bagla_yanit(c: dict, durum: str, ad: Optional[str], guc: Optional[str]) -> dict:
     return {"ok": True, "cihaz_id": c["id"], "tur": c["tur"], "durum": durum, "ad": ad, "guc": guc, "sube_id": c.get("sube_id"),
             "mesaj": (f"Bu telefon artık {ad} adına" if c["tur"] == "telefon"
                       else f"Bu bilgisayar {ad} paneli olarak kaydedildi — merkez onayı bekleniyor")}
@@ -1013,7 +1050,24 @@ async def hakedis_tel(request: Request):
         if not yeni_donem(cur):
             return {"kapali": "Hak edişin 1 Kasım'dan itibaren burada görünecek"}
         import evvel_yeni_maas_api as maas
+        if request.query_params.get("ay") == "gecen":   # 23 Ara: ayın 1'inde geçen ayın hak edişi telefondan kayboluyordu
+            g = is_gunu().replace(day=1) - timedelta(days=1)
+            return maas.kisi_ozet(cur, p["id"], g) if g.strftime("%Y-%m") >= maas._yeni_hesap(cur) else {"yok": True}
         return maas.kisi_ozet(cur, p["id"])
+    return await _telefon(request, fn)
+
+
+@router.get("/vardiyam")
+async def vardiyam_tel(request: Request):
+    """🗓 Telefon: bugünden 13 gün sonrasına yayınlanmış vardiyalarım + izinlerim ('Yayınla — personel görür' deniyordu, telefonda yeri yoktu)."""
+    def fn(cur, c, p, _v):
+        from evvel_yeni_moduller import acik as _acik
+        if not _acik("vardiya"):
+            return {"gunler": []}
+        from evvel_yeni_vardiya_api import kisi_gunleri
+        b = is_gunu()
+        r = sorted(kisi_gunleri(cur, p["id"], b, b + timedelta(days=13)), key=lambda x: (x["gun"], x["bas"] or ""))
+        return {"bugun": b.isoformat(), "gunler": [{"gun": x["gun"], "izin": x["tur"] == "izin", "bas": x["bas"], "bit": x["bit"], "sube": x["sube"]} for x in r]}
     return await _telefon(request, fn)
 
 
@@ -1134,6 +1188,11 @@ async def cikis(request: Request):
 
 
 # ─────────────────────────── MERKEZ: okuma + düzeltme ───────────────────────────
+def _cikissiz_bas() -> date:
+    """Çıkışsız listesi geçen ayın 1'inden: maaş ertesi ayın başında kapanır, 14 günlük liste ayın ilk yarısını düzeltilemez bırakıyordu."""
+    return (is_gunu().replace(day=1) - timedelta(days=1)).replace(day=1)
+
+
 @router.get("/gunler")
 def gunler(bas: Optional[str] = None, son: Optional[str] = None, acik: bool = False, konumsuz: bool = False,
            x_evvel_oturum: Optional[str] = Header(default=None)):
@@ -1147,7 +1206,7 @@ def gunler(bas: Optional[str] = None, son: Optional[str] = None, acik: bool = Fa
             # ve hâlâ açık kalanlar; merkez saat yazınca cikis_tur='merkez' olur, listeden kendiliğinden düşer
             cur.execute("""SELECT y.* FROM ey_yoklama y WHERE y.is_gunu < %s
                              AND (y.cikis_ts IS NULL OR (y.cikis_tur = 'gece_otomatik' AND y.is_gunu >= %s))
-                            ORDER BY y.is_gunu, y.giris_ts""", (is_gunu(), is_gunu() - timedelta(days=14)))
+                            ORDER BY y.is_gunu, y.giris_ts""", (is_gunu(), _cikissiz_bas()))
         elif konumsuz:   # IS 5q: son 14 günün konumsuz çıkışları — bilgi (karar gerektirmez, Bekleyen işlere düşmez)
             cur.execute("""SELECT y.* FROM ey_yoklama y WHERE y.cikis_tur = 'qr_konumsuz' AND y.is_gunu >= %s
                             ORDER BY y.is_gunu DESC, y.cikis_ts DESC""", (is_gunu() - timedelta(days=14),))
@@ -1195,7 +1254,9 @@ def duzelt(b: DuzeltBody, x_evvel_oturum: Optional[str] = Header(default=None)):
             raise HTTPException(400, "Çıkış girişten önce olamaz")
         iz = f"merkez: {kim} — {b.aciklama.strip()[:120]}"
         cur.execute("UPDATE ey_yoklama SET cikis_ts=%s, cikis_tur='merkez', degistiren=%s WHERE id=%s", (ts, iz, r["id"]))
-        _mola_kapat(cur, r["personel_id"], "merkez", ts=ts, kim=iz)
+        cur.execute("SELECT 1 FROM ey_mola WHERE personel_id=%s AND bitis_ts IS NULL AND is_gunu=%s", (r["personel_id"], r["is_gunu"]))
+        if cur.fetchone():   # yalnız O GÜNÜN molası: dünkü çıkış yazılırken bugün süren mola kapanıyor / hata veriyordu
+            _mola_kapat(cur, r["personel_id"], "merkez", ts=ts, kim=iz)
     return {"ok": True, "mesaj": "Çıkış saati yazıldı"}
 
 
@@ -1290,6 +1351,9 @@ def molalar(bas: Optional[str] = None, son: Optional[str] = None, acik: bool = F
             r["mudur"] = str(r["personel_id"]) in _mud
         if acik:
             rows = [r for r in rows if not (r["mudur"] and r["bitis_ts"] is not None)]
+        # hak düşen gün = çalıştığı gün − hak kazandığı gün (Maaş'ın hesabı); mola kaydı hiç olmayan gün listede görünmüyordu
+        oz = None if acik else yemek_ozet(cur, date.fromisoformat(bas[:10]), date.fromisoformat(son[:10]))
+        ozad = adlar(cur, "ey_personel", list(oz["kisi"])) if oz and oz["kisi"] else {}
     bugun = is_gunu()
 
     def _durum(r):
@@ -1297,7 +1361,9 @@ def molalar(bas: Optional[str] = None, son: Optional[str] = None, acik: bool = F
             return "suruyor" if r["is_gunu"] >= bugun else "bitmedi"
         return {"merkez": "merkez yazdı", "qr": "bitti", "gece_otomatik": "gece sistem kapattı",
                 "otomatik_limit": "süre doldu — sistem kapattı"}.get(r["bitis_tur"], "çıkışla kapandı")   # B56 · S-B5
-    return {"limit_dk": lim, "satirlar": [{
+    return {"limit_dk": lim, "kisiler": [{"personel_id": k, "ad": ozad.get(k) or k, "calisti": x["calisilan_gun"],
+                                          "dusen": 0 if k in oz["mudur"] else max(0, x["calisilan_gun"] - x["hak_gun"])}
+                                         for k, x in oz["kisi"].items()] if oz else [], "satirlar": [{
         "id": r["id"], "personel_id": r["personel_id"], "gun": r["is_gunu"].isoformat(), "ad": r["ad"], "sube": r["sube_ad"], "bas": _saat(r["baslangic_ts"]),
         "bit": _saat(r["bitis_ts"]), "sure_dk": r["sure_dk"], "durum": _durum(r), "yemek_hakki": r["yemek_hakki"],
         "hak_elle": r["hak_elle"], "hak_veren": r["hak_veren"], "hak_aciklama": r["hak_aciklama"],
@@ -1889,9 +1955,27 @@ def _devralan_giris(cur, d: dict) -> None:
     if cur.fetchone():
         raise HTTPException(409, "Devralanın başka şubede açık girişi var — önce oradan çıkış yapsın")
     cur.execute("""INSERT INTO ey_yoklama (id, sube_id, personel_id, is_gunu, giris_ts, giris_mesafe_m, giris_muaf, giris_cihaz_id, istek_id)
-                   VALUES (%s,%s,%s,%s,NOW(),%s,%s,%s,%s)""",
-                ("yk-" + uuid.uuid4().hex[:16], sube, d["devralan_id"], d["is_gunu"], d.get("devralan_mesafe_m"),
+                   VALUES (%s,%s,%s,%s,COALESCE(%s, NOW()),%s,%s,%s,%s)""",   # 23 Ara: giriş = QR okutup devralmaya başladığı an (sayım süresi kadar geç yazılıyordu)
+                ("yk-" + uuid.uuid4().hex[:16], sube, d["devralan_id"], d["is_gunu"], d.get("devralan_ustlen_ts"), d.get("devralan_mesafe_m"),
                  bool(d.get("devralan_muaf")), d.get("devralan_cihaz_id"), "dv-" + d["id"]))
+
+
+def _eski_devir_yoklama(cur, d: dict, iz: str) -> None:
+    """23 Ara: devir ertesi gün kapatılınca iki kişinin o günkü yoklaması eksik kalıyordu — devreden çıkışsız (gece kapatması), devralan hiç
+    gelmemiş görünüyordu (maaşta 'gelmedi'). Sayım anı bilindiği için: devredenin çıkışı o an; devralanın girişi QR okuttuğu an, çıkışı bilinmiyor."""
+    ts = _sayim_ts(d)
+    if ts:
+        cur.execute("""UPDATE ey_yoklama SET cikis_ts=%s, cikis_tur='devir', degistiren=%s WHERE id = (SELECT id FROM ey_yoklama
+                         WHERE personel_id=%s AND sube_id=%s AND is_gunu=%s AND cikis_tur='gece_otomatik' AND giris_ts < %s ORDER BY giris_ts DESC LIMIT 1)""",
+                    (ts, iz, d.get("devreden_id"), d["sube_id"], d["is_gunu"], ts))
+    gir = d.get("devralan_ustlen_ts") or ts
+    if d.get("devralan_id") and gir:
+        cur.execute("SELECT 1 FROM ey_yoklama WHERE personel_id=%s AND is_gunu=%s LIMIT 1", (d["devralan_id"], d["is_gunu"]))
+        if not cur.fetchone():
+            cur.execute("""INSERT INTO ey_yoklama (id, sube_id, personel_id, is_gunu, giris_ts, giris_mesafe_m, giris_muaf, giris_cihaz_id, istek_id, cikis_ts, cikis_tur, degistiren)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'gece_otomatik',%s) ON CONFLICT DO NOTHING""",
+                        ("yk-" + uuid.uuid4().hex[:16], d["sube_id"], d["devralan_id"], d["is_gunu"], gir, d.get("devralan_mesafe_m"),
+                         bool(d.get("devralan_muaf")), d.get("devralan_cihaz_id"), "dv-" + d["id"], gir, iz))
 
 
 def _devir_bitir(cur, d: dict, tuttu: bool, fark: list) -> None:
@@ -2069,6 +2153,8 @@ def devir_merkez_kapat(did: str, b: MerkezKapatBody, x_evvel_oturum: Optional[st
                 cikis_yaz(cur, d["devreden_id"], "devir", kim=f"merkez: {kim}", sube_id=d["sube_id"], yoklama_id=yk)
             if d["is_gunu"] == is_gunu() and d.get("devralan_id"):   # D12: kasa devralana geçti → vardiyası da başlar (yalnız bugünün devrinde)
                 _devralan_giris(cur, d)
+            elif d["is_gunu"] < is_gunu():
+                _eski_devir_yoklama(cur, d, f"merkez: {kim}")
         cur.execute("""UPDATE ey_devir SET durum='merkez_kapatti', merkez_sonuc=%s, merkez_kim=%s, merkez_aciklama=%s, olay_id=COALESCE(%s, olay_id)
                         WHERE id=%s""", (b.sonuc, kim, b.aciklama.strip()[:200], oid, did))
     return {"ok": True, "mesaj": "Merkez kapattı — " + ("devir sayıldı" if b.sonuc == "kapandi" else "iptal")}
@@ -2165,10 +2251,12 @@ def _bekleyen(cur, baglam: dict) -> list:
                         "alt": "Kapat: iptal ya da devir sayıldı — Personel › Devirler", "sayfa": "personel_devir", "dugme": "Aç"})
     cur.execute("SELECT DISTINCT personel_id FROM ey_cihaz WHERE durum='aktif' AND personel_id IS NOT NULL")
     _tel = {dict(x)["personel_id"] for x in cur.fetchall() or []}
-    n = sum(1 for p in tanim_listesi(cur, "ey_personel", ("gorev",), aktif=True) if not mudur_mu(p.get("gorev")) and p["id"] not in _tel)
+    from evvel_yeni_tanim_api import ayrildi_mi
+    n = sum(1 for p in tanim_listesi(cur, "ey_personel", ("gorev", "cikis"), aktif=True)
+            if not mudur_mu(p.get("gorev")) and p["id"] not in _tel and not ayrildi_mi(p.get("cikis"), bugun))
     if n:
         out.append({"tur": "yoklama_telefon_yok", "genel": True, "grup": "personel", "id": "telefon_yok", "tarih": bugun.isoformat(),
-                    "etiket": "📱 Telefon", "ad": f"{n} personelin telefonu bağlı değil", "alt": "Bağlantı linki üret — 1 Kasım'dan önce herkes",
+                    "etiket": "📱 Telefon", "ad": f"{n} personelin telefonu bağlı değil", "alt": "Bağlantı linki üret — telefonu bağlı olmayan QR okutamaz",
                     "sayfa": "personel_telefon", "dugme": "Telefonlar"})
     cur.execute("SELECT sube_id, durum FROM ey_cihaz WHERE sube_id IS NOT NULL AND durum IN ('onay','aktif')")
     _cz = {(dict(x)["sube_id"], dict(x)["durum"]) for x in cur.fetchall() or []}

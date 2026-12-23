@@ -37,7 +37,15 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
   // Fable S9: teslim kaydı / geri alma sonrası beklenen kartlar yeniden okunur (geri alınan teslimin kartı yeniden 'bekleniyor' olur)
   const teslimIzi = (d.teslimler_bugun || []).map((t) => t.id + (t.iptal ? ':x' : '')).join(',');
   useEffect(() => {
-    panelOku(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/siparisler`).then((r) => setBekl(r?.toptanci_beklenen || [])).catch(() => setBekl([]));
+    const al = () => panelOku(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/siparisler`).then((r) => {
+      const b = r?.toptanci_beklenen || [];
+      setBekl(b);
+      const acik = new Set(b.flatMap((g) => (g.kalemler || []).map((k) => k.yon_id)));   // taslakta kalmış, artık açık olmayan kart teslimi reddettiriyordu
+      setSecYon((o) => (o.every((x) => acik.has(x)) ? o : o.filter((x) => acik.has(x))));
+    }).catch(() => { /* okunamazsa eldeki kartlar durur — boşaltmak 'sipariş yok' gibi görünüyordu */ });
+    al();
+    const t = window.setInterval(() => { if (!document.hidden) al(); }, 60000);   // merkez gün içinde yeni sipariş yönlendirir
+    return () => window.clearInterval(t);
   }, [subeId, teslimIzi]);
   useEffect(() => {
     taslakYaz(anahtar, { adet, koli, toptanci, fatura, ftTutar, ftNo, not, istek, secYon });
@@ -63,6 +71,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
   const beklenenler = (bekl.find((g) => String(g.toptanci_id) === String(toptanci)) || {}).kalemler || [];
   const yonSec = (k, sec) => {   // kartı işaretle → beklenen adet listeye eklenir (personel gelen GERÇEK adede göre düzeltir); kaldır → düşer
     setSecYon((o) => (sec ? [...o, k.yon_id] : o.filter((x) => x !== k.yon_id)));
+    if (k.urun_id) setKoli((o) => { const x = { ...o }; delete x[k.urun_id]; return x; });   // koli kutusu eski adedi göndermesin
     if (k.urun_id) setAdet((o) => ({ ...o, [k.urun_id]: Math.max(0, Math.min(99999, (o[k.urun_id] || 0) + (sec ? k.adet : -k.adet))) }));
   };
   const temizle = () => {
@@ -104,7 +113,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
       setOnay(0); setPin(''); setKisi('');
       temizle();
       if (!r.kuru && r.teslim_id) setFoto({ teslim_id: r.teslim_id, toptanci: r.toptanci, fatura });   // E1: belgeyi telefonla çek
-      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'} · 📷 fatura fotoğrafı 1 Kasım'dan sonra` : (r.mesaj || 'Teslim kaydedildi'), !!r.kuru);
+      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : r.tekrar ? 'Bu teslim daha önce kaydedilmişti — ikinci kez yazılmadı' : (r.mesaj || 'Teslim kaydedildi'), !!(r.kuru || r.tekrar));
     } catch (e) {
       const t = panelHata(e, { setHata, pinSifirla: () => { setPin(''); setOnay(1); }, yeniIstekVer: () => setIstek(yeniIstek()) });
       if (t === 'farkli') { setOnay(0); setPin(''); }
@@ -148,7 +157,7 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
         {/* sağ sabit panel (eski): tedarikçi · özet · fatura · not · kaydet */}
         <div className="sp-kart sp-sayi-kart" style={{ display: 'grid', gap: 10, position: 'sticky', top: 0 }}>
           <label style={{ display: 'grid', gap: 4 }}><b>🚚 Tedarikçi *</b>
-            <select className="sp-in" style={{ fontSize: 16 }} value={toptanci} onChange={(e) => { setToptanci(e.target.value); setSecYon([]); setDisi(false); }} disabled={kapali}>
+            <select className="sp-in" style={{ fontSize: 16 }} value={toptanci} onChange={(e) => { beklenenler.filter((k) => secYon.includes(k.yon_id)).forEach((k) => yonSec(k, false)); setToptanci(e.target.value); setSecYon([]); setDisi(false); }} disabled={kapali}>
               <option value="">— seç —</option>
               {(d.toptancilar || []).map((t) => <option key={t.id} value={t.id}>{t.ad}{bekl.some((g) => String(g.toptanci_id) === String(t.id)) ? ' · 🛒 sipariş bekleniyor' : ''}</option>)}
             </select></label>
@@ -170,9 +179,9 @@ export default function TedarikciTeslim({ d, subeId, adaylar, kapali, bitti, sec
               {/* Z4 (sim 24 Eki): beklenen kart adedi doldurur; kurye kapıdayken gelen farklıysa BURADAN düzelt (kategoriye girmeden) */}
               {secili.map(([id, n]) => (
                 <div key={id} style={{ display: 'flex', gap: 8, fontSize: 14, alignItems: 'center' }}><span style={{ flex: 1 }}>{urunMap[id].ad}</span>
-                  <button type="button" className="sp-btn" style={{ minHeight: 64, minWidth: 64, padding: 0, fontSize: 24 }} disabled={kapali || n <= 1} onClick={() => ayar.art(id, -1)} aria-label={`${urunMap[id].ad} azalt`}>−</button>
+                  <button type="button" className="sp-btn" style={{ minHeight: 64, minWidth: 64, padding: 0, fontSize: 24 }} disabled={kapali || n <= 1} onClick={() => art(id, -1)} aria-label={`${urunMap[id].ad} azalt`}>−</button>
                   <b style={{ minWidth: 56, textAlign: 'center', fontSize: 22 }}>{n}</b>
-                  <button type="button" className="sp-btn" style={{ minHeight: 64, minWidth: 64, padding: 0, fontSize: 24 }} disabled={kapali} onClick={() => ayar.art(id, 1)} aria-label={`${urunMap[id].ad} artır`}>+</button>
+                  <button type="button" className="sp-btn" style={{ minHeight: 64, minWidth: 64, padding: 0, fontSize: 24 }} disabled={kapali} onClick={() => art(id, 1)} aria-label={`${urunMap[id].ad} artır`}>+</button>
                 </div>))}
             </>)}
           </div>

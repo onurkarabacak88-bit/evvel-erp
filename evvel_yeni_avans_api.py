@@ -26,9 +26,9 @@ import uuid
 from decimal import Decimal
 from datetime import date
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import merkez_aktor
-from evvel_yeni_cekirdek import aktor as _aktor, bekleyen_is_kaydet, bugun as _bugun, yeni_donem
+from evvel_yeni_cekirdek import bekleyen_is_kaydet, bugun as _bugun, yeni_donem
 
 router = APIRouter(prefix="/api/evvel-yeni/avans", tags=["evvel-yeni-avans"])
 log = logging.getLogger(__name__)
@@ -99,9 +99,11 @@ def avans_durumu(cur, personel_id: str, ay: Optional[str] = None) -> dict:
         from evvel_yeni_cekirdek import ay_gunu
         gun = ay_gunu(int(ay[:4]), int(ay[5:7]), 31)   # geçmiş ayın son günü — hak ediş o ayın tamamı
     t = avans_tavani(cur, str(personel_id), gun)
-    cur.execute("SELECT COALESCE(SUM(tutar),0) AS k FROM ey_avans_talep WHERE personel_id=%s AND donem=%s AND durum = ANY(%s)",
-                (str(personel_id), t["ay"], list(AKTIF)))
-    kul = int(dict(cur.fetchone())["k"] or 0)
+    cur.execute("""SELECT COALESCE(SUM(tutar) FILTER (WHERE durum <> 'odendi'),0) AS acik, COALESCE(SUM(tutar) FILTER (WHERE durum = 'odendi'),0) AS odendi
+                     FROM ey_avans_talep WHERE personel_id=%s AND donem=%s AND durum = ANY(%s)""", (str(personel_id), t["ay"], list(AKTIF)))
+    k_ = dict(cur.fetchone())
+    # 23 Ara: Ödeme formundan verilen avans talep defterinde yok → tavan onu görmüyor, kişi bir o kadar daha alabiliyordu. Verilen = Maaş'ın avans toplamı.
+    kul = max(int(k_["odendi"] or 0), int(t.get("avans_toplam") or 0)) + int(k_["acik"] or 0)
     cur.execute("""SELECT id, tutar, durum, yontem, talep_ts, sube_id FROM ey_avans_talep WHERE personel_id=%s AND durum IN ('talep','onaylandi')
                     ORDER BY talep_ts DESC LIMIT 1""", (str(personel_id),))
     ac = cur.fetchone()
@@ -143,6 +145,15 @@ def _onay_denetle(cur, t: dict) -> None:
         raise HTTPException(409, "Personel pasif — avans verilemez (talebi kapat ya da reddet)")
     if __import__("evvel_yeni_tanim_api").ayrildi_mi(p.get("cikis"), __import__("evvel_yeni_cekirdek").is_gunu()):   # Fable (S-B7 denetimi)
         raise HTTPException(409, "Personelin ayrılış tarihi geçti — avans verilemez (talebi kapat ya da reddet)")
+    bu_ay = __import__("evvel_yeni_cekirdek").is_gunu().strftime("%Y-%m")
+    if t["donem"] < bu_ay:   # 23 Ara: o ayın maaşı ödendi / onaylandıysa avans ondan düşülemez → bu ayın avansı olur
+        from evvel_yeni_maas_api import avans_tavani
+        from evvel_yeni_cekirdek import ay_gunu
+        g = avans_tavani(cur, str(t["personel_id"]), ay_gunu(int(t["donem"][:4]), int(t["donem"][5:7]), 31))
+        if g["maas_odendi"] or g["onay"]:
+            cur.execute("UPDATE ey_avans_talep SET donem=%s, not_=LEFT(CONCAT_WS(' · ', NULLIF(not_,''), %s), 200) WHERE id=%s",
+                        (bu_ay, f"{t['donem']} maaşı kapandı, {bu_ay} avansı oldu", t["id"]))
+            t["donem"] = bu_ay
     d = avans_durumu(cur, t["personel_id"], t["donem"])   # talebin AYI (önceki aydan bekleyen talep o ayın tavanına bakar)
     if d["kullanilan"] > d["tavan"]:
         raise HTTPException(409, f"Güncel avans tavanı {d['tavan'] / 100:,.0f} ₺ — bu ay talepler bunu aşıyor; reddet ya da tavan "
@@ -375,11 +386,7 @@ def kapat(aid: str, body: KapatBody, x_evvel_oturum: Optional[str] = Header(defa
     if aid.startswith("av-"):
         _karar(aid, "kapatildi", x_evvel_oturum, (body.not_ or "daha önce verildi")[:200], onceki=("talep", "onaylandi"))
         return {"ok": True, "mesaj": "Talep kapatıldı (para hareketi yok)"}
-    import avans_service as eski
-    with db() as (conn, cur):
-        kim = _aktor(cur, x_evvel_oturum)
-    eski.avans_iptal(aid, eski.AvansIptalModel(neden=f"Kapatıldı ({kim}): {(body.not_ or 'daha önce verildi')}"[:200]))
-    return {"ok": True, "mesaj": "Talep kapatıldı (para hareketi yok)"}
+    raise HTTPException(404, "Talep bulunamadı — sayfayı yenile")
 
 
 def _karar(aid: str, durum: str, jeton: Optional[str], notu: Optional[str] = None, onceki: tuple = ("talep",), **alan) -> dict:
@@ -425,7 +432,7 @@ def onayla(aid: str, body: OnayBody, x_evvel_oturum: Optional[str] = Header(defa
                 _t = cur.fetchone()
                 if not _t or dict(_t)["durum"] != "talep":
                     raise HTTPException(409, "Talep bulunamadı ya da karar verilmiş — sayfayı yenile")
-                _onay_denetle(cur, dict(_t))   # Codex P1: aktiflik + güncel tavan
+                _onay_denetle(cur, dict(_t))   # dönem değişirse kaydeder · Codex P1: aktiflik + güncel tavan
                 cur.execute("""UPDATE ey_avans_talep SET durum='onaylandi', karar_ts=NOW(), karar_kim=%s, yontem='elden', sube_id=%s
                                 WHERE id=%s""", (kim, str(body.sube_id), aid))
             return {"ok": True, "mesaj": "Avans onaylandı — şube panelinde 'teslim ettim' denince dükkân kasasından düşer"}
@@ -454,12 +461,7 @@ def onayla(aid: str, body: OnayBody, x_evvel_oturum: Optional[str] = Header(defa
             cur.execute("""UPDATE ey_avans_talep SET durum='odendi', karar_ts=NOW(), karar_kim=%s, yontem='havale', odeme_ref=%s
                             WHERE id=%s""", (kim, f"odeme_formu:{istek}", aid))
         return {"ok": True, "mesaj": "Avans havaleyle ödendi (bankadan düştü, maaştan mahsup edilir)"}
-    import avans_service as eski
-    with db() as (conn, cur):
-        kim = _aktor(cur, x_evvel_oturum)
-    eski.avans_onayla(aid, eski.AvansOnayModel(yontem=body.yontem, sube_id=body.sube_id if body.yontem == "elden" else None, onaylayan=kim))
-    return {"ok": True, "mesaj": "Avans havaleyle ödendi olarak işaretlendi (maaştan düşer)" if body.yontem == "havale"
-            else "Avans onaylandı — şube panelinden teslim edilince dükkân kasasından düşer"}
+    raise HTTPException(404, "Talep bulunamadı — sayfayı yenile")
 
 
 class SubeBody(BaseModel):
@@ -555,9 +557,7 @@ def reddet(aid: str, body: RedBody, x_evvel_oturum: Optional[str] = Header(defau
     if aid.startswith("av-"):
         _karar(aid, "reddedildi", x_evvel_oturum, (body.neden or "Merkez reddetti")[:200], onceki=("talep", "onaylandi"))
         return {"ok": True, "mesaj": "Talep reddedildi"}
-    import avans_service as eski
-    eski.avans_reddet(aid, eski.AvansRedModel(neden=(body.neden or "Merkez reddetti")[:200]))
-    return {"ok": True, "mesaj": "Talep reddedildi"}
+    raise HTTPException(404, "Talep bulunamadı — sayfayı yenile")
 
 
 # ✂️ 1 KASIM SON AKTARIM (manifest 'kesim', Maaş'tan ÖNCE) — (a) eski AÇIK talepler yeni deftere (Opus karar 5: 31 Eki gecesi, ilk

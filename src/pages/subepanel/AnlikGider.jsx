@@ -2,21 +2,25 @@
 // tutar · AÇIKLAMA ZORUNLU (para çıkışı adsız olamaz) · fiş/fatura alındı mı · QR'la içeride personel + PIN → kaydet.
 // Onay YOK (kayıt kesin; fiş kontrolü merkezde) · yalnız NAKİT (çekmeceden) · kasa uyarısı personele GÖSTERİLMEZ (kör sayım).
 // Sunucu: evvel_yeni_panel_api.gider_gir → olay 'gider' + Kasa dukkan_gideri_yaz (tek yazıcı). Gün kapalıyken girilmez.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../../utils/api';
-import { C, KisiPin, Modal, panelHata, tl, tutar, tutarNum, yeniIstek } from './ortak';
+import { C, KisiPin, Modal, panelHata, taslakKaldir, taslakOku, taslakYaz, tl, tutar, tutarNum, yeniIstek } from './ortak';
 
 export default function AnlikGider({ d, subeId, adaylar, kapali, kapat, bitti }) {
-  const [kat, setKat] = useState('');
-  const [tut, setTut] = useState('');
-  const [acik, setAcik] = useState('');
-  const [fis, setFis] = useState(null);
+  // yarım kalan form (istek kimliğiyle) bu bilgisayarda durur: pencere kapanıp açılınca aynı gider ikinci kez yazılmaz
+  const anahtar = `sp_taslak:${subeId}:gider`;
+  const [ilk] = useState(() => { const t = taslakOku(anahtar); return t && t.gun === d.gun ? t : {}; });
+  const [kat, setKat] = useState(ilk.kat || '');
+  const [tut, setTut] = useState(ilk.tut || '');
+  const [acik, setAcik] = useState(ilk.acik || '');
+  const [fis, setFis] = useState(ilk.fis ?? null);
   const [adim, setAdim] = useState(0);   // 0 form · 1 tek onay penceresi (özet + kişi + PIN)
   const [kisi, setKisi] = useState('');
   const [pin, setPin] = useState('');
-  const [istek, setIstek] = useState(yeniIstek);
+  const [istek, setIstek] = useState(() => ilk.istek || yeniIstek());
   const [mesgul, setMesgul] = useState(false);
   const [hata, setHata] = useState('');
+  useEffect(() => { if (tut || acik.trim() || kat.trim()) taslakYaz(anahtar, { gun: d.gun, kat, tut, acik, fis, istek }); else taslakKaldir(anahtar); }, [anahtar, d.gun, kat, tut, acik, fis, istek]);
   const devam = () => {
     setHata('');
     if (!(tutarNum(tut) > 0)) { setHata('Tutarı yaz'); return; }
@@ -31,6 +35,7 @@ export default function AnlikGider({ d, subeId, adaylar, kapali, kapat, bitti })
       const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/gider`, { method: 'POST', body: {
         personel_id: kisi, pin, istek_id: istek, istemci_gunu: d.gun, tutar: tutarNum(tut), aciklama: acik.trim(),
         kategori: kat.trim() || null, fis } });
+      taslakKaldir(anahtar);
       bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : (r.mesaj || 'Gider kaydedildi'), !!r.kuru);
     } catch (e) {
       const t = panelHata(e, { setHata, pinSifirla: () => { setPin(''); setAdim(1); }, yeniIstekVer: () => setIstek(yeniIstek()) });

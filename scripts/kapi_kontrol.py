@@ -65,6 +65,8 @@ def tanimsiz_ad(dosyalar: list[str]) -> list[str]:
         )
     except Exception as e:  # noqa: BLE001
         return [f"pyflakes calistirilamadi ({e}) — `pip install pyflakes`"]
+    if "No module named" in (p.stderr or ""):   # kurulu değilken "TEMIZ" demesin
+        return ["pyflakes kurulu değil — `pip install pyflakes`"]
     out = []
     for satir in (p.stdout or "").splitlines():
         d = satir.lower()
@@ -118,6 +120,35 @@ def _yalniz_anotasyonda(dosya: str, satir_no: int) -> bool:
             for k in range(a.lineno, (a.end_lineno or a.lineno) + 1):
                 anot_satirlari.add(k)
     return satir_no in anot_satirlari
+
+
+# ── 5) İZİNSİZ UÇ ────────────────────────────────────────────────────────────
+def izinsiz_uc(dosyalar: list[str]) -> list[str]:
+    """Her Evvel Yeni ucunun evvel_yeni_yetki sözlüğünde karşılığı olmalı. Yoksa izinler uygulanınca İZNİ OLAN kişi de giremez
+    (23 Ara denetimi: 12 uç böyleydi — ör. depo sayımı onayı). Yalnız kaynak okunur, sunucu çalıştırılmaz."""
+    os.environ.setdefault("DATABASE_URL", "postgresql://kapi-kontrol")
+    sys.path.insert(0, KOK)
+    from evvel_yeni_yetki import yol_anahtari
+    out = []
+    for dosya in dosyalar:
+        try:
+            agac = ast.parse(open(os.path.join(KOK, dosya), encoding="utf-8").read())
+        except Exception as e:  # noqa: BLE001
+            return [f"{dosya}: okunamadı ({e})"]
+        onek = {}
+        for n in ast.walk(agac):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and getattr(n.value.func, "id", "") == "APIRouter":
+                onek[getattr(n.targets[0], "id", "")] = next((k.value.value for k in n.value.keywords if k.arg == "prefix"), "")
+        for n in ast.walk(agac):
+            for d in getattr(n, "decorator_list", []):
+                f = getattr(d, "func", None)
+                if not (isinstance(f, ast.Attribute) and getattr(f.value, "id", "") in onek and f.attr in ("get", "post", "put", "patch", "delete")):
+                    continue
+                yol = onek[f.value.id] + (d.args[0].value if d.args else "")
+                ornek = yol.replace("{tur}", "sube") if "/tanim/{tur}" in yol else yol   # tür adları sözlükte tek tek yazılı
+                if not yol_anahtari(f.attr.upper(), _re.sub(r"\{[^}]+\}", "x1", ornek))[1]:
+                    out.append(f"{dosya}:{n.lineno} {f.attr.upper()} {yol} — yetki sözlüğünde yok")
+    return out
 
 
 # ── 2) ROTA GÖLGELENMESİ ────────────────────────────────────────────────────
@@ -306,6 +337,7 @@ def main() -> int:
         ("1. TANIMSIZ AD          ", tanimsiz_ad),
         ("2. ROTA GOLGELENMESI    ", rota_golgesi),
         ("4. SAVEPOINT KAPSAMI    ", savepoint_kapsami),
+        ("5. YETKISIZ UC          ", izinsiz_uc),
     ]
     print("KAPI KONTROL — %d dosya" % len(dosyalar))
     print("=" * 68)

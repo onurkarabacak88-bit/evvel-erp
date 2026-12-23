@@ -30,6 +30,7 @@ import AvansModulu, { AVANS_SAYFALAR } from './AvansModulu';
 import VardiyaModulu, { VARDIYA_SAYFALAR } from './VardiyaModulu';
 import MulkModulu, { MULK_SAYFALAR } from './MulkModulu';
 import UrunModulu, { URUN_SAYFALAR } from './UrunModulu';
+import BasvuruModulu, { BASVURU_SAYFALAR } from './BasvuruModulu';
 import YoklamaModulu, { YOKLAMA_SAYFALAR, YemekMolalari, Devirler } from './YoklamaModulu';
 
 // g(sekme, c): c = { onToast, onSekme, onVeri } — kabuğun modüllere verdiği ortak bağlantılar
@@ -46,6 +47,7 @@ export const MODULLER = [
   { mod: 'vardiya', bolum: 'maas', ad: 'Vardiya planı', ikon: '🗓️', sektor: 'genel', sayfalar: VARDIYA_SAYFALAR, g: (s, c) => <VardiyaModulu onToast={c.onToast} /> },
   { mod: 'yoklama', bolum: 'maas', ad: 'Yoklama', ikon: '📱', sektor: 'genel', sayfalar: YOKLAMA_SAYFALAR,
     g: (s, c) => (s === 'personel_mola' ? <YemekMolalari onToast={c.onToast} /> : s === 'personel_devir' ? <Devirler onToast={c.onToast} /> : <YoklamaModulu onToast={c.onToast} />) },
+  { mod: 'basvuru', bolum: 'maas', ad: 'İş başvuruları', ikon: '💼', sektor: 'genel', sayfalar: BASVURU_SAYFALAR, g: (s, c) => <BasvuruModulu onToast={c.onToast} onVeri={c.onVeri} /> },
   { mod: 'urun', bolum: 'tanim', ad: 'Ürünler', ikon: '📚', sektor: 'genel', sayfalar: URUN_SAYFALAR, g: (s, c) => <UrunModulu onToast={c.onToast} /> },
   { mod: 'fis', bolum: 'gider', ad: 'Anlık gider fiş kontrol', ikon: '🧾', sektor: 'genel', sayfalar: FIS_SAYFALAR, g: (s, c) => <FisModulu onToast={c.onToast} /> },
   { mod: 'odeme', ad: 'Ödeme', ikon: '🧾', sektor: 'genel', sayfalar: ODEME_SAYFALAR,

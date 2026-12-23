@@ -28,7 +28,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db
+from evvel_yeni_vt import db
 from evvel_yeni_cekirdek import aktor as _aktor, bekleyen_is_kaydet
 
 router = APIRouter(prefix="/api/evvel-yeni/urun", tags=["evvel-yeni-urun"])

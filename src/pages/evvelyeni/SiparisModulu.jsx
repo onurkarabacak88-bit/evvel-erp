@@ -316,7 +316,8 @@ export default function SiparisModulu({ onToast }) {
                     </div>
                   )}
                   {acik && k.eksik > 0 && (
-                    <div style={{ paddingLeft: 12 }}>
+                    <div style={{ paddingLeft: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {!form && !k.fark_bekliyor && duzenlenir && <Dugme kucuk ana disabled={mesgul[s.id]} onClick={() => { const t_ = String(k.oneri_kaynak || ''); yonSet(s, k, [...ys, { kaynak: t_.startsWith('toptanci:') ? t_ : '', adet: k.eksik }]); }}>Kalan {k.eksik} adedi yönlendir</Dugme>}
                       <Dugme kucuk disabled={mesgul[s.id]} onClick={async () => { const r = await sor({ soru: `${k.ad}: ${k.eksik} adet gelmedi — kalanı kapatıyoruz, neden?`, ipucu: 'ör. toptancıda yoktu, gerek kalmadı', giris: true, tamam: 'Kalanı kapat' }); if (r && r.trim()) is_(s.id, `kalem/${k.i}/eksik-kapat`, { surum: s.surum, sebep: r.trim() }, 'Kalan kapatıldı — eksikle kapandı'); }}>Kalanı kapat</Dugme>
                     </div>
                   )}
@@ -355,7 +356,7 @@ function ToptanciIletim({ s, acik, mesgul, is_ }) {
           <span style={{ flex: '1 1 200px' }}>🚚 <b>{t.ad}</b> · {t.kalem_sayi} kalem</span>
           {t.aktarildi
             ? <Cip tur="yesil">WhatsApp'a aktarıldı {t.aktarildi}{t.aktaran ? ` · ${t.aktaran}` : ''}</Cip>
-            : <Cip tur="sari">toptancıya henüz gönderilmedi</Cip>}
+            : <Cip tur="sari">{t.degisiklik ? 'değişiklik toptancıya yazılmadı' : 'toptancıya henüz gönderilmedi'}</Cip>}
           {acik && (t.wa_no
             ? <Dugme kucuk ana={!t.aktarildi} disabled={mesgul} onClick={() => {   /* Fable L6-109: tek öğe (a > button değil) */
                 // Fable L6-111: uzun siparişte (≈15+ kalem) wa.me bağlantısı sınırı aşabilir → metin panoya, WhatsApp yalnız numarayla açılır

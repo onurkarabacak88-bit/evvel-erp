@@ -388,9 +388,10 @@ function AvansKart({ kartli }) {
       {msj && <div style={{ color: msj.ok ? T.yesil : T.kirmizi, fontWeight: 700 }}>{msj.metin}</div>}
       {!d.acik && d.kullanilabilir > 0 && !ac && <button className="tq-btn tq-kucuk" onClick={() => setAc(true)}>Avans iste</button>}
       {ac && (<>
-        <input value={tut} onChange={(e) => setTut(e.target.value.replace(/[^\d,]/g, '').slice(0, 9))} placeholder="Tutar (₺)" inputMode="decimal" autoFocus style={GIRDI} />
+        <input value={tut} onChange={(e) => setTut(e.target.value.replace(/[^\d.,]/g, '').slice(0, 11))} placeholder="Tutar (₺)" inputMode="decimal" autoFocus style={GIRDI} />
         <input value={not} onChange={(e) => setNot(e.target.value.slice(0, 200))} placeholder="Not (isteğe bağlı)" style={GIRDI} />
-        <button className="tq-btn tq-ana" disabled={mesgul || !tut} onClick={gonder}>{mesgul ? 'Gönderiliyor…' : 'Talebi gönder'}</button>
+        {tut && <div className="tq-silik">{paraGecerli(tut) ? <>= <b>{tlYaz(sayiTR(tut, 0))}</b></> : 'Tutarı 1250,50 gibi yaz'}</div>}
+        <button className="tq-btn tq-ana" disabled={mesgul || !paraGecerli(tut)} onClick={gonder}>{mesgul ? 'Gönderiliyor…' : 'Talebi gönder'}</button>
         <button className="tq-btn tq-kucuk" disabled={mesgul} onClick={() => setAc(false)}>Vazgeç</button>
       </>)}
     </div>
@@ -491,7 +492,7 @@ function OnayIslem({ sube, jeton, onay }) {
             )}
             {!girisGerek && ozet.tur === 'kapanis' && (ben?.yapabilir || []).includes('cikis') && (<>
               <div className="tq-not">Kapanışı sen yapmıyorsan onaylama — yalnız çıkışını yap:</div>
-              <button className="tq-btn tq-kucuk" disabled={mesgul || !konumHazir} onClick={async () => { if (await sor({ soru: 'Kapanışı SEN yapmıyorsun — yalnız çıkışın yazılsın mı?', alt: 'Kapanışçı olarak kaydedilmezsin.', tamam: '🚪 Evet, yalnız çıkış', iptal: 'Vazgeç' })) yap('cikis'); }}>{yazi('cikis', '🚪 Sadece çıkış yap')}</button>
+              <button className="tq-btn tq-kucuk" disabled={mesgul || !(konumHazir || konum.durum === 'hata')} onClick={async () => { if (await sor({ soru: 'Kapanışı SEN yapmıyorsun — yalnız çıkışın yazılsın mı?', alt: 'Kapanışçı olarak kaydedilmezsin.', tamam: '🚪 Evet, yalnız çıkış', iptal: 'Vazgeç' })) yap('cikis'); }}>{yazi('cikis', '🚪 Sadece çıkış yap')}</button>
             </>)}
           </>)}
         </div>
@@ -527,6 +528,14 @@ function UrunSayimIslem({ oid }) {
   const zamanlayici = useRef({});
   const zincir = useRef({});    // ürün başına kayıtlar SIRAYLA (Codex L6: eski istek yeniyi ezmesin)
   const sonDeger = useRef({});
+  const bekleyen = useRef({});   // ağ hatasında gönderilemeyen kutu → yazıldığı an
+  const tekrarDene = useRef(() => {});
+  useEffect(() => {
+    const f = () => tekrarDene.current();
+    const t = window.setInterval(f, 8000);
+    window.addEventListener('online', f);
+    return () => { window.clearInterval(t); window.removeEventListener('online', f); };
+  }, []);
   const [bitiriliyor, setBitiriliyor] = useState(false);   // Bitir'den önce bekleyen kayıtlar gönderilirken kutular kilitli
   const yol = `/api/evvel-yeni/panel/onay/${encodeURIComponent(oid)}/urun-sayim`;
   const yukle = useCallback(() => {
@@ -545,24 +554,35 @@ function UrunSayimIslem({ oid }) {
     catch (e) { setIsHata(agMesaji(e, 'Üstlenilemedi')); }
     setMesgul(false);
   };
-  const gonderSatir = async (uid, v) => {
+  const gonderSatir = async (uid, v, an) => {
     try {
       const u = (b?.urunler || []).find((z) => z.id === uid);
       if (miktarBozuk(u, v)) { setKayit((o) => ({ ...o, [uid]: 'hata' })); setIsHata(`${u?.ad}: yalnız tam sayı yaz`); return false; }
       const p = miktarParca(u, v);   // adım 181: birimli; sunucu çevirir (tam değilse burada hata döner)
-      const x = await imzaliJson('telefon', 'POST', `${yol}/satir`, p ? { urun_id: uid, miktar: p } : { urun_id: uid, sayilan: null });
+      const x = await imzaliJson('telefon', 'POST', `${yol}/satir`, { urun_id: uid, ...(p ? { miktar: p } : { sayilan: null }), once_sn: Math.max(0, Math.round((Date.now() - an) / 1000)) });   // yazıldığı an: fark o andaki stoğa göre
       setB((o) => (o ? { ...o, dolu: x.dolu } : o));
       if (sonDeger.current[uid] === v) setKayit((o) => { const n = { ...o }; delete n[uid]; return n; });   // yenisi bekliyorsa işaret kalır
       return true;
     } catch (e) {
       setKayit((o) => ({ ...o, [uid]: 'hata' }));
+      if (!e?.status || e.status >= 500) {   // ağ koptu: yazılan kaybolmaz, bağlantı gelince kendiliğinden gider
+        if (sonDeger.current[uid] === v) bekleyen.current[uid] = an;
+        setIsHata('İnternet yok — yazdıkların telefonda duruyor, bağlantı gelince kendiliğinden kaydedilecek');
+        return false;
+      }
       setIsHata(agMesaji(e, 'Kaydedilemedi — tekrar yaz'));
       if (e?.status === 409) yukle();   // başkası devraldı / sayım kapandı
       return false;
     }
   };
-  const kuyruga = (uid, v) => {
-    zincir.current[uid] = (zincir.current[uid] || Promise.resolve()).then(() => gonderSatir(uid, v));
+  tekrarDene.current = () => {
+    const l = Object.entries(bekleyen.current); bekleyen.current = {};
+    if (!l.length) return;
+    Promise.all(l.map(([uid, an]) => kuyruga(uid, sonDeger.current[uid], an))).then((s) => { if (s.every((x) => x !== false)) setIsHata(''); });
+  };
+  const kuyruga = (uid, v, an = Date.now()) => {
+    delete bekleyen.current[uid];
+    zincir.current[uid] = (zincir.current[uid] || Promise.resolve()).then(() => gonderSatir(uid, v, an));
     return zincir.current[uid];
   };
   const yaz = (uid, d) => {
@@ -575,6 +595,7 @@ function UrunSayimIslem({ oid }) {
   };
   const hepsiniGonder = async () => {   // bekleyen kutuları hemen gönder + bütün kayıtları bekle
     Object.entries(zamanlayici.current).forEach(([uid, tm]) => { window.clearTimeout(tm); delete zamanlayici.current[uid]; kuyruga(uid, sonDeger.current[uid]); });
+    Object.entries(bekleyen.current).forEach(([uid, an]) => kuyruga(uid, sonDeger.current[uid], an));
     const sonuc = await Promise.all(Object.values(zincir.current));
     return sonuc.every((x) => x !== false);
   };
@@ -711,9 +732,9 @@ function FaturaCek({ sube, tid }) {
   const [mesgul, setMesgul] = useState(false);
   const [eklenen, setEklenen] = useState([]);
   const yol = `/api/evvel-yeni/toptanci/teslim/${encodeURIComponent(tid)}/belge-telefon`;
-  const yukle = useCallback(() => {
+  const yukle = useCallback((temizle = true) => {
     if (!bagli) return;
-    setHata('');
+    if (temizle) setHata('');
     imzaliJson('telefon', 'GET', `${yol}?sube=${encodeURIComponent(sube)}`).then(setOzet)
       .catch((e) => setHata(agMesaji(e, 'Okunamadı')));
   }, [bagli, yol, sube]);
@@ -724,6 +745,7 @@ function FaturaCek({ sube, tid }) {
     e.target.value = '';
     if (!dosyalar.length || mesgul) return;
     setMesgul(true); setHata('');
+    let oldu = true;
     for (const f of dosyalar) {
       try {
         const veri = await kucult(f);
@@ -731,11 +753,12 @@ function FaturaCek({ sube, tid }) {
         setEklenen((o) => [...o, r.mesaj || 'Sayfa eklendi']);
       } catch (er) {
         setHata(er instanceof TypeError ? 'İnternet yok — bağlantı gelince tekrar çek' : (er?.message || 'Yüklenemedi'));
+        oldu = false;   // hata ekranda kalsın (liste tazelenirken siliniyordu)
         break;
       }
     }
     setMesgul(false);
-    yukle();
+    yukle(oldu);
   };
   const dolu = ozet && ozet.belge_sayi >= ozet.max;
   return (
@@ -989,18 +1012,22 @@ function SimdiKart({ ben, simdi }) {
 // ── 💰 TAHMİNİ HAK EDİŞ (T4 · sahip 21 Eki K1 + 30 Eki "1 Kasım'dan itibaren doğru gösterilsin"): Maaşlar ekranıyla AYNI hesap
 // (sunucu Maaş kisi_ozet) — yalnız kendi rakamı; tam zamanlıda taban (gün oranı) + yemek, yarı zamanlıda saat × ücret. Ay sonunda kesinleşir.
 const AY_ADI = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
-function HakEdisKart() {
+function HakEdisKart({ gecen = false }) {
   const [d, setD] = useState(null);
+  const [acik, setAcik] = useState(false);
   // Codex L6: ekrana dönünce ve 5 dk'da bir yenilenir; ağ hatasında son bilinen rakam kalır (kart kaybolmaz)
   useEffect(() => {
-    const al = () => imzaliJson('telefon', 'GET', '/api/evvel-yeni/yoklama/hakedis').then(setD).catch(() => {});
+    const al = () => imzaliJson('telefon', 'GET', `/api/evvel-yeni/yoklama/hakedis${gecen ? '?ay=gecen' : ''}`).then(setD).catch(() => {});
     al();
     const zm = setInterval(al, 5 * 60 * 1000);
     const gor = () => { if (document.visibilityState === 'visible') al(); };
     document.addEventListener('visibilitychange', gor);
     return () => { clearInterval(zm); document.removeEventListener('visibilitychange', gor); };
-  }, []);
+  }, [gecen]);
   if (!d || d.yok) return null;
+  if (gecen && (d.kapali || !acik)) return d.kapali ? null : (
+    <button className="tq-btn tq-kucuk" onClick={() => setAcik(true)}>{AY_ADI[Number(String(d.ay).slice(5, 7)) - 1]} hak edişini göster</button>
+  );
   if (d.kapali) return <div className="tq-kart"><b>💰 Hak edişin</b><div className="tq-silik">{d.kapali}</div></div>;
   const para = (x) => tlYaz(x, 2);
   const ayAd = AY_ADI[Number(String(d.ay).slice(5, 7)) - 1] || d.ay;
@@ -1008,7 +1035,7 @@ function HakEdisKart() {
   return (
     <div className="tq-kart" style={{ display: 'grid', gap: 8 }}>
       <div className="tq-silik" style={{ letterSpacing: 1 }}>{ayAd.toLocaleUpperCase('tr')} · {d.onay ? 'ONAYLANDI ✓' : 'TAHMİNİ'}</div>
-      {!d.onay && <div style={{ fontSize: 17 }}>Bugün <b style={{ color: T.yesil }}>{para(d.bugun || 0)}</b> hak kazandın</div>}
+      {!d.onay && !gecen && <div style={{ fontSize: 17 }}>Bugün <b style={{ color: T.yesil }}>{para(d.bugun || 0)}</b> hak kazandın</div>}
       <div className="tq-silik">Toplam hak ettiğin tutar</div>
       <b style={{ fontSize: 30, fontFamily: "'Fraunces', serif", marginTop: -6 }}>{para(d.hak_edis)}</b>
       {d.yemek_kaybi > 0 && (   // sahip 30 Eki: "kazanamadığın hak" — kesinti / ceza dili yok, renk nötr (Fable L4b)
@@ -1017,7 +1044,7 @@ function HakEdisKart() {
           {d.yemek_dusen_sayi > 0 && <div className="tq-silik">{d.yemek_dusen_sayi} gün yemek hakkı oluşmadı</div>}
         </div>
       )}
-      <div className="tq-not">{d.onay ? 'Bu ayın hak edişi onaylandı.' : 'Her gün güncellenir, ay sonunda kesinleşir.'}</div>
+      <div className="tq-not">{d.onay ? 'Bu ayın hak edişi onaylandı.' : gecen ? 'Henüz onaylanmadı — merkez onaylayınca kesinleşir.' : 'Her gün güncellenir, ay sonunda kesinleşir.'}</div>
       <div style={{ background: T.yuzey, border: `1px solid ${T.kenar}`, borderRadius: 12, padding: '10px 12px', display: 'grid', gap: 4 }}>
         {(d.kalemler || []).map((k, i) => (
           <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14 }}>
@@ -1042,10 +1069,31 @@ function HakEdisKart() {
   );
 }
 
+// 🗓 Yayınlanan vardiyalarım (bugün + 13 gün)
+function VardiyamKart() {
+  const [d, setD] = useState(null);
+  useEffect(() => { imzaliJson('telefon', 'GET', '/api/evvel-yeni/yoklama/vardiyam').then(setD).catch(() => {}); }, []);
+  if (!d || !(d.gunler || []).length) return null;
+  const G = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+  return (
+    <div className="tq-kart" style={{ display: 'grid', gap: 2 }}>
+      <b>🗓 Vardiyaların</b>
+      {d.gunler.map((x, i) => (
+        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 15, padding: '6px 0', borderTop: i ? `1px solid ${T.kenar}` : 'none', fontWeight: x.gun === d.bugun ? 700 : 400 }}>
+          <span>{x.gun === d.bugun ? 'Bugün' : `${x.gun.slice(8, 10)}.${x.gun.slice(5, 7)} ${G[new Date(`${x.gun}T12:00:00`).getDay()]}`}</span>
+          <span style={{ textAlign: 'right' }}>{x.izin ? 'İzinli' : <>{x.bas}–{x.bit} <span style={{ color: T.metin2, fontWeight: 400 }}>· {x.sube}</span></>}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function BenSekme({ ben }) {
   return (
     <>
+      <VardiyamKart />
       <HakEdisKart />
+      <HakEdisKart gecen />
       <AvansKart kartli />
       <div className="tq-kart">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1212,7 +1260,7 @@ function DevirIslem({ sube, jeton, did }) {
   );
   const kendiOzet = (
     <div style={{ background: T.yuzey, border: `1px solid ${T.kenar}`, borderRadius: 12, padding: '12px 14px', display: 'grid', gap: 4 }}>
-      <div style={{ fontSize: 18, fontWeight: 800 }}>💰 Kasa: {tl(sayiTR(f.kasa || '0', 0))}</div>
+      <div style={{ fontSize: 18, fontWeight: 800 }}>💰 Kasa: {tl(sayiTR(f.kasa || '0', 0) || 0)}</div>
       <div>🥤 {kalemYazi(liste.bardak.map((u) => ({ ad: u.ad, sayilan: f.s[u.id] })))}</div>
       <div>📦 {kalemYazi(liste.urun.map((u) => ({ ad: u.ad, sayilan: f.s[u.id] })))}</div>
       <div>🍰 Pasta: {f.pasta === '' ? '—' : f.pasta}</div>
@@ -1292,7 +1340,7 @@ function DevirIslem({ sube, jeton, did }) {
               {gAdim === 1 && (<>
                 <b>💰 Kasadaki nakit (₺)</b>
                 <div className="tq-not">Kasadaki bütün nakdi say ve yaz.</div>   {/* G55 */}
-                <input style={GIRDI} inputMode="decimal" placeholder="0" value={f.kasa} onChange={(e) => setF((o) => ({ ...o, kasa: e.target.value.replace(/[^\d,]/g, '').slice(0, 11) }))} />
+                <input style={GIRDI} inputMode="decimal" placeholder="0" value={f.kasa} onChange={(e) => setF((o) => ({ ...o, kasa: e.target.value.replace(/[^\d.,]/g, '').slice(0, 12) }))} />
               </>)}
               {gAdim === 2 && (<><b>🥤 Bardaklar</b>{bardakSor.map(sayiKutu)}</>)}
               {gAdim === 3 && (<><b>📦 Ürünler</b>{urunSor.map(sayiKutu)}</>)}

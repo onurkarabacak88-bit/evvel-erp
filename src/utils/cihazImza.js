@@ -79,13 +79,19 @@ export async function cihazBagla(davet, etiket) {
   let anahtar = null;
   let kayitli = false;
   try {
-    anahtar = await anahtarUret();
-    if (anahtar) { await idbYaz('anahtar:_yeni', anahtar); kayitli = true; }   // IndexedDB çalışıyor mu? (çıkarılamaz anahtar sadece burada yaşar)
+    // Yarım kalmış bağlama (cevap gelmedi) aynı linkle yeniden denenirse AYNI anahtar gider — sunucu "zaten bağlandın" diye tanır
+    const yarim = await idbOku('anahtar:_yeni').catch(() => null);
+    anahtar = yarim && yarim.davet === davet ? yarim : await anahtarUret();
+    if (anahtar) { anahtar = { ...anahtar, davet }; await idbYaz('anahtar:_yeni', anahtar); kayitli = true; }   // IndexedDB çalışıyor mu? (çıkarılamaz anahtar sadece burada yaşar)
   } catch { kayitli = false; }
   const govde = { davet, etiket: (etiket || '').slice(0, 60) || null };
   let jeton = '';
   if (anahtar && kayitli) govde.acik_anahtar = anahtar.acik;
-  else { jeton = rastgele(24); govde.jeton = jeton; }   // zayıf bağ (48 karakter)
+  else {   // zayıf bağ (48 karakter)
+    const [d0, j0] = lsOku('ey_yarim_bag').split('|');
+    jeton = d0 === davet && j0 ? j0 : rastgele(24);
+    lsYaz('ey_yarim_bag', `${davet}|${jeton}`); govde.jeton = jeton;
+  }
   const varTur = cihazId('telefon') ? 'telefon' : cihazId('tablet') ? 'tablet' : '';   // IS 5bs: mevcut bağ varsa onunla imzala
   let r = null;
   if (varTur) {
@@ -95,8 +101,8 @@ export async function cihazBagla(davet, etiket) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(_mesaj(d.detail) || 'Bağlanamadı'); e.status = r.status; throw e; }
   const tur = d.tur || 'telefon';
-  if (anahtar && kayitli) { await idbYaz(`anahtar:${tur}`, anahtar); try { await idbSil('anahtar:_yeni'); } catch { /* yok */ } }
-  else lsYaz(jetonAnahtari(tur), jeton);
+  if (anahtar && kayitli) { await idbYaz(`anahtar:${tur}`, { ozel: anahtar.ozel, acik: anahtar.acik }); try { await idbSil('anahtar:_yeni'); } catch { /* yok */ } }
+  else { lsYaz(jetonAnahtari(tur), jeton); lsSil('ey_yarim_bag'); }
   lsYaz(kimlikAnahtari(tur), d.cihaz_id);
   try { window.navigator.storage?.persist?.(); } catch { /* yok */ }   // tarayıcı yer açarken bağlantıyı silmesin
   return d;

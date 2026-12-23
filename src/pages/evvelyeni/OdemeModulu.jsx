@@ -88,10 +88,15 @@ export default function OdemeModulu({ onToast, gorunum }) {
   }, [L]);
 
   const set = (k, v) => { setBenzer(false); setF((x) => ({ ...x, [k]: v })); };
+  // konu değişince ait olduğu ay: SGK önceki ayın primidir; SGK'dan başka konuya dönünce ay bu aya geri gelir (kira geçen aya yazılıyordu)
+  const konuAyi = (x, kod) => (kod === 'sgk' && x.ait_ay === ayBugun() ? ayKaydir(ayTR(), -1)
+    : kod !== 'sgk' && x.konu === 'sgk' && x.ait_ay === ayKaydir(ayTR(), -1) ? ayBugun() : x.ait_ay);
+  const pdNo = useRef(0);   // hızlı kişi değişiminde önceki kişinin geç gelen cevabı yenisinin üstüne yazmasın
   const pdYukle = useCallback(() => {
+    const no = ++pdNo.current;
     setPd(null); setUcretDuz(null);
     if (f.konu !== 'personel' || !f.personel_id || !f.ait_ay) return;
-    api(`/evvel-yeni/odeme/personel-durum?personel_id=${encodeURIComponent(f.personel_id)}&ay=${f.ait_ay}`).then(setPd).catch(() => {});
+    api(`/evvel-yeni/odeme/personel-durum?personel_id=${encodeURIComponent(f.personel_id)}&ay=${f.ait_ay}`).then((d) => { if (no === pdNo.current) setPd(d); }).catch(() => {});
   }, [f.konu, f.personel_id, f.ait_ay]);
   useEffect(() => { pdYukle(); }, [pdYukle]);
   // Sahip: "tutar alanı kendiliğinden dolsun ama düzeltme serbest olsun" — ilk satır boşsa ya da
@@ -194,7 +199,7 @@ export default function OdemeModulu({ onToast, gorunum }) {
           <div style={{ ...etiketStil, marginBottom: 8 }}>1 · Ne için ödendi?</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {L.konular.map((k) => (
-              <button key={k.kod} type="button" onClick={() => { setBenzer(false); setF((x) => ({ konu: k.kod, tarih: x.tarih, ait_ay: k.kod === 'sgk' && x.ait_ay === ayBugun() ? ayKaydir(ayTR(), -1) : x.ait_ay, istek_id: x.istek_id,   /* SGK = önceki ayın primi (Fable L4b) */
+              <button key={k.kod} type="button" onClick={() => { setBenzer(false); setF((x) => ({ konu: k.kod, tarih: x.tarih, ait_ay: konuAyi(x, k.kod), istek_id: x.istek_id,   /* SGK = önceki ayın primi (Fable L4b) */
                 parcalar: ['kart_borcu', 'personel'].includes(k.kod) ? x.parcalar.map((q) => (q.yontem === 'kart' ? { ...q, yontem: 'nakit', kart_id: '' } : q)) : x.parcalar })); }} style={{
                 padding: '10px 16px', borderRadius: 12, font: 'inherit', fontSize: 15, fontWeight: 600, cursor: 'pointer',
                 border: `1px solid ${f.konu === k.kod ? 'var(--pi-accent)' : 'var(--pi-line)'}`,
@@ -328,7 +333,7 @@ export default function OdemeModulu({ onToast, gorunum }) {
             )}
             {f.konu === 'personel' && (
               <div style={{ fontSize: 12, color: R.not }}>SGK ya da vergi mi ödüyorsun?{' '}
-                {[['sgk', 'SGK'], ['vergi', 'Vergi']].map(([k, a]) => <button key={k} type="button" onClick={() => set('konu', k)} style={{ border: 'none', background: 'none', color: 'var(--pi-accent)', cursor: 'pointer', font: 'inherit', fontSize: 12, padding: '0 6px 0 0', textDecoration: 'underline' }}>{a}'den gir →</button>)}</div>
+                {[['sgk', 'SGK'], ['vergi', 'Vergi']].map(([k, a]) => <button key={k} type="button" onClick={() => { setBenzer(false); setF((x) => ({ ...x, konu: k, ait_ay: konuAyi(x, k) })); }} style={{ border: 'none', background: 'none', color: 'var(--pi-accent)', cursor: 'pointer', font: 'inherit', fontSize: 12, padding: '0 6px 0 0', textDecoration: 'underline' }}>{a}'den gir →</button>)}</div>
             )}
             {(f.konu === 'vergi' || f.konu === 'sgk') && (<>
               {f.konu === 'vergi' && <Etiket ad="Vergi türü"><select style={alan} value={f.vergi_turu || ''} onChange={(e) => set('vergi_turu', e.target.value)}>
@@ -445,7 +450,7 @@ export default function OdemeModulu({ onToast, gorunum }) {
                   </td>
                 </tr>
               ))}
-              {liste && !gosterilen.length && <tr><td colSpan={8} style={{ textAlign: 'center', color: R.not }}>{tumAy ? 'Bu ay ödeme yok.' : 'Bu gün ödeme yok.'}</td></tr>}
+              {liste && !gosterilen.length && <tr><td colSpan={8} style={{ textAlign: 'center', color: R.not }}>{liste.hata ? <span style={{ color: R.kirmizi }}>Ödemeler okunamadı. <Dugme kucuk onClick={listeYukle}>Tekrar dene</Dugme></span> : tumAy ? 'Bu ay ödeme yok.' : 'Bu gün ödeme yok.'}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -529,7 +534,7 @@ export function PatronHarcama() {
             </button>
           ))}
           <div style={{ ...kart, padding: 12, background: 'var(--pi-accent-soft)' }}>
-            <div style={{ fontSize: 12.5, color: R.not }}>Bu ay toplam</div>
+            <div style={{ fontSize: 12.5, color: R.not }}>Bu ay toplam (kart borcu hariç)</div>
             <div style={{ ...num, fontSize: 22, fontWeight: 800 }}>{fmt(v.toplam)} ₺</div>
           </div>
         </div>

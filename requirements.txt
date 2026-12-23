@@ -1,15 +1,10 @@
-fastapi
-uvicorn
-python-dotenv
-psycopg2-binary
-pydantic
-openpyxl
-python-multipart
-openai>=1.40.0
-anthropic>=0.40.0
-pillow
-qrcode
-requests
-pdfplumber
-pymupdf
-cryptography
+# Sürümler sabit: her yayında aynı paketler kurulur (sessiz kırılma olmaz). Yükseltme = burada değiştir + sına.
+fastapi==0.168.4
+starlette==1.11.2
+uvicorn==0.58.0
+pydantic==2.14.4
+psycopg2-binary==2.9.13
+pymupdf==2.3
+cryptography==51.0.1
+qrcode==8.3.1
+pillow==13.0.0

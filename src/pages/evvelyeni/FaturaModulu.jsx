@@ -11,6 +11,7 @@ export const FATURA_SAYFALAR = [{ id: 'fatura_dagit', ad: 'Faturaları dağıt',
 const alan = { ...ALAN, minWidth: 0 };   // temel stil KasaModulu ALAN (T4-15)
 
 export default function FaturaModulu({ onToast }) {
+  const [subeAd, setSubeAd] = useState({});   // kapalı şubeler dahil ad
   const [kartlar, setKartlar] = useState([]);
   const [kartId, setKartId] = useState('');
   const [v, setV] = useState(null);           // /oku sonucu
@@ -27,7 +28,7 @@ export default function FaturaModulu({ onToast }) {
   const unut = async (k) => { try { await api(`/evvel-yeni/fatura/kural-sil?kart_id=${encodeURIComponent(k.kart_id)}&anahtar=${encodeURIComponent(k.anahtar)}`, { method: 'POST' }); kuralYukle(); } catch (e) { setHata(e?.message || 'Silinemedi'); } };
 
   useEffect(() => {
-    api('/evvel-yeni/odeme/listeler').then((d) => setKartlar(d?.kartlar || [])).catch(() => setHata('Kartlar okunamadı'));
+    api('/evvel-yeni/odeme/listeler').then((d) => { setKartlar(d?.kartlar || []); setSubeAd(d?.sube_adlari || {}); }).catch(() => setHata('Kartlar okunamadı'));
   }, []);
 
   const oku = async (govde, sonucuKoru) => {
@@ -38,7 +39,7 @@ export default function FaturaModulu({ onToast }) {
       if (n !== istekNo.current) return;
       setV(d);
       const s = {};
-      d.satirlar.forEach((x) => { s[x.id] = { hedef: x.durum === 'yeni' ? (x.oneri || '') : '', fatura_turu: x.fatura_turu }; });
+      d.satirlar.forEach((x) => { s[x.id] = { hedef: x.durum === 'yeni' && (!x.oneri || x.oneri === 'yoksay' || x.oneri.startsWith('patron:') || d.subeler.some((b) => b.id === x.oneri)) ? (x.oneri || '') : '', fatura_turu: x.fatura_turu }; });
       setSec(s);
     } catch (e) { setHata(e?.message || 'Ekstre okunamadı'); setV(null); }
     setMesgul(false);
@@ -65,6 +66,7 @@ export default function FaturaModulu({ onToast }) {
   };
 
   const yeni = v ? v.satirlar.filter((x) => x.durum === 'yeni') : [];
+  const yoksay = yeni.filter((x) => sec[x.id]?.hedef === 'yoksay').length;
   const secili = yeni.filter((x) => sec[x.id]?.hedef && sec[x.id].hedef !== 'yoksay');
   return (
     <div className="pi" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -104,7 +106,7 @@ export default function FaturaModulu({ onToast }) {
               <span style={{ flex: '1 1 260px' }}>{k.anahtar.startsWith('no:') ? `abone no ${k.anahtar.slice(3)}` : `"${k.anahtar.slice(3)}"`}
                 <span style={{ color: R.not }}> · {k.ornek}</span></span>
               <span>{k.belirsiz ? <Cip tur="sari">birden çok şube — her ay sorulur</Cip> : k.hedef === 'yoksay' ? <Cip>yok sayılıyor</Cip>
-                : <b>{(v?.subeler || []).find((b) => b.id === k.hedef)?.ad || k.hedef}</b>}</span>
+                : <b>{subeAd[k.hedef] || k.hedef}</b>}</span>
               <Dugme kucuk onClick={() => unut(k)}>Unut</Dugme>
             </div>
           ))}
@@ -116,7 +118,7 @@ export default function FaturaModulu({ onToast }) {
             <div style={etiketStil}>{v.kart.ad} · {v.satirlar.length} fatura satırı</div>
             <span style={{ fontSize: 12.5, color: R.not }}>{v.diger_sayi} satır fatura değil (dokunulmadı)</span>
             <span style={{ marginLeft: 'auto' }}>
-              <Dugme ana disabled={mesgul || !secili.length} onClick={kaydet}>{secili.length} faturayı kaydet · {fmt(secili.reduce((t, x) => t + x.tutar, 0))} ₺</Dugme>
+              <Dugme ana disabled={mesgul || !(secili.length || yoksay)} onClick={kaydet}>{secili.length ? <>{secili.length} faturayı kaydet · {fmt(secili.reduce((t, x) => t + x.tutar, 0))} ₺</> : `${yoksay} satırı yok say`}</Dugme>
             </span>
           </div>
           {v.satirlar.length === 0 && <div style={{ color: R.not }}>Bu ekstrede fatura satırı bulunamadı.</div>}
@@ -131,6 +133,7 @@ export default function FaturaModulu({ onToast }) {
                   {x.durum === 'girilmis' && <Cip tur="yesil">zaten girilmiş</Cip>}
                   {x.durum === 'gelecek' && <Cip tur="sari">ileri tarihli</Cip>}
                   {x.durum === 'donem_oncesi' && <Cip>Evvel Yeni öncesi — yazılmaz</Cip>}
+                  {(x.baska_tutar || []).length > 0 && x.durum === 'yeni' && <Cip tur="sari">satırda başka tutar da var: {x.baska_tutar.join(' · ')} — kontrol et</Cip>}
                   {x.benzer && <Cip tur="sari" >benzer kayıt var: {x.benzer}</Cip>}
                   {x.kesin && x.durum === 'yeni' && <Cip tur="yesil">numaradan</Cip>}
                   {!x.kesin && x.oneri && x.durum === 'yeni' && <Cip tur="sari">geçen aydan</Cip>}

@@ -22,16 +22,7 @@ function GunNoktasi({ ad, veri, varsayilan, son }) {
   );
 }
 
-function Cip({ ad, deger, onClick }) {
-  const aktif = typeof deger === 'number' && deger > 0;
-  return (
-    <button type="button" className="sp-cip" onClick={onClick} style={aktif ? { borderColor: C.sari, color: C.sari } : undefined}>
-      {ad} <b style={{ color: aktif ? C.sari : C.yazi }}>{deger ?? '—'}</b>
-    </button>
-  );
-}
-
-export default function AnaSayfa({ d, yok, tabletVar, kapali, ac, setQrBuyuk, setMolaQr, bilgi, avansTeslim }) {
+export default function AnaSayfa({ d, yok, tabletVar, kapali, ac, setQrBuyuk, setMolaQr, avansTeslim }) {
   const cizgi = d.gun_cizgisi || {};
   return (
     <div style={{ display: 'grid', gap: 12, alignContent: 'start' }}>
@@ -106,17 +97,10 @@ export default function AnaSayfa({ d, yok, tabletVar, kapali, ac, setQrBuyuk, se
         </div>
       )}
 
-      {/* ③ DURUM ÇİPLERİ — kaynak Evvel Yeni'de henüz yoksa "—" (0 yanlış bilgi olur; gizlemek düzeni bozar) */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <Cip ad="📦 Bekleyen Sipariş" deger={d.cipler?.bekleyen_siparis} onClick={() => bilgi('Sipariş takip ekranı kendi basamağında açılacak')} />
-        <Cip ad="📩 Merkez Mesajı" deger={d.cipler?.merkez_mesaji} onClick={() => bilgi('Mesajlar kendi basamağında açılacak')} />
-      </div>
-
-      {/* ④ SİPARİŞ RED LİSTESİ · ⑤ MERKEZ MESAJLARI · ⑥ SON TESLİM / KABUL — kutular yerinde */}
+      {/* ④ SİPARİŞ RED LİSTESİ · ⑥ SON TESLİM / KABUL (23 Ara: arkasında veri olmayan 'Bekleyen sipariş —' ve 'Merkez mesajı —' kutuları kaldırıldı) */}
       <div className="sp-kart" style={(d.siparis_red || []).length ? { borderColor: C.kirmizi } : undefined}><b>🚫 Reddedilen sipariş talepleri</b>
         {(d.siparis_red || []).length === 0 && <div style={{ color: C.soluk, marginTop: 6 }}>Reddedilen talep yok.</div>}
         {(d.siparis_red || []).map((r, i) => <div key={i} style={{ color: C.soluk, padding: '4px 0' }}>{/^\d{4}-\d{2}-\d{2}/.test(r.tarih || '') ? `${r.tarih.slice(8, 10)}.${r.tarih.slice(5, 7)}` : r.tarih} · {r.mesaj}</div>)}</div>
-      <div className="sp-kart"><b>📩 Merkez Mesajları</b><div style={{ color: C.soluk, marginTop: 6 }}>{(d.mesajlar || []).length ? `${d.mesajlar.length} okunmamış mesaj` : 'Henüz mesaj yok.'}</div></div>
       <div className="sp-kart"><b>📦 Son Teslim / Kabul</b>
         {(d.son_teslimler || []).length === 0 && <div style={{ color: C.soluk, marginTop: 6 }}>Son 3 günde teslim kaydı yok.</div>}
         {(d.son_teslimler || []).map((t, i) => (

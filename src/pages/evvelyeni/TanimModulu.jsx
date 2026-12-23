@@ -7,8 +7,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
-import { tarihNokta } from '../../utils/trTarih';
-import { ALAN, Cip, Dugme, fmt, kart, num, PI_CSS, R, soruOnay } from './KasaModulu';
+import { ayAdi, tarihNokta } from '../../utils/trTarih';
+import { ALAN, Cip, Dugme, fmt, kart, num, PI_CSS, R, sor, soruOnay, soruTarih } from './KasaModulu';
 
 export const TANIM_SAYFALAR = [
   { id: 'tanim_sube', ad: 'Şubeler', alt: 'Ekle · komisyon oranı' },
@@ -43,7 +43,7 @@ const YAPI = {
       { k: 'calisma_turu', ad: 'Çalışma türü', secim: 'calisma' }, { k: 'giris', ad: 'İşe giriş', tip: 'date', zorunluYeni: true, yeniDeger: 'bugun' }, { k: 'cikis', ad: 'Ayrılış (varsa)', tip: 'date' },
       { k: 'maas', ad: 'Aylık maaş ₺ (tam zamanlı)', sayi: true, zorunluYeni: true }, { k: 'saatlik', ad: 'Saatlik ücret ₺ (yarı zamanlı)', sayi: true },
       { k: 'yemek', ad: 'Aylık yemek ₺', sayi: true }, { k: 'yol', ad: 'Aylık yol ₺', sayi: true },
-      { k: 'ucret_ay', ad: 'Ücret hangi aydan itibaren', tip: 'month', duzeltmede: true },
+      { k: 'ucret_ay', ad: 'Ücret / çalışma türü hangi aydan itibaren', tip: 'month', duzeltmede: true },
       // B7: müdür AYRI işaret değil — görev "MÜDÜR" yazılınca maaş her durumda tam (Maaş + Yoklama aynı kuralı okur)
       { k: 'erken_acilis', ad: 'Erken açılış izni (07:00 öncesi)', secim: 'erken' },
       // Panel PIN'i: sık işlemlerde (ürün aç, fire, ara teslim…) ad + PIN. Boş bırakılırsa değişmez; PIN ekrana asla geri gelmez.
@@ -112,19 +112,36 @@ export default function TanimModulu({ gorunum, onToast }) {
         else if (a.bosGonder) body[a.k] = form[a.k] ?? '';
         else body[a.k] = form[a.k] || null;
       }
+      if (y.tur === 'personel' && !yeni && !form.cikis && (v.personel.find((p) => p.id === form.id) || {}).cikis) {
+        if (!(await soruOnay('Ayrılış günü silinsin mi?\nKişi hiç ayrılmamış sayılır, maaşı aradaki günler için de hesaplanır.', 'Sil'))) { setMesgul(false); return; }
+        body.cikis_sil = true;
+      }
       const r = await api(`/evvel-yeni/tanim/${y.tur}${form.id ? `/${encodeURIComponent(form.id)}` : ''}`, { method: 'POST', body });
       onToast?.(r.mesaj); setForm(null); yukle();
     } catch (e) { setHata(e?.message || 'Kaydedilemedi'); } finally { setMesgul(false); }
   };
   const aktiflik = async (x) => {
     const soru = y.tur === 'kart' ? `"${x.ad}" kartı silinsin mi?\nListelerden ve Kartlar ekranından kalkar; geçmiş ödemelerde adı kalır.` : `"${x.ad}" pasif yapılsın mı?\nSilinmez; listelerde çıkmaz, geçmiş kayıtlarda adı kalır.${['banka', 'toptanci'].includes(y.tur) ? '\nParası / borcu sıfır değilse pasif yapılamaz.' : ''}`;
-    if (x.aktif && !(await soruOnay(soru))) return;
-    try { const r = await api(`/evvel-yeni/tanim/${y.tur}/${encodeURIComponent(x.id)}`, { method: 'POST', body: { aktif: !x.aktif } }); onToast?.(x.aktif ? (y.tur === 'kart' ? 'Kart silindi' : 'Pasif yapıldı') : 'Yeniden aktif'); yukle(); void r; }
+    const govde = { aktif: !x.aktif };
+    if (y.tur === 'personel' && x.aktif && !x.cikis) {
+      govde.cikis = await soruTarih(`${x.ad} — son çalıştığı gün?\nPasife alınır, maaşı o güne kadar hesaplanır.`, bugunIso(), 'Pasif yap');
+      if (!govde.cikis) return;
+    } else if (y.tur === 'personel' && !x.aktif && x.cikis) {
+      const secim = await sor({ soru: `${x.ad} ${tarihNokta(x.cikis)} günü ayrılmış görünüyor.`, secenekler: [{ deger: 'yanlis', ad: 'Ayrılış yanlış girilmiş, sil' }, { deger: 'dondu', ad: 'İşe geri döndü' }] });
+      if (!secim) return;
+      if (secim === 'dondu') {   // eski dönemi ve maaşları bozulmasın: yeni işe giriş = yeni kayıt
+        setForm({ ad: x.ad, sube_id: x.sube_id || '', gorev: x.gorev || '', calisma_turu: x.calisma_turu, giris: bugunIso(), maas: String(x.maas ?? ''), yemek: String(x.yemek ?? ''), yol: String(x.yol ?? '') });
+        onToast?.('Yeni işe girişi için bilgileri kontrol edip kaydet — eski dönemi olduğu gibi kalır');
+        return;
+      }
+      govde.cikis_sil = true;
+    } else if (x.aktif && !(await soruOnay(soru))) return;
+    try { const r = await api(`/evvel-yeni/tanim/${y.tur}/${encodeURIComponent(x.id)}`, { method: 'POST', body: govde }); onToast?.(x.aktif ? (y.tur === 'kart' ? 'Kart silindi' : 'Pasif yapıldı') : 'Yeniden aktif'); yukle(); void r; }
     catch (e) { onToast?.(e?.message || 'Olmadı'); }
   };
   const duzeltAc = (x) => {
     const f = { id: x.id };
-    for (const a of y.alanlar) if (!a.yalnizYeni) f[a.k] = a.k === 'ucret_ay' ? v.ay : (x[a.k] ?? '') === null ? '' : String(x[a.k] ?? '');
+    for (const a of y.alanlar) if (!a.yalnizYeni) f[a.k] = a.k === 'ucret_ay' ? v.ay : a.sayi && typeof x[a.k] === 'number' ? String(x[a.k]).replace('.', ',') : String(x[a.k] ?? '');   // 2.875 oranı '2.875' yazılınca 2875 okunuyordu
     setForm(f);
   };
 
@@ -139,6 +156,8 @@ export default function TanimModulu({ gorunum, onToast }) {
         </div>
       </div>
       <div style={{ fontSize: 13, color: R.not }}>{y.not}</div>
+
+      {y.tur === 'personel' && (v.saatlik_taban || []).length > 0 && <SaatlikTaban v={v} onToast={onToast} yukle={yukle} />}
 
       {form && (
         <div style={{ ...kart, padding: 16, display: 'flex', flexDirection: 'column', gap: 12, borderLeft: '5px solid var(--pi-accent)' }}>
@@ -172,14 +191,43 @@ export default function TanimModulu({ gorunum, onToast }) {
           <div key={x.id} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', padding: '10px 14px', borderBottom: '1px solid var(--pi-line)', opacity: x.aktif === false ? 0.5 : 1 }}>
             {y.kolon(x).map((h, i) => h == null ? null : <span key={i} style={i === 0 ? { fontWeight: 700, minWidth: 160 } : { fontSize: 13, color: R.metin2, ...(typeof h === 'string' && /\d/.test(h) ? num : {}) }}>{h}</span>)}
             {x.aktif === false && <Cip>pasif</Cip>}
+            {y.tur === 'personel' && x.aktif === false && !x.cikis && <Cip tur="kirmizi">ayrılış günü yok — maaşı işliyor</Cip>}
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-              {(x.aktif !== false || y.tur === 'sube') && <Dugme kucuk onClick={() => duzeltAc(x)}>Düzelt</Dugme>}   {/* sahip 23 Kas: pasif şubenin POS cihaz ücreti 0 yapılabilsin (cihaz iade) */}
+              {(x.aktif !== false || y.tur === 'sube' || y.tur === 'personel') && <Dugme kucuk onClick={() => duzeltAc(x)}>Düzelt</Dugme>}   {/* sahip 23 Kas: pasif şubenin POS cihaz ücreti 0 yapılabilsin (cihaz iade) */}
               <Dugme kucuk onClick={() => aktiflik(x)}>{x.aktif === false ? (y.tur === 'kart' ? 'Geri getir' : 'Aktif yap') : (y.tur === 'kart' ? '🗑 Sil' : 'Pasif yap')}</Dugme>
             </span>
           </div>
         ))}
         {!satirlar.length && <div style={{ padding: 16, color: R.not }}>Henüz kayıt yok.</div>}
       </div>
+    </div>
+  );
+}
+
+const bugunIso = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+
+// 🕘 Yarı zamanlının saatliği = tam zamanlı asgari aylık ÷ 285. Asgari ücret değişince yeni tutar buraya, geçerli olduğu ayla yazılır.
+function SaatlikTaban({ v, onToast, yukle }) {
+  const son = v.saatlik_taban[v.saatlik_taban.length - 1];
+  const [ac, setAc] = useState(false);
+  const [f, setF] = useState({ ay: `${Number(v.ay.slice(0, 4)) + 1}-01`, tutar: '' });
+  const [hata, setHata] = useState('');
+  const kaydet = async () => {
+    const n = sayi(f.tutar);
+    if (!n) { setHata('Aylık tutarı yaz'); return; }
+    try { const r = await api('/evvel-yeni/tanim/saatlik-taban', { method: 'POST', body: { ay: f.ay, tutar: n } }); onToast?.(r.mesaj); setAc(false); setHata(''); yukle(); }
+    catch (e) { setHata(e?.message || 'Kaydedilemedi'); }
+  };
+  return (
+    <div style={{ ...kart, padding: '10px 14px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13.5 }}>
+      <span>Yarı zamanlı saatliği: <b style={num}>{fmt(son.saatlik)} ₺</b> <span style={{ color: R.not }}>({ayAdi(son.ay)} ayından beri · asgari aylık {fmt(son.tutar)} ÷ 285)</span></span>
+      {!ac && <Dugme kucuk onClick={() => setAc(true)}>Asgari ücret değişti</Dugme>}
+      {ac && <>
+        <label>Hangi aydan <input type="month" value={f.ay} onChange={(e) => setF((x) => ({ ...x, ay: e.target.value }))} style={{ ...alan, width: 'auto' }} /></label>
+        <label>Yeni aylık ₺ <input value={f.tutar} inputMode="decimal" onChange={(e) => setF((x) => ({ ...x, tutar: e.target.value }))} style={{ ...alan, width: 120 }} /></label>
+        <Dugme kucuk ana onClick={kaydet}>Kaydet</Dugme><Dugme kucuk onClick={() => { setAc(false); setHata(''); }}>Vazgeç</Dugme>
+      </>}
+      {hata && <span style={{ color: R.kirmizi }}>{hata}</span>}
     </div>
   );
 }

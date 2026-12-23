@@ -1,8 +1,8 @@
 // 📅 ORTAK AY TAKVİMİ IZGARASI — satır × 12 ay (kredi · kart ödeme · KİRA takvimi). Dalga 5 (T4-08): Kira ayrı kopya tutuyordu;
 // hücre vurgusu (kira artış ayı) ve ek durumlar (mülk bizim / tanımsız) buraya eklendi.
 // Yalnız dizer; rakamlar ve durum sunucudan. Hiçbir modülü tanımaz (ortak UI kiti).
-import React from 'react';
-import { R, kart, num, Dugme, fmt } from './KasaModulu';
+import React, { useRef } from 'react';
+import { R, kart, num, Dugme, fmt, soruOnay } from './KasaModulu';
 
 export { AY_KISA as AY, AY_UZUN } from '../../utils/trTarih';   // ay adları TEK kaynak (T4-03)
 import { AY_KISA as AY, AY_UZUN } from '../../utils/trTarih';
@@ -13,6 +13,7 @@ export const DURUM = {
   kismi: { renk: R.amber, ad: 'kısmi', ikon: '◐' },
   asgari_odendi: { renk: '#6E9F6A', ad: 'asgari ödendi · kalan devretti', ikon: '◑' },   // yalnız kart (sahip 1 Kas)
   odeme_var: { renk: R.amber, ad: 'ödeme var · ekstre bilinmiyor', ikon: '?' },
+  ekstre_yok: { renk: GRI, ad: 'ekstre girilmedi', ikon: '?' },
   gecikti: { renk: R.kirmizi, ad: 'gecikti', ikon: '!' },
   yaklasiyor: { renk: '#D9822B', ad: 'yaklaşıyor', ikon: '⏰' },
   gelecek: { renk: GRI, ad: 'gelecek', ikon: '' },
@@ -21,7 +22,7 @@ export const DURUM = {
   tanimsiz: { renk: GRI, ad: 'kira tanımsız', ikon: '—' },
   mulk: { renk: GRI, ad: 'mülk bizim', ikon: '🏠' },
 };
-const SADE = new Set(['gelecek', 'once', 'yok', 'tanimsiz']);   // 'mulk' eski Kira görünüşüyle tonlu kalır (Fable D5-B3)
+const SADE = new Set(['gelecek', 'ekstre_yok', 'once', 'yok', 'tanimsiz']);   // 'mulk' eski Kira görünüşüyle tonlu kalır (Fable D5-B3)
 
 export function YilSecici({ yil, setYil }) {
   return (
@@ -90,15 +91,25 @@ export function AyIzgara({ satirlar, onHucre, ilkBaslik = '' }) {
 // arka plana tıklayınca kimi kapanıyor kimi kapanmıyordu). Kural: işlem sürerken (mesgul) KAPANMAZ · Esc ile kapanır.
 // 🪟 PENCERE — merkez ekranlarının TEK açılır penceresi (Dalga 5, T4-06/F#69: Toptancı, Kart, Ürün 3, Kira kendi kopyasını tutuyordu;
 // arka plana tıklayınca kimi kapanıyor kimi kapanmıyordu). Kural: işlem sürerken (mesgul) KAPANMAZ · Esc ile kapanır.
-export function Pencere({ baslik, children, onKapat, mesgul = false, genislik = 460, maxYukseklik = '94vh', kapatDugmesi = true, aralik = 10 }) {
+export function Pencere({ baslik, children, onKapat, mesgul = false, genislik = 460, maxYukseklik = '94vh', kapatDugmesi = true, aralik = 10, hata = '' }) {
   const kapat = () => { if (!mesgul) onKapat?.(); };
-  useEscKapat(true, kapat);   // adım 182: iç içe pencere / çekmecede Esc yalnız EN SON açılanı kapatır (TEK yığın — utils/escYigini)
+  // 23 Ara denetimi: dışarı tıklamak / Esc, yazılmış formu sormadan siliyordu; kutuda metin seçip fareyi dışarıda bırakmak da kapatıyordu
+  const yazildi = useRef(false);
+  const basilan = useRef(null);
+  const disKapat = async () => {
+    if (mesgul) return;
+    if (yazildi.current && !(await soruOnay('Yazdıkların kaydedilmedi. Pencere kapansın mı?', 'Kapat, silinsin'))) return;
+    kapat();
+  };
+  useEscKapat(true, disKapat);   // adım 182: iç içe pencere / çekmecede Esc yalnız EN SON açılanı kapatır (TEK yığın — utils/escYigini)
   return (
-    <div onClick={kapat} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
+    <div onMouseDown={(e) => { basilan.current = e.target; }} onClick={(e) => { if (e.target === e.currentTarget && basilan.current === e.currentTarget) disKapat(); }}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
       <div role="dialog" aria-modal="true" style={{ ...kart, padding: 18, width: `min(${genislik}px, 100%)`, maxHeight: maxYukseklik, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: aralik }}
-        onClick={(e) => e.stopPropagation()}>
+        onInput={() => { yazildi.current = true; }}>
         {baslik && <b style={{ fontSize: 17 }}>{baslik}</b>}
         {children}
+        {hata && <div role="alert" style={{ color: 'var(--pi-bad)', fontWeight: 600, fontSize: 13.5 }}>{hata}</div>}
         {kapatDugmesi && <div style={{ textAlign: 'right' }}><Dugme kucuk disabled={mesgul} onClick={kapat}>Kapat</Dugme></div>}
       </div>
     </div>

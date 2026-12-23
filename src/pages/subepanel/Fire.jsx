@@ -120,7 +120,7 @@ export default function Fire({ d, subeId, adaylar, kapali, bitti }) {
         kalemler: kalemGovde(Object.fromEntries(secili), bsec, urunMap), emin } });
       setOnay(0); setPin(''); setKisi('');
       temizle();
-      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : `✅ Fire kaydedildi — ${kalem} kalem`, !!r.kuru);
+      bitti(r.kuru ? `DENEME — ${r.mesaj || 'kaydedilmedi'}` : r.tekrar ? 'Bu fire daha önce kaydedilmişti — ikinci kez yazılmadı' : `✅ Fire kaydedildi — ${kalem} kalem`, !!(r.kuru || r.tekrar));
     } catch (e) {
       const t = panelHata(e, { setHata, pinSifirla: () => { setPin(''); setOnay(1); }, yeniIstekVer: () => setIstek(yeniIstek()) });
       if (t === 'farkli') { setOnay(0); setPin(''); }

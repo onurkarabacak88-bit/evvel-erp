@@ -1,9 +1,11 @@
-node_modules
 .git
-.cursor
+.claude
+node_modules
+static
+dist
 __pycache__/
 *.pyc
 .env
 .env.*
-static/
-dist/
+*.md
+scripts

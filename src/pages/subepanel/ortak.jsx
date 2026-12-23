@@ -111,6 +111,14 @@ export function BirimSecici({ u, kod, degis, kapali = false }) {
 
 export function Modal({ baslik, kapat, children, genis, genislik }) {
   const kokRef = useRef(null);
+  // Dışarı dokunmak yazılmış formu sormadan siliyordu; kutuda yazı seçip parmağı dışarıda bırakmak da kapatıyordu (merkezdeki Pencere ile aynı kural)
+  const yazildi = useRef(false);
+  const basilan = useRef(null);
+  const disKapat = async (e) => {
+    if (!kapat || e.target !== e.currentTarget || basilan.current !== e.currentTarget) return;
+    if (yazildi.current && !(await sor({ soru: 'Yazdıkların gönderilmedi. Pencere kapansın mı?', tamam: 'Kapat, silinsin', iptal: 'Devam et' }))) return;
+    kapat();
+  };
   useEffect(() => {   // G52 (sim 23 Eki, laptop): pencere açılınca imleç ilk yazı kutusuna — fareyle tıklamadan yazılsın (yalnız ⌨️ Klavye)
     if (cihazTuruOku() !== 'klavye') return undefined;
     const t = window.setTimeout(() => {
@@ -120,7 +128,7 @@ export function Modal({ baslik, kapat, children, genis, genislik }) {
     return () => window.clearTimeout(t);
   }, []);
   return (
-    <div ref={kokRef} onClick={kapat || undefined} className="sp-perde" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
+    <div ref={kokRef} onMouseDown={(e) => { basilan.current = e.target; }} onTouchStart={(e) => { basilan.current = e.target; }} onClick={disKapat} onInput={() => { yazildi.current = true; }} className="sp-perde" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
       <div onClick={(e) => e.stopPropagation()} className="sp-kart" style={{ width: genislik ? `min(${genislik}px,100%)` : genis ? 'min(980px,100%)' : 'min(560px,100%)', maxHeight: '92vh', overflow: 'auto', display: 'grid', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><b style={{ fontSize: 20, flex: 1 }}>{baslik}</b>
           {kapat && <button className="sp-btn sp-ikincil" onClick={kapat}>✕</button>}</div>

@@ -32,15 +32,16 @@ function cihazDurum(c) {
 
 export default function YoklamaModulu({ onToast }) {
   const [v, setV] = useState(null);
-  const [acik, setAcik] = useState(null);        // çıkışsız kayıtlar (son 14 gün)
+  const [acik, setAcik] = useState(null);        // çıkışsız kayıtlar (geçen aybaşından beri)
   const [konumsuz, setKonumsuz] = useState([]);   // IS 5q: konumsuz çıkışlar (son 14 gün) — bilgi
   const [hata, setHata] = useState('');
+  const [okuHata, setOkuHata] = useState('');   // okuma hatası ayrı: 10 sn'lik tazeleme işlem hatasını silmesin
   const [link, setLink] = useState(null);         // { ad, url, mesaj } — BİR KEZ gösterilir
   const [mesgul, setMesgul] = useState({});
   const [duz, setDuz] = useState({});             // yoklama_id → { saat, aciklama }
   const bugun = bugunTR();
   const yukle = useCallback(() => {
-    api('/evvel-yeni/yoklama/cihazlar').then((d) => { setV(d); setHata(''); }).catch((e) => setHata(e?.message || 'Cihazlar okunamadı'));
+    api('/evvel-yeni/yoklama/cihazlar').then((d) => { setV(d); setOkuHata(''); }).catch((e) => setOkuHata(e?.message || 'Cihazlar okunamadı'));
     api('/evvel-yeni/yoklama/gunler?acik=1')   // Codex: sınırsız + sunucunun iş günü ölçütü (Bekleyen işler ile aynı)
       .then((d) => setAcik(d?.satirlar || []))
       .catch(() => setAcik([]));
@@ -74,8 +75,8 @@ export default function YoklamaModulu({ onToast }) {
       <style>{PI_CSS}</style>
       <div><div className="pi-eyebrow">Evvel Yeni · Personel</div><h1 style={{ fontSize: 30 }}>Telefonlar</h1></div>
       <div style={{ fontSize: 13, color: R.metin2 }}>Her personelin telefonu bir kez bağlanır: "Link üret" → linki WhatsApp'tan gönder → personel telefonunda açar. Sonra giriş / çıkış için şubedeki panel bilgisayarının ekranındaki QR'ı okutur; PIN yok. Şube bilgisayarı da aynı yolla bağlanır, sen onaylarsın.</div>
-      {hata && <div style={{ color: R.kirmizi }}>{hata} <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>}
-      {!v && !hata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
+      {(hata || okuHata) && <div style={{ color: R.kirmizi }}>{hata || okuHata} <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>}
+      {!v && !okuHata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
 
       {link && (
         <div style={{ ...kart, padding: '12px 14px', display: 'grid', gap: 8, borderColor: 'var(--pi-accent)' }}>
@@ -139,7 +140,7 @@ export default function YoklamaModulu({ onToast }) {
       )}
 
       <div style={{ ...kart, padding: '8px 14px', display: 'grid', gap: 2 }}>
-        <div style={{ fontSize: 12, color: R.metin2, fontWeight: 700, padding: '4px 0' }}>🚪 Çıkışı yapılmamışlar (son 14 gün, bugün hariç) — saat + açıklama yaz</div>
+        <div style={{ fontSize: 12, color: R.metin2, fontWeight: 700, padding: '4px 0' }}>🚪 Çıkışı yapılmamışlar (geçen aybaşından düne) — saat + açıklama yaz</div>
         {acik === null && <div style={{ color: R.not, padding: 6 }}>Okunuyor…</div>}
         {acik && acik.length === 0 && <div style={{ color: R.not, padding: 6 }}>Çıkışsız kayıt yok.</div>}
         {(acik || []).map((s) => {
@@ -258,15 +259,16 @@ export function YemekMolalari({ onToast }) {
   const [v, setV] = useState(null);               // { limit_dk, satirlar } — ay
   const [acik, setAcik] = useState(null);         // bekleyenler (bitmemiş + görülmemiş uzun)
   const [hata, setHata] = useState('');
+  const [okuHata, setOkuHata] = useState('');   // okuma hatası ayrı: 10 sn'lik tazeleme işlem hatasını silmesin
   const [mesgul, setMesgul] = useState({});
   const [duz, setDuz] = useState({});             // mola id → { saat, aciklama }
   const bugun = bugunTR();
   const yukle = useCallback(() => {
-    api(`/evvel-yeni/yoklama/molalar?bas=${ay}-01&son=${ayGunSon(ay)}`).then((d) => { setV(d); setHata(''); })
-      .catch((e) => setHata(e?.message || 'Molalar okunamadı'));
+    api(`/evvel-yeni/yoklama/molalar?bas=${ay}-01&son=${ayGunSon(ay)}`).then((d) => { setV(d); setOkuHata(''); })
+      .catch((e) => setOkuHata(e?.message || 'Molalar okunamadı'));
     api('/evvel-yeni/yoklama/molalar?acik=1').then((d) => setAcik(d?.satirlar || [])).catch(() => setAcik([]));
   }, [ay]);
-  useEffect(() => { yukle(); }, [yukle]);
+  useEffect(() => { setV(null); yukle(); }, [yukle]);   // ay değişince eski ayın satırları yeni başlığın altında kalmasın
   const yap = async (anahtar, yol, govde) => {
     setMesgul((m) => ({ ...m, [anahtar]: true })); setHata('');
     try { const d = await api(yol, { method: 'POST', body: govde }); onToast?.(d.mesaj); setDuz((o) => { const y = { ...o }; delete y[anahtar]; return y; }); await yukle(); }
@@ -281,9 +283,9 @@ export function YemekMolalari({ onToast }) {
     k.gun += 1;
     if (s.sure_dk != null) { k.toplam += s.sure_dk; k.olculen += 1; }
     if (s.hak_elle) k.elle += 1;
-    else if (s.yemek_hakki === false) k.dusen += 1;
     return a;
-  }, {})).sort((x, y) => x.ad.localeCompare(y.ad, 'tr'));
+  }, Object.fromEntries((v?.kisiler || []).map((k) => [k.personel_id, { ad: k.ad, gun: 0, toplam: 0, olculen: 0, dusen: k.dusen, elle: 0 }]))   // hak düşen = Maaş'ın sayısı (molasız günler dahil)
+  )).sort((x, y) => x.ad.localeCompare(y.ad, 'tr'));
   const ortak = { duz, setDuz, mesgul, yap, bugun };
 
   return (
@@ -297,8 +299,8 @@ export function YemekMolalari({ onToast }) {
         Kişi başı iş gününde bir mola; telefondan QR ile başlar ve biter. Mola ≤ {v?.limit_dk ?? 60} dk → o günün yemek hakkı kazanılır; daha uzunsa ya da o gün mola kullanılmadıysa hak yok (K7/K8).
         Gerekirse hakkı burada elle verirsin — kim, ne zaman, neden yazılır. Bitmeyen molaya bitiş saati yazınca süre ve hak yeniden hesaplanır.
       </div>
-      {hata && <div style={{ color: R.kirmizi }}>{hata} <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>}
-      {!v && !hata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
+      {(hata || okuHata) && <div style={{ color: R.kirmizi }}>{hata || okuHata} <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>}
+      {!v && !okuHata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
 
       {v && (
         <div style={{ ...kart, padding: '8px 14px', display: 'grid', gap: 6 }}>
@@ -414,14 +416,15 @@ export function Devirler({ onToast }) {
   const [v, setV] = useState(null);               // { satirlar } — ay
   const [acik, setAcik] = useState(null);         // bekleyenler (tamamlanmamış + görülmemiş tutmuyor)
   const [hata, setHata] = useState('');
+  const [okuHata, setOkuHata] = useState('');   // okuma hatası ayrı: 10 sn'lik tazeleme işlem hatasını silmesin
   const [mesgul, setMesgul] = useState({});
   const [duz, setDuz] = useState({});             // devir id → { aciklama }
   const yukle = useCallback(() => {
-    api(`/evvel-yeni/yoklama/devirler?bas=${ay}-01&son=${ayGunSon(ay)}`).then((d) => { setV(d); setHata(''); })
-      .catch((e) => setHata(e?.message || 'Devirler okunamadı'));
+    api(`/evvel-yeni/yoklama/devirler?bas=${ay}-01&son=${ayGunSon(ay)}`).then((d) => { setV(d); setOkuHata(''); })
+      .catch((e) => setOkuHata(e?.message || 'Devirler okunamadı'));
     api('/evvel-yeni/yoklama/devirler?acik=1').then((d) => setAcik(d?.satirlar || [])).catch(() => setAcik([]));
   }, [ay]);
-  useEffect(() => { yukle(); }, [yukle]);
+  useEffect(() => { setV(null); yukle(); }, [yukle]);   // ay değişince eski ayın satırları yeni başlığın altında kalmasın
   const yap = async (anahtar, yol, govde) => {
     setMesgul((m) => ({ ...m, [anahtar]: true })); setHata('');
     try { const d = await api(yol, { method: 'POST', body: govde }); onToast?.(d.mesaj); setDuz((o) => { const y = { ...o }; delete y[anahtar]; return y; }); await yukle(); }
@@ -442,8 +445,8 @@ export function Devirler({ onToast }) {
         Tutmazsa bir kez birlikte yeniden sayılır; yine tutmazsa devir tamamlanır (resmi rakam devralanın) ve burada bilgi olarak görünür — "Gördüm".
         Onayı gelmeyen devri burada kapatırsın — "iptal" iz bırakmaz, "devir sayıldı" vardiya kaydını merkez istisnası olarak yazar; ikisi de kişi onayı yerine geçmez, satırda "merkez kapattı" yazar.
       </div>
-      {hata && <div style={{ color: R.kirmizi }}>{hata} <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>}
-      {!v && !hata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
+      {(hata || okuHata) && <div style={{ color: R.kirmizi }}>{hata || okuHata} <Dugme kucuk onClick={yukle}>Yeniden dene</Dugme></div>}
+      {!v && !okuHata && <div style={{ color: R.not }}>Hazırlanıyor…</div>}
 
       {/* R5 (sim 25 Eki): patronun İŞ yapacağı Bekleyenler ayın bütün listesinin altındaydı → üstte */}
       <div style={{ ...kart, padding: '8px 14px', display: 'grid', gap: 6 }}>

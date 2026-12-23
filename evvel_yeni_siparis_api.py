@@ -19,13 +19,14 @@ from typing import List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import adet_oku, kalem_topla, merkez_aktor
 from evvel_yeni_cekirdek import bekleyen_is_kaydet, is_gunu as _is_gunu
 
 router = APIRouter(prefix="/api/evvel-yeni/siparis", tags=["evvel-yeni-siparis"])
 log = logging.getLogger(__name__)
 
+ACIK_GUN = 365   # merkezde açık sipariş bu kadar gün aranır (liste ve bekleyen işler AYNI)
 TAKIP_GUN = 21          # eski panel: son 21 gün
 YONSUZ_SAAT = 24        # bu kadar saattir yönlendirilmemiş talep → Bekleyen işler
 
@@ -84,6 +85,12 @@ def _toptanci_iletimleri(cur, siparisler: List[dict], bil: dict) -> None:
     from evvel_yeni_cekirdek import telefon_wa, tr_tarih_saat
     from evvel_yeni_tanim_api import tanim_listesi
     tel = {str(t["id"]): t for t in tanim_listesi(cur, "ey_toptanci", ("ad", "telefon"))}
+    # Toptancıya YAZILMIŞ ama sonra değişen / iptal edilen satırlar: yeni mesajda söylenir (yoksa 4 + 6 = 10 getirir) — 23 Ara
+    bildirilen = {}
+    cur.execute("""SELECT siparis_id, kalem_i, kaynak, SUM(adet) AS adet FROM ey_siparis_yon WHERE siparis_id = ANY(%s) AND iptal AND iletim_zaman IS NOT NULL
+                     AND teslim_id IS NULL AND kaynak LIKE 'toptanci:%%' GROUP BY 1, 2, 3""", ([s["id"] for s in siparisler if s["durum"] == "acik"],))
+    for r in [dict(x) for x in cur.fetchall() or []]:
+        bildirilen.setdefault(r["siparis_id"], {})[(r["kaynak"].partition(":")[2], r["kalem_i"])] = int(r["adet"])
     for s in siparisler:
         grup = {}
         for k in s["kalemler"]:
@@ -93,18 +100,30 @@ def _toptanci_iletimleri(cur, siparisler: List[dict], bil: dict) -> None:
                     continue
                 g = grup.setdefault(tid, {"toptanci_id": tid, "ad": y.get("kaynak_ad") or tid, "kalemler": [], "iletim": []})
                 birim = (bil.get(str(k.get("urun_id") or ""), {}) or {}).get("birim") or "adet"
-                g["kalemler"].append(f"• {k['ad']} — {int(y.get('adet') or 0)} {birim}")
+                eski = 0 if y.get("iletim_zaman") else bildirilen.get(s["id"], {}).pop((tid, k["i"]), 0)
+                g["kalemler"].append((f"• {k['ad']} — {int(y.get('adet') or 0)} {birim}", bool(y.get("iletim_zaman")), eski and f"{eski} {birim}"))
                 g["iletim"].append((y.get("iletim_zaman"), y.get("iletim_kim")))
+        ad_i = {k["i"]: k for k in s["kalemler"]}
+        for (tid, i), eski in (bildirilen.get(s["id"]) or {}).items():   # yerine yenisi gelmeyen: artık istenmiyor
+            if tid in tel and i in ad_i:
+                g = grup.setdefault(tid, {"toptanci_id": tid, "ad": tel[tid]["ad"], "kalemler": [], "iletim": []})
+                g["kalemler"].append((f"• {ad_i[i]['ad']} — İPTAL (önceki mesajda {eski} yazmıştık)", False, None))
+                g["iletim"].append((None, None))
         out = []
         for tid, g in sorted(grup.items(), key=lambda kv: kv[1]["ad"]):
             hepsi = all(z for z, _k in g["iletim"])   # yeniden yönlendirilen satır yeni açılır → izi yoktur → yeniden gönderilmeli görünür
             son = max(g["iletim"], key=lambda x: x[0]) if hepsi else None   # Fable L6-109: kim = en son aktaranın
             gun = s["gun"][8:10] + "." + s["gun"][5:7] + "." + s["gun"][:4]
-            out.append({"toptanci_id": tid, "ad": g["ad"], "kalem_sayi": len(g["kalemler"]),
+            yeni = [x for x in g["kalemler"] if not x[1]]
+            degisiklik = bool(yeni) and (len(yeni) < len(g["kalemler"]) or any(x[2] or "İPTAL" in x[0] for x in yeni))
+            satirlar = [x[0] + (f" (önceki mesajdaki {x[2]} yerine)" if x[2] else "") for x in (yeni if degisiklik else g["kalemler"])]
+            giris = (f"TULİPİ {s['sube']} şubemizin {gun} tarihli siparişinde değişiklik oldu. Önceki mesajımızdakilere ek olarak yalnız bunlar:" if degisiklik
+                     else f"TULİPİ {s['sube']} şubemiz için {gun} tarihli siparişimiz:")
+            out.append({"toptanci_id": tid, "ad": g["ad"], "kalem_sayi": len(satirlar), "degisiklik": degisiklik,
                         "wa_no": telefon_wa((tel.get(tid) or {}).get("telefon")),
                         # sahip 29 Eki: "daha kibar kuralım, teşekkürler vs gibi"
-                        "wa_metin": (f"Merhaba, iyi günler 🌷\n\nTULİPİ {s['sube']} şubemiz için {gun} tarihli siparişimiz:\n\n"
-                                     + "\n".join(g["kalemler"])
+                        "wa_metin": (f"Merhaba, iyi günler 🌷\n\n{giris}\n\n"
+                                     + "\n".join(satirlar)
                                      + "\n\nTeslimat zamanını bize bildirirseniz çok seviniriz.\nŞimdiden teşekkür ederiz, iyi çalışmalar dileriz.\n\nTULİPİ Coffee"),
                         "aktarildi": tr_tarih_saat(son[0]) if son else None, "aktaran": son[1] if son else None})   # TR saat sunucuda (tek yer)
         s["toptancilar"] = out
@@ -702,7 +721,7 @@ def liste(gorunum: str = "acik", gun_sayisi: int = 30, x_evvel_oturum: Optional[
             from evvel_yeni_depo_api import bakiye
             depo_stok = {u: a for (u, _k), a in bakiye(cur, f"depo:{depo}").items()}
         cur.execute("""SELECT * FROM ey_siparis WHERE zaman > NOW() - make_interval(days => %s) ORDER BY zaman""",
-                    (max(1, min(int(gun_sayisi), 120)),))
+                    (max(1, min(int(gun_sayisi), 120)) if gorunum == "gecmis" else ACIK_GUN,))   # açık sipariş 30 günde listeden düşmez
         hepsi = _derle(cur, [dict(r) for r in cur.fetchall() or []])
         from evvel_yeni_urun_api import urun_bilgi
         uids = sorted({k["urun_id"] for s in hepsi for k in s["kalemler"] if k.get("urun_id")})
@@ -753,7 +772,7 @@ def liste(gorunum: str = "acik", gun_sayisi: int = 30, x_evvel_oturum: Optional[
                                                    for y in k.get("yonler") or [])))
             if top and top.split(":", 1)[1] not in aktif_top:   # Codex A: son toptancı artık aktif değilse varsayılan BOŞ
                 top = None
-            k["oneri_kaynak"] = top if (k["pasta"] or depo_yetmedi) else (f"depo:{depo}" if k.get("urun_id") else None)
+            k["oneri_kaynak"] = top if (k["pasta"] or depo_yetmedi or s["sube_id"] == depo) else (f"depo:{depo}" if k.get("urun_id") else None)
     sec = [s for s in hepsi if (s["durum"] == "acik") == (gorunum != "gecmis")]
     return {"siparisler": sec if gorunum != "gecmis" else list(reversed(sec)), "depo": depo,
             "toptancilar": [{"id": i, "ad": a} for i, a in top_ad.items()]}
@@ -786,10 +805,12 @@ def ilet(sid: str, body: IletBody, x_evvel_oturum: Optional[str] = Header(defaul
         if not _iletim_hazirla(cur):
             raise HTTPException(503, "Sipariş hazırlanıyor — birkaç saniye sonra tekrar dene")
         _kilit(cur, sid)
+        kn = "toptanci:" + str(body.toptanci_id or "")
         cur.execute("""UPDATE ey_siparis_yon SET iletim_zaman=NOW(), iletim_kim=%s
-                        WHERE siparis_id=%s AND kaynak=%s AND NOT iptal AND teslim_id IS NULL""",
-                    (kim, sid, "toptanci:" + str(body.toptanci_id or "")))
-        if not cur.rowcount:
+                        WHERE siparis_id=%s AND kaynak=%s AND NOT iptal AND teslim_id IS NULL""", (kim, sid, kn))
+        n = cur.rowcount
+        cur.execute("""UPDATE ey_siparis_yon SET iletim_zaman=NULL WHERE siparis_id=%s AND kaynak=%s AND iptal AND iletim_zaman IS NOT NULL""", (sid, kn))
+        if not (n or cur.rowcount):   # iptal satırın 'yazıldı' izi kalkar: değişiklik de bildirildi
             raise HTTPException(409, "Bu siparişte bu toptancıya bekleyen kalem yok — sayfayı yenile")
     return {"ok": True, "mesaj": "WhatsApp'a aktarıldı olarak işaretlendi — mesajı WhatsApp'ta Gönder'e basmayı unutma"}
 
@@ -992,18 +1013,6 @@ def siparis_iptal(cur, *, sid: str, kim: str, sebep: str, surum: Optional[int] =
                 (kim, sebep[:200], sid))
 
 
-@router.post("/deneme-temizle")
-def deneme_temizle(x_evvel_oturum: Optional[str] = Header(default=None)):
-    """D2: 31 Ekim akşamı — 1 Kasım öncesi deneme siparişleri iptal (silinmez, iz kalır)."""
-    with db() as (conn, cur):
-        siparis_hazirla(cur)
-        kim = _merkez(cur, x_evvel_oturum)
-        cur.execute("UPDATE ey_siparis_yon SET iptal=TRUE, iptal_sebep='deneme' WHERE NOT iptal AND siparis_id IN (SELECT id FROM ey_siparis WHERE deneme AND NOT iptal)")
-        cur.execute("UPDATE ey_siparis SET iptal=TRUE, iptal_kim=%s, iptal_sebep='deneme (1 Kasım öncesi)', iptal_zaman=NOW() WHERE deneme AND NOT iptal", (kim,))
-        n = cur.rowcount
-    return {"ok": True, "mesaj": f"{n} deneme siparişi kapatıldı"}
-
-
 # ─────────────────────────── BEKLEYEN İŞLER (yalnız merkez KARARI) ───────────────────────────
 # 4f (sahip 23-24 Eki): "sipariş geldiğinde oradan yönlendirme" + "sipariş yönlendirme Bekleyen işler'de AYRI isimde, içine girmeden anlaşılsın"
 # → AYRI grup 'siparis'; yönlendirilmemiş HER sipariş GELDİĞİ AN tek satır (şube · kalem · süre · Yönlendir); YONSUZ_SAAT aşınca 'gecikti'.
@@ -1026,8 +1035,8 @@ def siparis_isleri(cur) -> list:
         return []
     from evvel_yeni_cekirdek import yeni_donem
     gercek = yeni_donem(cur)
-    cur.execute("SELECT * FROM ey_siparis WHERE NOT iptal AND zaman > NOW() - INTERVAL '90 days' AND NOT (deneme AND %s) ORDER BY zaman",   # Opus 4f-10
-                (gercek,))
+    cur.execute("SELECT * FROM ey_siparis WHERE NOT iptal AND zaman > NOW() - make_interval(days => %s) AND NOT (deneme AND %s) ORDER BY zaman",   # Opus 4f-10
+                (ACIK_GUN, gercek))
     acik = [s for s in _derle(cur, [dict(r) for r in cur.fetchall() or []]) if s["durum"] == "acik"]
     out, simdi = [], _is_gunu()   # F#23: sunucu UTC date.today() değil
     oneri = [k["ad"] for s in acik for k in s["kalemler"] if k["durum"] == "oneri"]

@@ -5,9 +5,8 @@
 // online = nakit+POS koruması · KASA UYARISI PANELDE YOK (sahip: kör sayım; yalnız merkez) · uyarılı kapanış → sarı "EKSİK VAR" + merkez "⚠ Kapanış uyarılı". Kasa sağlaması sunucuda
 // Satış'ın TEK hesabıyla (kasa_mutabakat). Tak-çıkar: yalnız props; sunucu uçları panel modülünde.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../../utils/api';
 import { CSS_AW, saatOncesi, trSaat } from './AcilisSihirbazi';
-import { C, qrBoyut, sayi, sor, TabletQR, taslakKaldir, taslakOku, taslakYaz, tl, tutar, tutarNum, useQrOnay, useSihirbazKlavye, yeniIstek, panelOku } from './ortak';
+import { C, qrBoyut, sayi, sor, TabletQR, taslakKaldir, taslakOku, taslakYaz, tl, tutar, tutarNum, useQrOnay, useSihirbazKlavye, yeniIstek, panelOku, panelYaz } from './ortak';
 import { gunKaydir } from '../../utils/trTarih';
 import { paraGecerli } from '../../utils/trSayi';
 
@@ -24,9 +23,10 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
   const bardakMi = (u) => !!u.bardak;   // TEK bardak kuralı sunucuda (Ürün bardak_mi — Dalga 4, F#9)
   const bardaklar = urunler.filter(bardakMi);
   const digerleri = urunler.filter((u) => !bardakMi(u));
-  const urunAcVar = d.bugun.some((o) => o.tur === 'urun_ac' && !o.iptal);
+  const urunAcVar = eskiGun || d.bugun.some((o) => o.tur === 'urun_ac' && !o.iptal);   // dünün formunda bugünün kayıtlarına bakılmaz
   const yok = d.yoklama || {};
-  const iceride = (yok.girenler || []).filter((g) => g.acik);
+  // gece 02:00'de girişler kapanır: dünün formunu o gün burada çalışmış olan gönderir
+  const iceride = eskiGun ? (gun === gunKaydir(d.gun, -1) ? yok.dun_girenler || [] : []) : (yok.girenler || []).filter((g) => g.acik);
   const anahtar = `sp_taslak:${subeId}:${gun}:kapanis_sihirbaz`;   // iş gününe bağlı (eski: 18 saat)
   const ilk = (() => { return taslakOku(anahtar) })();
   useEffect(() => {   // eski günlerin taslakları birikmesin — DÜNÜNKÜ silinmez (gece yarısı gönderilmemiş kapanış kurtarılır)
@@ -62,7 +62,7 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
   const teslimler = Object.entries(v.teslim || {}).filter(([, t]) => tutarNum(t) > 0).map(([alan, t]) => ({ alan, tutar: tutarNum(t) }));
   const govde = () => ({
     istemci_gunu: gun, istek_id: istek, nakit: tutarNum(v.nakit), pos: tutarNum(v.pos), online: tutarNum(v.online), teslimler,
-    kor_sayim: tutarNum(v.kor), birakilan: tutarNum(v.birakilan), x_rapor: !!v.xrapor, urun_ac_yok: !urunAcVar && !!v.urunAcYok,
+    kor_sayim: tutarNum(v.kor), birakilan: tutarNum(v.birakilan), x_rapor: !!v.xrapor, urun_ac_yok: (eskiGun || !urunAcVar) && !!v.urunAcYok,
     degirmen: Object.values(v.deg || {}).some((x) => x !== '') ? v.deg : null, pasta_toplam: Number(v.pasta),
     // Codex: eski günün formu → girilen BÜTÜN sayımlar gider (bugünkü katalogdan çıkan ürün sessizce düşmesin; merkez geç kapanışı ayıklar)
     sayim: eskiGun ? Object.entries(sayim).filter(([, x]) => x !== '' && x != null).map(([urun_id, x]) => ({ urun_id, sayilan: Number(x) }))
@@ -108,6 +108,8 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
       }
       if (v.kor === '' || !paraGecerli(v.kor)) { setHata('Çekmecedeki TÜM parayı sayıp girin (teslim etmeden önce, kör sayım)'); return; }
       if (v.birakilan === '' || !paraGecerli(v.birakilan)) { setHata('Kasada bırakılan (devir) tutarı zorunlu'); return; }
+      const bozukT = Object.entries(v.teslim || {}).find(([, t]) => t !== '' && t != null && !paraGecerli(t));   // okunamayan teslim tutarı sessizce 0 sayılıyordu
+      if (bozukT) { setHata(`${(d.teslim_alanlar.find((x) => x.id === bozukT[0]) || {}).ad || 'Teslim'} için geçerli tutar girin (ör. 1250,50)`); return; }
       const buyuk = ['kor', 'birakilan', 'nakit'].filter((x) => tutarNum(v[x]) >= 100000);   // B11: sabit sınır, kör sayımı delmez
       if (buyuk.length && !(await sor({ soru: '100.000 ₺ üstü tutar var — sayıyı yeniden kontrol et', vurgu: buyuk.map((x) => tl(tutarNum(v[x]))).join(' · '),
         tamam: 'Doğru, devam', iptal: 'Yeniden sayacağım' }))) return;   // K-1 panel penceresi (window.confirm dokunmatikte görünmüyordu)
@@ -144,7 +146,7 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
     try {
       const kisi = iceride[0]?.personel_id || d.personel[0]?.id;
       if (!kisi) { setHata('İçeride kimse yok — deneme kaydı için önce biri QR ile girsin'); setMesgul(false); return; }
-      const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/kapanis`, { method: 'POST', body: { ...govde(), personel_id: kisi } });
+      const r = await panelYaz(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/kapanis`, 'POST', { ...govde(), personel_id: kisi });
       bittiSonuc(r, iceride[0]?.ad);
     } catch (e) { setHata(e?.message || 'Kaydedilemedi'); }
     setMesgul(false);
@@ -157,7 +159,7 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
     setMesgul(true); setHata('');
     try {
       if (onay && ['bekliyor', 'hata'].includes(onay.durum) && !(await onayIptal())) { setMesgul(false); return; }   // açık QR onayı kalmasın
-      const r = await api(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/kapanis`, { method: 'POST', body: { ...govde(), personel_id: mKisi, pin: mPin, merkeze: true } });
+      const r = await panelYaz(`/evvel-yeni/panel/${encodeURIComponent(subeId)}/kapanis`, 'POST', { ...govde(), personel_id: mKisi, pin: mPin, merkeze: true });
       setMPin('');
       sonucGoster({ tur: 'merkeze', uyarilar: [], mesaj: r.mesaj });
     } catch (e) {
@@ -311,7 +313,7 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
                       set('xrapor', deger);
                     }} />
                   <span>🧾 {v.xrapor ? '✓ ' : ''}X raporu yazıcıdan çıktı alındı ve gönderildi</span></label>
-                {(!d.acilis_var || devirAcik) && (
+                {!eskiGun && (!d.acilis_var || devirAcik) && (
                   <div style={{ alignSelf: 'stretch', textAlign: 'left', padding: 10, borderRadius: 8, background: 'rgba(245,158,11,.12)', color: C.sari, fontSize: 13, display: 'grid', gap: 3 }}>
                     {!d.acilis_var && <div>⚠ Bugün açılış kaydı yok</div>}
                     {devirAcik && <div>⚠ Kasa devri tamamlanmadı</div>}
@@ -319,9 +321,9 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
                 )}
                 {/* İçeride kalanlar: kapanışçı DIŞINDAKİLER aynı QR'la "Sadece çıkış yap" (sahip 19 Eki) */}
                 <div style={{ alignSelf: 'stretch', textAlign: 'left', fontSize: 13, display: 'grid', gap: 4 }}>
-                  <b>👥 İçeride: {iceride.length ? iceride.map((g) => g.ad + (g.molada ? ' (molada)' : '')).join(', ') : 'kimse yok'}</b>
+                  <b>👥 {eskiGun ? `${gun} günü burada çalışanlar` : 'İçeride'}: {iceride.length ? iceride.map((g) => g.ad + (g.molada ? ' (molada)' : '')).join(', ') : 'kimse yok'}</b>
                   {yok.kapanis_sorumlusu?.ad && <span style={{ color: C.soluk }}>🌙 Kapanış sorumlusu: {yok.kapanis_sorumlusu.ad}</span>}
-                  {iceride.length > 1 && <span style={{ color: C.soluk }}>Kapanışı yapmayacak olan aynı QR'ı okutup telefonunda <b>"🚪 Sadece çıkış yap"</b>a bassın.</span>}
+                  {!eskiGun && iceride.length > 1 && <span style={{ color: C.soluk }}>Kapanışı yapmayacak olan aynı QR'ı okutup telefonunda <b>"🚪 Sadece çıkış yap"</b>a bassın.</span>}
                 </div>
                 {eskiGun ? (
                   <b style={{ color: C.sari }}>📅 Bu form {gun} gününe ait — gün değişti. Aşağıdan MERKEZE GÖNDER: merkez o günün kapanışı olarak işler.</b>
@@ -343,7 +345,7 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
                   <b style={{ color: C.kirmizi }}>{onay.durum === 'sure_doldu' ? 'Onayın süresi doldu' : 'Onay iptal edildi'} — aşağıdan yeniden QR iste</b>
                 )}
                 {/* 📨 Telefonsuz: mühürsüz YOK (sahip) → merkez geç kapanış işler; önce içerideki başka biri kendi telefonuyla onaylayabilir */}
-                {!merkezAc ? (
+                {!(merkezAc || eskiGun) ? (
                   <button type="button" onClick={() => setMerkezAc(true)} style={{ background: 'none', border: 'none', color: C.soluk, textDecoration: 'underline', font: 'inherit', fontSize: 14, minHeight: 64, cursor: 'pointer' }}>
                     📵 Kapanışçının telefonu yok / çalışmıyor mu?</button>
                 ) : (
@@ -351,7 +353,7 @@ export default function KapanisSihirbazi({ d, subeId, tabletVar, kapat, bitti, u
                     <b>📨 Merkeze gönder</b>
                     <span style={{ fontSize: 13, color: C.soluk }}>Önce içeride telefonu olan başka biri QR'ı okutup onaylayabilir (kapanışçı o olur). Kimse yoksa: adını seç + PIN → rakamlar kaybolmaz, <b>merkez işleyince gün kapanır</b>. Göndermek "işim bitti, çıkıyorum" demektir — merkez işleyince <b>çıkışın gönderdiğin saatle</b> yazılır.</span>{/* K-5 (Codex): gönderim = ayrılma beyanı */}
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {iceride.length === 0 ? <span style={{ color: C.sari }}>İçeride kimse yok — önce QR ile giriş yap.</span>
+                      {iceride.length === 0 ? <span style={{ color: C.sari }}>{eskiGun ? 'O gün için giriş kaydı bulunamadı — merkezi ara, rakamlar bu bilgisayarda duruyor.' : 'İçeride kimse yok — önce QR ile giriş yap.'}</span>
                         : iceride.map((g) => <button key={g.personel_id} type="button" className={'aw-btn' + (mKisi === g.personel_id ? ' ana' : '')} onClick={() => setMKisi(g.personel_id)}>{g.ad}</button>)}
                     </div>
                     {mKisi && <input className="aw-in" style={{ width: 160, textAlign: 'center', letterSpacing: 8 }} type="password" inputMode="numeric" data-pin="1"

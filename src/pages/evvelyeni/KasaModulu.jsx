@@ -25,6 +25,7 @@ import { useEscKapat } from '../../utils/escYigini';
 import { yapabilir } from './yetki';   // 🔐 işlem düğmesi izni (sunucu da engeller)
 import { api } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
+import { yeniIstekId } from '../../utils/cihazImza';
 import { AY_UZUN, ayTR, GUN_UZUN } from '../../utils/trTarih';
 import { piDegiskenleri } from './tema';   // renkler TEK kaynak (T4-16)
 
@@ -125,20 +126,30 @@ const num = { fontFamily: 'var(--pi-f-num)', fontVariantNumeric: 'tabular-nums' 
 let sorDinle = null;
 function sor(o) {
   return new Promise((coz) => {
+    if (!sorDinle && o.secenekler) { coz(null); return; }
     if (!sorDinle) { coz(o.giris ? window.prompt(o.soru) : window.confirm(o.soru)); return; }   // eslint-disable-line no-alert
     sorDinle({ ...o, coz });
   });
 }
+// secenekler: [{ deger, ad }] verilirse 'Tamam' yerine o düğmeler çıkar → seçilen deger | null.
 // Y8 (sim 26 Eki): kalan window.confirm / window.prompt'lar için kısa yollar (aynı ortak pencere)
+// 💵 TUTAR OKU — kasa formlarının tek kapısı: '1.250,50' doğru okunur; boş / okunamayan tutar sessizce 0 ya da NaN gitmez, ne eksikse söyler.
+const tutarOku = (x, ad, { bos = null, eksi = false } = {}) => {
+  const n = sayiTR(x, null);
+  if (n === null) { if (bos !== null) return bos; throw new Error(`${ad} yaz`); }
+  if (Number.isNaN(n) || (!eksi && n < 0)) throw new Error(`${ad} okunamadı — 1.250,50 gibi yaz`);
+  return Math.round(n * 100) / 100;
+};
 const soruOnay = (soru, tamam = 'Evet') => sor({ soru, tamam });
+const soruTarih = (soru, ilk, tamam) => sor({ soru, giris: true, tip: 'date', ilk, tamam });   // → 'YYYY-AA-GG' | null
 const soruYaz = (soru, bos = false, enAz = 0) => sor({ soru, giris: true, bos, enAz, ipucu: enAz > 1 ? `en az ${enAz} harf` : undefined });   // Fable (F3.6): kısa yanıt sessizce yutulmasın
 function SorKatmani() {
   const [s, setS] = useState(null);
   const [m, setM] = useState('');
-  useEffect(() => { sorDinle = (o) => { setM(''); setS((onceki) => { if (onceki) onceki.coz(onceki.giris ? null : false); return o; }); }; return () => { sorDinle = null; }; }, []);
+  useEffect(() => { sorDinle = (o) => { setM(o.ilk || ''); setS((onceki) => { if (onceki) onceki.coz(onceki.giris || onceki.secenekler ? null : false); return o; }); }; return () => { sorDinle = null; }; }, []);
   useEffect(() => {   // Fable (F3.6): klavyede Esc = Vazgeç (PC ekranı)
     if (!s) return undefined;
-    const k = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setS(null); s.coz(s.giris ? null : false); } };
+    const k = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setS(null); s.coz(s.giris || s.secenekler ? null : false); } };
     window.addEventListener('keydown', k, true);
     return () => window.removeEventListener('keydown', k, true);
   }, [s]);   // Fable 7-A: üst üste soruda öncekini 'vazgeç' ile çöz
@@ -146,17 +157,18 @@ function SorKatmani() {
   const bitir = (v) => { const c = s.coz; setS(null); c(v); };
   const hazir = !s.giris || !!s.bos || m.trim().length >= Math.max(1, s.enAz || 0);   // bos: 'boş bırakabilirsin' soruları (Y8) · enAz: en az N harf
   return (
-    <div className="pi" role="dialog" aria-modal="true" aria-label={s.soru} onClick={() => bitir(s.giris ? null : false)}
+    <div className="pi" role="dialog" aria-modal="true" aria-label={s.soru} onClick={() => bitir(s.giris || s.secenekler ? null : false)}
       style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(30,20,12,.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
       <style>{PI_CSS}</style>
       <div onClick={(e) => e.stopPropagation()} style={{ ...kart, width: 'min(460px, 100%)', padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <b style={{ fontSize: 15, lineHeight: 1.35, whiteSpace: 'pre-line' }}>{s.soru}</b>
         {s.ipucu && <div style={{ fontSize: 12.5, color: R.not }}>{s.ipucu}</div>}
-        {s.giris && <input autoFocus value={m} onChange={(e) => setM(e.target.value)} placeholder={s.yer || 'kısaca yaz'}
+        {s.giris && <input autoFocus type={s.tip || 'text'} value={m} onChange={(e) => setM(e.target.value)} placeholder={s.yer || 'kısaca yaz'}
           onKeyDown={(e) => { if (e.key === 'Enter' && hazir) bitir(m.trim()); }} style={{ ...alanStil }} />}
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <Dugme onClick={() => bitir(s.giris ? null : false)}>Vazgeç</Dugme>
-          <Dugme ana disabled={!hazir} onClick={() => bitir(s.giris ? m.trim() : true)}>{s.tamam || 'Tamam'}</Dugme>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          <Dugme onClick={() => bitir(s.giris || s.secenekler ? null : false)}>Vazgeç</Dugme>
+          {s.secenekler ? s.secenekler.map((x) => <Dugme key={x.deger} ana onClick={() => bitir(x.deger)}>{x.ad}</Dugme>)
+            : <Dugme ana disabled={!hazir} onClick={() => bitir(s.giris ? m.trim() : true)}>{s.tamam || 'Tamam'}</Dugme>}
         </div>
       </div>
     </div>
@@ -228,6 +240,9 @@ function CepKart({ c, onAc, serit }) {
       )}
       {sayimKarti && !ss && !c.sayim_hata && serit && <span style={{ fontSize: 11.5, color: R.not2 }}>son 14 günde panelde sayım yok</span>}
       {(sayimKarti ? c.kirmizi.filter((t) => !DEFTER_SATIRI.test(t)) : c.kirmizi).map((t, i) => <span key={`k${i}`} style={{ fontSize: 11.5, fontWeight: 700, color: R.kirmizi }}>● {t}</span>)}
+      {/* kart kırmızı / sarıysa nedeni yazar; rakam yazmaz (kör sayım kartı) */}
+      {sayimKarti && [...c.kirmizi, ...c.sari].some((t) => /Eksi bakiye/i.test(t)) && <span style={{ fontSize: 11.5, fontWeight: 700, color: R.kirmizi }}>● defterde eksi görünüyor →</span>}
+      {sayimKarti && [...c.kirmizi, ...c.sari].some((t) => /Gün açık/i.test(t)) && <span style={{ fontSize: 11.5, fontWeight: 700, color: R.amber }}>● gün kapanmamış →</span>}
       {sayimKarti && c.kirmizi.some((t) => /açık fark/.test(t)) && <span style={{ fontSize: 11.5, fontWeight: 700, color: R.kirmizi }}>● açık fark var →</span>}
       {(sayimKarti ? c.sari.filter((t) => !DEFTER_SATIRI.test(t)) : c.sari).map((t, i) => <span key={`s${i}`} style={{ fontSize: 11.5, fontWeight: 700, color: R.amber }}>● {t}</span>)}
       {!bos && c.tur !== 'sube' && c.gelen.length > 0 && (
@@ -324,7 +339,7 @@ function HareketSatir({ h, cepAd, onIptal, onTeyit, onFis }) {
   }
   return (
     <div style={{ ...kart, padding: '9px 13px', display: 'grid', gridTemplateColumns: 'auto 1fr auto auto', gap: 10, alignItems: 'center' }}>
-      <Cip tur={h.tur === 'odeme' ? 'kirmizi' : cipTur}>{TUR_AD[h.tur]}</Cip>
+      <Cip tur={h.tur === 'odeme' ? 'kirmizi' : cipTur}>{h.kapali ? 'Kapalı gün' : TUR_AD[h.tur]}</Cip>
       <div style={{ minWidth: 0, cursor: h.tur === 'odeme' && onFis ? 'pointer' : 'default' }} onClick={h.tur === 'odeme' && onFis ? () => onFis(h) : undefined}
         title={h.tur === 'odeme' ? 'Ödeme fişini aç' : undefined}>
         <div style={{ fontWeight: 700, fontSize: 13, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>{ust} {cip}{h.eski_sistem && <Cip>eski sistemden</Cip>}{h.zaman && <span style={{ fontSize: 11, color: R.not2, fontWeight: 400 }} title="kaydın girildiği an">· {girisSaati(h)}</span>}{h.kaydeden && <span style={{ fontSize: 11, color: R.not2, fontWeight: 400 }}>· {h.kaydeden}</span>}</div>
@@ -341,7 +356,7 @@ function HareketSatir({ h, cepAd, onIptal, onTeyit, onFis }) {
 // ─── Form penceresi ───
 const BASLIK = {
   acilis: 'Açılış bakiyesi', donem: 'Yeni başlangıç', kapanis: 'Şube kapanışı', teslim: 'Şubeden teslim',
-  tasima: 'Para taşı / hesaba yatır', sayim: 'Sayım / ekstre bakiyesi', odeme: 'Ödeme', coz: 'Farkı çöz', iptal: 'Kaydı iptal et', aktar: 'Eski sistemden aktar',
+  tasima: 'Para taşı / hesaba yatır', sayim: 'Sayım / ekstre bakiyesi', odeme: 'Ödeme', coz: 'Farkı çöz', iptal: 'Kaydı iptal et',
 };
 // 🔄 VERİ YÜKLE — "son istek kazanır" kancası TEK yerde (Dalga 5, T4-09: 12 modül aynı no/useRef/try bloğunu kopyalıyordu).
 // yol değişince yeniden yükler; geç gelen ESKİ yanıt yok sayılır. sifirla: yüklerken eski veri gizlensin. Dönüş: yukle (elle yenile).
@@ -356,6 +371,11 @@ function useSonIstek(yol, setV, setHata, sifirla = false) {
   useEffect(() => { yukle(); }, [yukle]);
   return yukle;
 }
+
+// Okuma hatası, ekranda ÖNCEKİ veri dururken: hangi ayın rakamına baktığı karışmasın (hata yalnız ilk açılışta görünüyordu)
+const OkumaHatasi = ({ hata, yukle }) => (hata ? (
+  <div role="alert" style={{ ...kart, padding: '10px 14px', color: R.kirmizi, borderColor: R.kirmizi }}>Yeni veri okunamadı: {hata}. Aşağıdaki rakamlar önceki seçimden. <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div>
+) : null);
 
 // 📅 AY SEÇİCİ — TEK bileşen (Dalga 5, T4-10: 13 yerde aynı input + 'boş ay seçilemez' koruması). Görünüş çağıranın style'ıyla.
 function AySecici({ ay, setAy, style, ...p }) {
@@ -407,14 +427,13 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
     .map((c) => <option key={c.id} value={c.id}>{c.ad}{bakiyeli ? ` · ${fmt(bak[c.id])} ₺` : ''}</option>);
   const ilk = (turler) => (cepler.find((c) => (!turler || turler.includes(c.tur)) && !c.gizli) || {}).id || '';
   const [d, setD] = useState(() => ({
-    is_gunu: form.gun || gun, cep: form.cep || ilk(tip === 'kapanis' ? ['sube'] : null),
+    is_gunu: form.gun || (gun === veri.bugun ? veri.is_gunu || gun : gun), cep: form.cep || ilk(tip === 'kapanis' ? ['sube'] : null),
     kaynak: form.kaynak || ilk(tip === 'teslim' ? ['sube'] : null), hedef: ilk(tip === 'teslim' ? ['ev'] : ['ev', 'hesap']), tutar: form.tutar != null ? String(form.tutar) : '',
     alt: 'borc', kimin: 'Ortak', parcalar: [{ cep: '', tutar: '' }], sorumlu: '', sebep: '',
   }));
   const [hata, setHata] = useState('');
   const [mesgul, setMesgul] = useState(false);
   const [fark, setFark] = useState(null);
-  const [aktar, setAktar] = useState(null);
   const [donem, setDonem] = useState(null);
   const [sayimDefter, setSayimDefter] = useState(null);
   useEffect(() => { setHata(''); }, [d]);   // B65: form değişince eski hata metni kalmasın
@@ -429,7 +448,6 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
   useEffect(() => {
     // Fable + Codex (21 Eki): sebep KENDİLİĞİNDEN seçilmez (ilk seçenek 'defter doğru' farkı ertesi gün yeniden doğuruyordu); tarih = BUGÜN
     if (tip === 'coz') api(`/evvel-yeni/kasa/fark/${form.id}`).then((f) => { setFark(f); setD((x) => ({ ...x, sebep: '', tutar: '', is_gunu: f.bugun < f.tarih ? f.tarih : f.bugun })); }).catch((e) => setHata(e.message));
-    if (tip === 'aktar') api('/evvel-yeni/kasa/aktar?kuru=true', { method: 'POST' }).then(setAktar).catch((e) => setHata(e.message));
     if (tip === 'donem') setD((x) => ({ ...x, is_gunu: veri.bugun }));
   }, [tip, form.id]);   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -439,7 +457,12 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
     api(`/evvel-yeni/kasa/cep/${encodeURIComponent(d.cep)}?gun=${d.is_gunu}`).then((r) => setSayimDefter(r.cep.bakiye)).catch(() => setSayimDefter(null));
   }, [tip, d.cep, d.is_gunu]);
 
-  const parcaToplam = d.parcalar.reduce((a, p) => a + (Number(p.tutar) || 0), 0);
+  const parcaToplam = d.parcalar.reduce((a, p) => a + (sayiTR(p.tutar, 0) || 0), 0);
+  const istek = useRef(yeniIstekId());   // bu form bir kez yazılır: ağ koptu / çift dokunma ikinci kayıt açmaz
+  const parcaOku = () => d.parcalar.filter((p) => p.cep || String(p.tutar || '').trim()).map((p) => {
+    if (!p.cep) throw new Error('Tutar yazdığın satırda cep seç');
+    return { cep: p.cep, tutar: tutarOku(p.tutar, `${cepAdi(p.cep)} tutarını`) };
+  }).filter((p) => p.tutar > 0);
   const gonder = async () => {
     setHata(''); setMesgul(true);
     try {
@@ -453,46 +476,45 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
         onToast?.(`Yeni dönem ${tUzun(d.is_gunu)} başladı — her cebin açılışını gir`);
         onBitti(d.is_gunu);
         return;
-      } else if (tip === 'aktar') {
-        const r = await api('/evvel-yeni/kasa/aktar?kuru=false', { method: 'POST' });
-        onToast?.(`Aktarıldı: ${r.ozet.kapanis} kapanış · ${r.ozet.teslim} teslim`);
       } else if (tip === 'iptal') {
         const r = await api(`/evvel-yeni/kasa/hareket/${form.id}/iptal`, { method: 'POST', body: { sebep: d.sebep } });
         onToast?.(r?.iptal_sayi > 1 ? `Taşımanın ${r.iptal_sayi} satırı birlikte iptal edildi (iz duruyor)` : 'Kayıt iptal edildi (iz duruyor)');
       } else {
-        const body = { tur: tip === 'coz' ? 'cozum' : tip, is_gunu: d.is_gunu };
+        const body = { tur: tip === 'coz' ? 'cozum' : tip, is_gunu: d.is_gunu, istek_id: istek.current };
         if (['acilis', 'kapanis', 'sayim'].includes(tip)) body.cep = d.cep;
         if (tip === 'teslim') { body.kaynak = d.kaynak; body.hedef = d.hedef; body.teslim_eden = d.teslim_eden; if (form.kesim_ref) body.kesim_ref = form.kesim_ref; }   // E7: son aktarım listesinden
         if (tip === 'tasima') {
           body.hedef = d.hedef;
-          body.parcalar = d.parcalar.filter((p) => p.cep && Number(p.tutar) > 0).map((p) => ({ cep: p.cep, tutar: Number(p.tutar) }));
+          body.parcalar = parcaOku();
         }
-        if (tip === 'sayim') body.sayilan = Number(d.sayilan);
-        else if (tip !== 'coz' && tip !== 'odeme' && tip !== 'tasima') body.tutar = Number(d.tutar);
-        if (tip === 'kapanis') { body.kart = Number(d.kart || 0); body.online = Number(d.online || 0); }
+        if (tip === 'sayim') body.sayilan = tutarOku(d.sayilan, 'Sayılan tutarı');
+        else if (tip === 'kapanis') {
+          if (d.kapali) Object.assign(body, { kapali: true, tutar: 0, kart: 0, online: 0 });
+          else Object.assign(body, { tutar: tutarOku(d.tutar, 'Nakit tutarını'), kart: tutarOku(d.kart, 'POS tutarını', { bos: 0 }), online: tutarOku(d.online, 'Online tutarını', { bos: 0 }) });
+        } else if (tip !== 'coz' && tip !== 'odeme' && tip !== 'tasima') body.tutar = tutarOku(d.tutar, tip === 'acilis' ? 'Açılış tutarını' : 'Tutarı');
         if (tip === 'odeme') {
-          body.tutar = Number(d.tutar); body.aciklama = d.aciklama; body.kimin = d.kimin;
-          body.parcalar = d.parcalar.filter((p) => p.cep && Number(p.tutar) > 0).map((p) => ({ cep: p.cep, tutar: Number(p.tutar) }));
+          body.tutar = tutarOku(d.tutar, 'Tutarı'); body.aciklama = d.aciklama; body.kimin = d.kimin;
+          body.parcalar = parcaOku();
         }
         if (tip === 'coz') {
           body.fark_id = form.id; body.sebep = d.sebep; body.sorumlu = d.sorumlu; body.not = d.not;
           if ((d.sebep === 'kartla' || d.sebep === 'nakit_yazilmamis') && String(d.tutar || '').trim()) body.tutar = String(d.tutar).trim();   // kısmi (sunucu TrTutar okur)
           if (d.sebep === 'teslim_edildi') { body.hedef = d.patron; body.teslim_eden = d.teslim_eden; }   // sahip 31 Eki (patron ayrı alan — d.hedef başka formlar için ön seçili; patron boşken düğme kapalı): para patronun cebine
         }
-        await api('/evvel-yeni/kasa/hareket', { method: 'POST', body });
-        onToast?.('Kaydedildi');
+        const r = await api('/evvel-yeni/kasa/hareket', { method: 'POST', body });
+        onToast?.(r?.tekrar ? r.mesaj : 'Kaydedildi');
       }
-      onBitti(tip === 'aktar' || tip === 'iptal' || tip === 'coz' ? null : d.is_gunu);
+      onBitti(tip === 'iptal' || tip === 'coz' ? null : d.is_gunu);
     } catch (e) {
       setHata(e?.message || 'Kaydedilemedi');
     } finally { setMesgul(false); }
   };
 
-  const gunAlani = !['acilis', 'iptal', 'aktar', 'donem'].includes(tip) && (
+  const gunAlani = !['acilis', 'iptal', 'donem'].includes(tip) && (
     <Alan etiket="Gün"><input type="date" value={d.is_gunu} min={veri.baslangic} max={veri.bugun} onChange={set('is_gunu')} style={alanStil} /></Alan>
   );
   const tutarAlani = (etiket = 'Tutar (₺)') => (
-    <Alan etiket={etiket}><input type="number" min="0" step="0.01" inputMode="decimal" value={d.tutar || ''} onChange={set('tutar')} style={alanStil} /></Alan>
+    <Alan etiket={etiket}><input inputMode="decimal" value={d.tutar || ''} onChange={set('tutar')} style={alanStil} /></Alan>
   );
   const izgara = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 10 };
   const secili = d.parcalar.map((p) => p.cep);
@@ -520,9 +542,11 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
             <Alan etiket="Şube"><select value={d.cep} onChange={set('cep')} style={alanStil}>{secenek(['sube'])}</select></Alan>
             {gunAlani}
             {tutarAlani('Nakit (₺)')}
-            <Alan etiket="POS / kart (₺)" ipucu="Ertesi gün bankaya kendiliğinden geçer"><input type="number" min="0" step="0.01" value={d.kart || ''} onChange={set('kart')} style={alanStil} /></Alan>
-            <Alan etiket="Online (₺)" ipucu="Platform öder, elle girilir"><input type="number" min="0" step="0.01" value={d.online || ''} onChange={set('online')} style={alanStil} /></Alan>
+            <Alan etiket="POS / kart (₺)" ipucu="Ertesi gün bankaya kendiliğinden geçer"><input inputMode="decimal" value={d.kart || ''} onChange={set('kart')} style={alanStil} /></Alan>
+            <Alan etiket="Online (₺)" ipucu="Platform öder, elle girilir"><input inputMode="decimal" value={d.online || ''} onChange={set('online')} style={alanStil} /></Alan>
           </div>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}><input type="checkbox" checked={!!d.kapali} onChange={(e) => setD((x) => ({ ...x, kapali: e.target.checked, ...(e.target.checked ? { tutar: '', kart: '', online: '' } : {}) }))} />
+            Şube o gün kapalıydı (ciro yok, eksik kapanış uyarısı kalkar)</label>
         </>)}
 
         {tip === 'teslim' && (
@@ -555,7 +579,7 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
                       gizli (pasif) cep de parası kaldıysa görünür ki dışarı taşınabilsin; seçili olan her zaman listede */}
                   {cepler.filter((c) => c.id === p.cep || (bak[c.id] || 0) >= 0.005).map((c) => <option key={c.id} value={c.id} disabled={c.id === d.hedef || (secili.includes(c.id) && p.cep !== c.id) || (c.tur === 'sube' && hc.tur === 'ev')}>{c.ad} · şu an {fmt(bak[c.id])} ₺</option>)}
                 </select>
-                <input type="number" min="0" step="0.01" placeholder="Tutar" value={p.tutar} onChange={(e) => setD((x) => ({ ...x, parcalar: x.parcalar.map((q, j) => (j === i ? { ...q, tutar: e.target.value } : q)) }))} style={alanStil} />
+                <input inputMode="decimal" placeholder="Tutar" value={p.tutar} onChange={(e) => setD((x) => ({ ...x, parcalar: x.parcalar.map((q, j) => (j === i ? { ...q, tutar: e.target.value } : q)) }))} style={alanStil} />
                 <Dugme kucuk onClick={() => setD((x) => ({ ...x, parcalar: x.parcalar.filter((_, j) => j !== i) }))}>Sil</Dugme>
                 {pc.tur === 'sube' && hc.tur === 'ev' && <div style={{ gridColumn: '1/-1', fontSize: 12, color: R.amber }}>Şubeden patrona para TESLİM ile geçer.</div>}
               </div>
@@ -573,10 +597,11 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
               <select value={d.cep} onChange={set('cep')} style={alanStil}>{secenek(null)}</select>
             </Alan>
             {gunAlani}
-            <Alan etiket="Sayılan (₺)"><input type="number" min="0" step="0.01" value={d.sayilan ?? ''} onChange={set('sayilan')} style={alanStil} /></Alan>
+            <Alan etiket="Sayılan (₺)"><input inputMode="decimal" value={d.sayilan ?? ''} onChange={set('sayilan')} style={alanStil} /></Alan>
           </div>
           {sayimDefter !== null && (() => {
-            const s = d.sayilan === undefined || d.sayilan === '' ? null : Number(d.sayilan);
+            const n0 = sayiTR(d.sayilan, null);
+            const s = Number.isNaN(n0) ? null : n0;
             const f = s === null ? 0 : sayimDefter - s;
             return (
               <div style={{ padding: '9px 12px', borderRadius: 9, fontSize: 12.5, background: R.girinti, color: s === null ? R.metin2 : Math.abs(f) < 0.005 ? R.yesil : R.amber }}>
@@ -602,13 +627,13 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
                 <option value="">Cep seç</option>
                 {cepler.map((c) => <option key={c.id} value={c.id} disabled={(secili.includes(c.id) && p.cep !== c.id) || (bak[c.id] || 0) <= 0}>{c.ad} · {(bak[c.id] || 0) <= 0 ? 'boş' : `${fmt(bak[c.id])} ₺`}</option>)}
               </select>
-              <input type="number" min="0" step="0.01" placeholder="Tutar" value={p.tutar} onChange={(e) => setD((x) => ({ ...x, parcalar: x.parcalar.map((q, j) => (j === i ? { ...q, tutar: e.target.value } : q)) }))} style={alanStil} />
+              <input inputMode="decimal" placeholder="Tutar" value={p.tutar} onChange={(e) => setD((x) => ({ ...x, parcalar: x.parcalar.map((q, j) => (j === i ? { ...q, tutar: e.target.value } : q)) }))} style={alanStil} />
               <Dugme kucuk onClick={() => setD((x) => ({ ...x, parcalar: x.parcalar.filter((_, j) => j !== i) }))}>Sil</Dugme>
             </div>
           ))}
           <div><Dugme kucuk onClick={() => setD((x) => ({ ...x, parcalar: [...x.parcalar, { cep: '', tutar: '' }] }))}>+ Kaynak ekle</Dugme></div>
-          <div style={{ padding: '8px 12px', borderRadius: 9, fontSize: 12.5, background: R.girinti, color: Math.abs(parcaToplam - Number(d.tutar || 0)) < 0.5 && parcaToplam > 0 ? R.yesil : R.amber }}>
-            Kaynaklar <b style={num}>{fmt(parcaToplam)}</b> · ödeme <b style={num}>{fmt(d.tutar)}</b>
+          <div style={{ padding: '8px 12px', borderRadius: 9, fontSize: 12.5, background: R.girinti, color: Math.abs(parcaToplam - (sayiTR(d.tutar, 0) || 0)) < 0.005 && parcaToplam > 0 ? R.yesil : R.amber }}>
+            Kaynaklar <b style={num}>{fmt(parcaToplam)}</b> · ödeme <b style={num}>{fmt(sayiTR(d.tutar, 0) || 0)}</b>
           </div>
         </>)}
 
@@ -677,27 +702,11 @@ function FormPenceresi({ form, veri, gun, onKapat, onBitti, onToast }) {
           )}
         </>)}
 
-        {tip === 'aktar' && (aktar ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: R.metin2 }}>
-            <div>Eski sistemden <b>yalnız okunur</b>; eski tablolara dokunulmaz. Aynı kayıt iki kez aktarılmaz.</div>
-            <div style={{ ...num }}>
-              <b style={{ color: R.krem }}>{aktar.ozet.kapanis}</b> kapanış (nakit kasaya, kart yalnız bilgi) ·{' '}
-              <b style={{ color: R.krem }}>{aktar.ozet.teslim}</b> teslim (patron evlerine) · {aktar.ozet.zaten_aktarilmis} zaten aktarılmış
-            </div>
-            {aktar.ozet.eslesmeyen_teslim > 0 && (
-              <div style={{ color: R.amber }}>⚠ {aktar.ozet.eslesmeyen_teslim} teslim alınmayacak — alan kişi Onur/Fethi/Fatma diye tanınmadı: {aktar.eslesmeyen_teslim.slice(0, 6).map((x) => `${x.gun} ${x.sube} → "${x.alan || '?'}" ${fmt(x.tutar)}`).join(' · ')}</div>
-            )}
-            {aktar.ozet.dis_kaynak_elle > 0 && (
-              <div style={{ color: R.amber }}>⚠ {aktar.ozet.dis_kaynak_elle} dış kaynak kaydı otomatik alınmaz — eski sistem paranın kimde olduğunu tutmuyor. "Dış giriş" ile elle girilmeli.</div>
-            )}
-          </div>
-        ) : !hata && <div style={{ color: R.not }}>Eski sistem okunuyor…</div>)}
-
         {hata && <div style={{ color: R.kirmizi, fontSize: 13, fontWeight: 600 }}>{hata}</div>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Dugme ana onClick={gonder} disabled={mesgul || (tip === 'aktar' && !aktar) || (tip === 'coz' && (!fark || !d.sebep || (d.sebep === 'teslim_edildi' && (!d.patron || !String(d.teslim_eden || '').trim()))))}>
+          <Dugme ana onClick={gonder} disabled={mesgul || (tip === 'coz' && (!fark || !d.sebep || (d.sebep === 'teslim_edildi' && (!d.patron || !String(d.teslim_eden || '').trim()))))}>
             {mesgul ? 'Kaydediliyor…' : tip === 'donem' ? (donem ? `${tUzun(d.is_gunu)} itibarıyla yeni dönemi başlat` : 'Önce ne olacağını göster')
-              : tip === 'aktar' ? 'Aktar' : tip === 'iptal' ? 'İptal et' : tip === 'coz' ? 'Farkı kapat' : 'Kaydet'}
+              : tip === 'iptal' ? 'İptal et' : tip === 'coz' ? 'Farkı kapat' : 'Kaydet'}
           </Dugme>
         </div>
       </div>
@@ -823,13 +832,13 @@ function TeslimSekmesi({ onToast, onDegisti }) {
   // "aldım, tuttu"; yalnız farklıysa tutar yazılır. Dokunulmazsa aynı gün kendiliğinden kabul (OTOMATIK_KABUL_GUN 0, sahip 17 Eki).
   const alMesgul = useRef(false);   // Fable nit: çift tıklamada 2. istek 409 → boş düzeltme kaydı yazmasın
   const al = async (x, tutar) => {
-    const t = tutar !== undefined ? tutar : say[x.id];
-    if (t === undefined || t === '') { onToast?.('Önce saydığın tutarı yaz'); return; }
     if (alMesgul.current) return;
+    let t;
+    try { t = tutar !== undefined ? tutar : tutarOku(say[x.id], 'Saydığın tutarı'); } catch (e) { onToast?.(e.message); return; }
     alMesgul.current = true;
     try {
-      await api(`/evvel-yeni/kasa/hareket/${x.id}/onay`, { method: 'POST', body: { alinan: Number(t) } });
-      const f = x.tutar - Number(t);
+      await api(`/evvel-yeni/kasa/hareket/${x.id}/onay`, { method: 'POST', body: { alinan: t } });
+      const f = x.tutar - t;
       onToast?.(f ? `Alındı — ${fmt(Math.abs(f))} ₺ ${f > 0 ? 'eksik' : 'fazla'}, açık farka yazıldı` : 'Alındı, tuttu');
       setSay((s0) => { const k = { ...s0 }; delete k[x.id]; return k; });
       setAcikGiris((s0) => ({ ...s0, [x.id]: false }));
@@ -841,8 +850,8 @@ function TeslimSekmesi({ onToast, onDegisti }) {
         // T-3 geriye dönük L4b (Opus + Codex değiştir · Fable ifade): karar SUNUCUDA — yalnız kendiliğinden kabul edilmiş, elle
         // dokunulmamış teslime yazar ve şimdiki 'alınan'la karşılaştırır; başkası onayladıysa onun saydığı ezilmez (409 + kim/ne kadar)
         try {
-          const r = await api(`/evvel-yeni/kasa/hareket/${x.id}/teslim-duzelt`, { method: 'POST', body: { alinan: Number(t), yaris: true } });
-          const f = x.tutar - Number(t);
+          const r = await api(`/evvel-yeni/kasa/hareket/${x.id}/teslim-duzelt`, { method: 'POST', body: { alinan: t, yaris: true } });
+          const f = x.tutar - t;
           onToast?.(r?.degismedi || !f ? 'Teslim kendiliğinden kabul edilmişti — saydığın tutar tuttu ✓'
             : `Teslim kendiliğinden kabul edilmişti — saydığın tutar düzeltme olarak yazıldı (${fmt(Math.abs(f))} ₺ ${f > 0 ? 'eksik' : 'fazla'})`);
         } catch (e2) { onToast?.(e2.message); return; }   // başkası onayladı / yazılamadı: sayılan tutar ve giriş kalsın
@@ -855,10 +864,9 @@ function TeslimSekmesi({ onToast, onDegisti }) {
     } finally { alMesgul.current = false; }
   };
   const duzelt = async (x) => {
-    const t = duz[x.id];
-    if (t === undefined || t === '') { onToast?.('Saydığın tutarı yaz'); return; }
     try {
-      await api(`/evvel-yeni/kasa/hareket/${x.id}/teslim-duzelt`, { method: 'POST', body: { alinan: Number(t) } });
+      const t = tutarOku(duz[x.id], 'Saydığın tutarı');
+      await api(`/evvel-yeni/kasa/hareket/${x.id}/teslim-duzelt`, { method: 'POST', body: { alinan: t } });
       onToast?.('Düzeltildi — fark açık farka yazıldı');
       setDuz((s0) => { const k = { ...s0 }; delete k[x.id]; return k; });
       yukle(); onDegisti?.();
@@ -919,7 +927,7 @@ function TeslimSekmesi({ onToast, onDegisti }) {
                     border: 'none', background: 'transparent', color: R.not, textDecoration: 'underline', cursor: 'pointer', font: 'inherit', fontSize: 12.5,
                   }}>Farklı saydım</button>
                 </>) : (<>
-                  <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="saydığın tutar" aria-label="Saydığın tutar" autoFocus
+                  <input inputMode="decimal" placeholder="saydığın tutar" aria-label="Saydığın tutar" autoFocus
                     value={say[x.id] ?? ''} onChange={(e) => setSay((s0) => ({ ...s0, [x.id]: e.target.value }))}
                     style={{ ...alanStil, width: 140, padding: '9px 10px', fontSize: 15 }} />
                   <Dugme ana disabled={say[x.id] === undefined || say[x.id] === ''} onClick={() => al(x)}>Kaydet</Dugme>
@@ -954,7 +962,7 @@ function TeslimSekmesi({ onToast, onDegisti }) {
                         <Dugme kucuk onClick={() => setDuz((s0) => ({ ...s0, [x.id]: '' }))}>Düzelt</Dugme>
                       ) : (
                         <span style={{ display: 'inline-flex', gap: 4 }}>
-                          <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="sayılan" aria-label="Gerçekte sayılan" value={duz[x.id]}
+                          <input inputMode="decimal" placeholder="sayılan" aria-label="Gerçekte sayılan" value={duz[x.id]}
                             onChange={(e) => setDuz((s0) => ({ ...s0, [x.id]: e.target.value }))} style={{ ...alanStil, width: 100, padding: '4px 6px' }} />
                           <Dugme kucuk ana disabled={duz[x.id] === ''} onClick={() => duzelt(x)}>Kaydet</Dugme>
                         </span>
@@ -979,18 +987,21 @@ function BankaSekmesi({ onToast, onDegisti }) {
   const [hata, setHata] = useState(null);
   const [ekstre, setEkstre] = useState({});
   const [acik, setAcik] = useState({});
+  const istekler = useRef({});
   const no = useRef(0);
   const yukle = useCallback(async () => {
     const n = ++no.current;
+    setV((x) => (x && x.ay !== ay ? null : x));   // ay değişince eski ayın rakamı ekranda kalmasın
     try { const r = await api(`/evvel-yeni/kasa/banka-mutabakat?ay=${ay}`); if (n === no.current) { setV(r); setHata(null); } } catch (e) { if (n === no.current) setHata(e?.message || 'okunamadı'); }
   }, [ay]);
   useEffect(() => { yukle(); }, [yukle]);
   const karsilastir = async (b) => {
     const anahtar = `${v.ay}|${b.cep}`;
-    const t = ekstre[anahtar];
-    if (t === undefined || t === '') { onToast?.('Ekstredeki bakiyeyi yaz'); return; }
     try {
-      await api('/evvel-yeni/kasa/hareket', { method: 'POST', body: { tur: 'sayim', cep: b.cep, is_gunu: v.kesit, sayilan: Number(t) } });
+      const t = tutarOku(ekstre[anahtar], 'Ekstredeki bakiyeyi');
+      istekler.current[anahtar] = istekler.current[anahtar] || yeniIstekId();
+      await api('/evvel-yeni/kasa/hareket', { method: 'POST', body: { tur: 'sayim', cep: b.cep, is_gunu: v.kesit, sayilan: t, istek_id: istekler.current[anahtar] } });
+      delete istekler.current[anahtar];
       onToast?.('Ekstre bakiyesi kaydedildi');
       setEkstre((x) => { const k = { ...x }; delete k[anahtar]; return k; });
       yukle(); onDegisti?.();
@@ -1033,7 +1044,7 @@ function BankaSekmesi({ onToast, onDegisti }) {
               ))}
               {b.duzeltme_sonrasi !== b.program_ay_sonu && <div style={{ fontSize: 12, color: R.not }}>Ekstre düzeltmesi sonrası bakiye: <b style={num}>{fmt(b.duzeltme_sonrasi)}</b> ₺</div>}
               <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                <input type="number" step="0.01" inputMode="decimal" placeholder={`ekstredeki ${tUzun(v.kesit)} bakiyesi`} aria-label={`${b.ad} ekstre bakiyesi`}
+                <input inputMode="decimal" placeholder={`ekstredeki ${tUzun(v.kesit)} bakiyesi`} aria-label={`${b.ad} ekstre bakiyesi`}
                   value={ekstre[an] ?? ''} onChange={(ev) => setEkstre((x) => ({ ...x, [an]: ev.target.value }))} style={{ ...alanStil, flex: 1, minWidth: 160 }} />
                 <Dugme ana disabled={ekstre[an] === undefined || ekstre[an] === ''} onClick={() => karsilastir(b)}>{e ? 'Yeni ekstre' : 'Karşılaştır'}</Dugme>
               </div>
@@ -1201,8 +1212,7 @@ export default function KasaModulu({ gorunum, onToast, onSekme, sekmesiz, onVeri
     } catch (e) { onToast?.(e.message); }
   };
   const teslimAl = async (id, sayilan) => {
-    if (sayilan === '' || sayilan == null || Number.isNaN(Number(sayilan))) { onToast?.('Önce saydığın tutarı yaz'); return; }
-    try { await api(`/evvel-yeni/kasa/hareket/${id}/onay`, { method: 'POST', body: { alinan: Number(sayilan) } }); onToast?.('Teslim alındı'); yukle(); } catch (e) { onToast?.(e.message); }
+    try { await api(`/evvel-yeni/kasa/hareket/${id}/onay`, { method: 'POST', body: { alinan: tutarOku(sayilan, 'Saydığın tutarı') } }); onToast?.('Teslim alındı'); yukle(); } catch (e) { onToast?.(e.message); }
   };
 
   // ── ÇEKMECE: satırlar kapı, geri yolu yığından ──
@@ -1296,7 +1306,7 @@ export default function KasaModulu({ gorunum, onToast, onSekme, sekmesiz, onVeri
           not: a.farklar.length ? null : 'Henüz hiç fark yok.',
           iz: a.gun_gun.slice().reverse().map((x) => ({
             ad: `Gün sonu açık ${tl(x.gun_sonu_acik)}`, zaman: tUzun(x.gun),
-            detay: `yeni ${fmt(x.yeni)} · deftere geri ${fmt(x.geri_donen)} · kabul ${fmt(x.kabul_edilen || 0)} · açılış ${fmt(x.baslangic_esitleme || 0)} · kayba ${fmt(x.kayba_yazilan)} · harcamaya ${fmt(x.harcamaya_yazilan)} · toplam kayıp ${fmt(x.toplam_kayip)} · toplam kayıtsız harcama ${fmt(x.toplam_harcanan)}`,
+            detay: `yeni ${fmt(x.yeni)} · deftere geri ${fmt(x.geri_donen)} · kabul ${fmt(x.kabul_edilen || 0)} · açılış ${fmt(x.baslangic_esitleme || 0)} · kayba ${fmt(x.kayba_yazilan)} · harcamaya ${fmt(x.harcamaya_yazilan)} · patrona elden ${fmt(x.patrona_elden || 0)} · toplam kayıp ${fmt(x.toplam_kayip)} · toplam kayıtsız harcama ${fmt(x.toplam_harcanan)}`,
             renk: x.gun_sonu_acik ? R.kirmizi : R.yesil,
           })),
         });
@@ -1392,7 +1402,7 @@ export default function KasaModulu({ gorunum, onToast, onSekme, sekmesiz, onVeri
         {yapabilir('kasa.donem') && <details style={{ fontSize: 13 }}>
           <summary style={{ cursor: 'pointer', color: R.not, padding: '6px 4px' }}>⚙️ Ayarlar</summary>
           <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-            {veri.senkron?.kopru === 'acik' && <Dugme kucuk onClick={() => formAc('aktar')} title="Dönem başından bu yana kapanış ve teslimleri eski sistemden okur">Eski sistemden aktar</Dugme>}{/* A3: eski köprü kapanınca gizli */}
+
             <Dugme kucuk onClick={() => formAc('donem')} title="Önceki kayıtlar arşive geçer; her cep sayılıp yeniden başlanır">Yeni başlangıç</Dugme>
           </div>
         </details>}
@@ -1425,14 +1435,11 @@ export default function KasaModulu({ gorunum, onToast, onSekme, sekmesiz, onVeri
         </div>
       ) : (
         <div style={{ fontSize: 11.5, color: veri.senkron.gecikti ? R.amber : R.not2 }}>
-          {/* B14: eski köprü ayrı — patlasa da yeni panel kayıtları işlenir */}
-          {veri.senkron.kopru === 'acik' ? 'Eski sistemle yan yana · köprü' : 'Otomatik işler'} {saatKisa(veri.senkron.zaman)}
+          Otomatik işler {saatKisa(veri.senkron.zaman)}
           {veri.senkron.gecikti ? ' — gecikti' : ''}
           {[[veri.senkron.otomatik_kabul, 'teslim otomatik kabul'], [veri.senkron.pos_otomatik, 'POS'], [veri.senkron.panel_sayim, 'sayım aktarıldı']]
             .filter(([n]) => n > 0).map(([n, ad]) => ` · ${n} ${ad}`).join('')}
           {(veri.senkron.hatalar || []).length > 0 && <span style={{ color: R.amber }}> · ⚠ {veri.senkron.hatalar.join(' · ')} (yeni panel kayıtları yine işlendi)</span>}
-          {veri.senkron.kopru !== 'acik' ? '' : (veri.senkron.kapanis || veri.senkron.teslim) ? ` · yeni: ${veri.senkron.kapanis} kapanış, ${veri.senkron.teslim} teslim` : ' · yeni kayıt yok'}
-          {veri.senkron.eslesmeyen_teslim ? <span style={{ color: R.amber }}> · {veri.senkron.eslesmeyen_teslim} teslim alıcısı tanınmadı</span> : null}
         </div>
       ))}
       {(veri.kesim_elle || []).length > 0 && sekme === 'uyarilar' && (   // 🟡 E7: son aktarımın yazamadığı eski satırlar — yazılınca kendiliğinden düşer
@@ -1502,7 +1509,7 @@ export default function KasaModulu({ gorunum, onToast, onSekme, sekmesiz, onVeri
         {kiraHesap.length > 0 && (<><div id="kira-bolumu" style={etiketStil}>Kira hesabı · işletmeden ayrı</div><KartIzgara liste={kiraHesap} /></>)}
       </>)}
       {(sekme === 'isler' || String(sekme).startsWith('isler_')) && (
-          (() => { const isler = isGrup ? veri.isler.filter((x) => isGrubu(x) === isGrup) : veri.isler;
+          (() => { const okunamadi = (veri.okunamayan_isler || []).length; const isler = isGrup ? veri.isler.filter((x) => isGrubu(x) === isGrup) : veri.isler;
             // K-3: onay bekleyen kapanışın günü + şubesi için görülmemiş "kapanış uyarılı" kaydı sayısı (aynı liste — ayrı uç yok)
             const kapanisUyari = (x) => (x.tur !== 'kapanis' ? 0 : veri.isler.filter((u) => u.tur === 'kapanis_uyarili' && u.tarih === x.tarih
               && (u.sube_id && x.sube_id ? String(u.sube_id) === String(x.sube_id) : !!u.ad && String(x.ad || '').startsWith(`${u.ad} `))).length);   // Fable: şube kimliğiyle eşle
@@ -1513,9 +1520,9 @@ export default function KasaModulu({ gorunum, onToast, onSekme, sekmesiz, onVeri
                 if (!(await sor({ soru: `${x.ad} ${tKisa(x.tarih)} kapanışı, personelin girdiği verilerle GEÇ KAPANIŞ olarak işlensin mi?${x.ozet ? `
 ${x.ozet}` : ''}
 (${/^Telefonsuz/.test(x.sebep || '') ? 'Not' : 'Reddin sebebi'}: ${x.sebep})`, tamam: 'Geç kapanış olarak işle' }))) return;
-                try { const r = await api(x.islem || '/evvel-yeni/kasa/gec-kapanis', { method: 'POST', body: { deneme_id: x.id } }); onToast?.(r.mesaj); yukle(); } catch (e) { onToast?.(e.message); }
+                try { const r = await api(x.islem, { method: 'POST', body: { deneme_id: x.id } }); onToast?.(r.mesaj); yukle(); } catch (e) { onToast?.(e.message); }
               }}
-              onKapanisGordum={async (x) => { try { await api(x.gordum || '/evvel-yeni/kasa/kapanis-uyari-gordum', { method: 'POST', body: { deneme_id: x.id } }); yukle(); } catch (e) { onToast?.(e.message); } }}
+              onKapanisGordum={async (x) => { try { await api(x.gordum, { method: 'POST', body: { deneme_id: x.id } }); yukle(); } catch (e) { onToast?.(e.message); } }}
               onGenelGordum={async (x) => { try { await api(x.gordum.yol, { method: 'POST', body: x.gordum.govde }); yukle(); } catch (e) { onToast?.(e.message); } }}
               onGenelEylem={async (x, e) => {   // adım 175: modülün tarif ettiği düğme (ör. 'Ürün aç girilmemiş · 24 adet düş')
                 if (e.sor && !(await sor({ soru: e.sor, tamam: e.etiket }))) return;
@@ -1529,6 +1536,7 @@ ${x.ozet}` : ''}
                 {k ? <Cip tur="kirmizi">{k}</Cip> : <Cip tur="yesil">{b ? 'Karar bekleyen yok' : 'Hepsi tamam'}</Cip>}
                 {b ? <span style={{ fontSize: 12, color: R.not }}>· {b} bilgi</span> : null}</>); })()}
             </div>
+            {okunamadi > 0 && <div style={{ fontSize: 12.5, color: R.kirmizi, fontWeight: 600 }}>⚠ {okunamadi} bölümün işleri şu an okunamadı, liste eksik olabilir ({veri.okunamayan_isler.join(', ')}). <Dugme kucuk onClick={() => yukle()}>Yenile</Dugme></div>}
             {(() => {
               const kp = isler.filter((x) => x.tur === 'kapanis');
               if (kp.length < 2) return null;
@@ -1560,22 +1568,7 @@ ${x.ozet}` : ''}
                 </div>
               );
             })()}
-            {/* Sahip/Fable: "30 Evo tahmini tek tek çözülemez" → şube başına TEK satır + toplu kabul */}
-            {Object.entries(isler.filter((x) => x.tur === 'evo_kapanis').reduce((a, x) => { (a[x.cep] = a[x.cep] || []).push(x); return a; }, {})).map(([cep, xs]) => (
-              <div key={`evo${cep}`} style={{ display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: 10, alignItems: 'center', padding: '8px 10px', borderRadius: 9, background: R.girinti, border: `1px solid ${alfa(R.amber, 55)}` }}>
-                <Cip tur="sari">Evo tahmini · {xs.length} gün</Cip>
-                <div style={{ fontSize: 13 }}><b>{xs[0].ad}</b> · {xs.map((x) => tKisa(x.tarih)).join(', ')}
-                  <div style={{ fontSize: 11.5, color: R.not }}>Şube bu günlerde kapanış yapmadı; rakam Evo kasasından (nakit {fmt(xs.reduce((a, x) => a + x.nakit, 0))} · kart {fmt(xs.reduce((a, x) => a + x.kart, 0))}). Gerçeğini biliyorsan tek tek gir, bilmiyorsan kabul et.</div></div>
-                <span style={{ display: 'flex', gap: 6 }}>
-                  <Dugme kucuk onClick={() => formAc('kapanis', { gun: xs[0].tarih, cep })}>Gerçeğini gir</Dugme>
-                  <Dugme ana kucuk onClick={async () => {
-                    if (!(await soruOnay(`${xs[0].ad}: ${xs.length} günün Evo rakamı kabul edilsin mi? Rakam değişmez, yalnız uyarı kapanır.`))) return;
-                    try { const r = await api('/evvel-yeni/kasa/evo-kabul', { method: 'POST', body: { cep } }); onToast?.(r.mesaj); yukle(); } catch (e) { onToast?.(e.message); }
-                  }}>Hepsini kabul et</Dugme>
-                </span>
-              </div>
-            ))}
-            {bilgiGrupla(isler.filter((x) => x.tur !== 'teslim' && x.tur !== 'evo_kapanis')).map((x) => (x.bilgiGrubu
+            {bilgiGrupla(isler.filter((x) => x.tur !== 'teslim')).map((x) => (x.bilgiGrubu
               ? <BilgiGrubu key={`bg${x.anahtar}`} g={x} bugun={veri.bugun} satir={(y) => isSatirCiz(y)} />
               : isSatirCiz(x)))}
           </div>
@@ -1685,17 +1678,17 @@ function AcikSayfa({ onCoz, onCepAc, onKapanis, yenile }) {
         <div style={{ padding: '9px 14px', borderBottom: `1px solid ${R.cizgi}` }}><b>Gün gün</b></div>
         <div style={{ overflowX: 'auto' }}>
           <table className="pi-tablo pi-excel">
-            <thead><tr><th>Gün</th><th>Yeni fark</th><th title="40 ₺ altı sayım farkı — açığa girmez (E1)">Barem içi</th><th title="Defteri değiştiren çözümler (bulundu / şubede)">Deftere geri</th><th title="Defter sayıma eşitlendi (fazla kabul / ekstre doğru)">Kabul</th><th>Açılış eşitleme</th><th>Kayba</th><th>Harcamaya</th><th>Gün sonu açık</th><th>Toplam kayıp</th><th>Toplam kayıtsız harcama</th></tr></thead>
+            <thead><tr><th>Gün</th><th>Yeni fark</th><th title="40 ₺ altı sayım farkı — açığa girmez (E1)">Barem içi</th><th title="Defteri değiştiren çözümler (bulundu / şubede)">Deftere geri</th><th title="Defter sayıma eşitlendi (fazla kabul / ekstre doğru)">Kabul</th><th>Açılış eşitleme</th><th>Kayba</th><th>Harcamaya</th><th title="Patrona elden verilmiş, kaydı sonradan girilmiş — para patronun cebine geçti">Patrona elden</th><th>Gün sonu açık</th><th>Toplam kayıp</th><th>Toplam kayıtsız harcama</th></tr></thead>
             <tbody>
               {/* F3.7 (sim 26 Eki · Opus + Fable A): en yeni gün üstte — çekmecedeki defterle (iz) ve Devirler / Yemek molalarıyla aynı;
                   birikimli sütunlar sunucuda kronolojik hesaplanır, yalnız GÖSTERİM ters */}
               {v.gun_gun.length ? v.gun_gun.slice().reverse().map((x) => (
                 <tr key={x.gun}>
                   <td style={num}>{tUzun(x.gun)}</td><td style={num}>{x.yeni ? fmt(x.yeni) : '—'}</td><td style={{ ...num, color: R.not }}>{x.barem_ici ? fmt(x.barem_ici) : '—'}</td><td style={{ ...num, color: R.yesil }}>{x.geri_donen ? fmt(x.geri_donen) : '—'}</td><td style={num}>{x.kabul_edilen ? fmt(Math.abs(x.kabul_edilen)) : '—'}</td><td style={num}>{x.baslangic_esitleme ? fmt(Math.abs(x.baslangic_esitleme)) : '—'}</td>
-                  <td style={{ ...num, color: R.kirmizi }}>{x.kayba_yazilan ? fmt(x.kayba_yazilan) : '—'}</td><td style={{ ...num, color: R.amber }}>{x.harcamaya_yazilan ? fmt(x.harcamaya_yazilan) : '—'}</td>
+                  <td style={{ ...num, color: R.kirmizi }}>{x.kayba_yazilan ? fmt(x.kayba_yazilan) : '—'}</td><td style={{ ...num, color: R.amber }}>{x.harcamaya_yazilan ? fmt(x.harcamaya_yazilan) : '—'}</td><td style={num}>{x.patrona_elden ? fmt(x.patrona_elden) : '—'}</td>
                   <td style={{ ...num, fontWeight: 700 }}>{fmt(x.gun_sonu_acik)}</td><td style={num}>{fmt(x.toplam_kayip)}</td><td style={num}>{fmt(x.toplam_harcanan)}</td>
                 </tr>
-              )) : <tr><td colSpan={11}>Henüz fark yok.</td></tr>}
+              )) : <tr><td colSpan={12}>Henüz fark yok.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -1757,15 +1750,6 @@ function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, 
       </div>
     );
   }
-  if (x.tur === 'evo_kapanis') {
-    return (
-      <div style={{ ...satir, border: `1px solid ${alfa(R.amber, 55)}` }}>
-        <Cip tur="sari">Kapanış yapılmadı · Evo tahmini</Cip>
-        <div style={{ minWidth: 0, fontSize: 13 }}><b>{x.ad}</b> · {tUzun(x.tarih)}<div style={{ fontSize: 11.5, color: R.not }}>Rakam Evo kasasından (nakit {fmt(x.nakit)} · kart {fmt(x.kart)}) — kimse saymadı. Gerçek kapanış girilince Evo rakamının yerini alır · {yas}</div></div>
-        <Dugme kucuk onClick={() => onKapanis?.(x)}>Gerçeğini gir</Dugme>
-      </div>
-    );
-  }
   // 🛟 Zafer 16 Ekim dersi: reddedilen kapanış kaybolmasın; uyarılı (mühürsüz) kapanış merkezin gözünden kaçmasın
   if (x.tur === 'kapanis_red') {
     return (
@@ -1824,7 +1808,7 @@ function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, 
     return (
       <div style={{ ...satir, border: `1px solid ${alfa(x.gun_kaldi <= 2 ? R.kirmizi : R.amber, 55)}` }}>
         <Cip tur={x.gun_kaldi <= 2 ? 'kirmizi' : 'sari'}>💳 Kart son ödeme</Cip>
-        <div style={{ minWidth: 0, fontSize: 13 }}><b>{x.ad}</b> · son gün {tUzun(x.tarih)} ({x.gun_kaldi === 0 ? 'BUGÜN' : `${x.gun_kaldi} gün kaldı`})
+        <div style={{ minWidth: 0, fontSize: 13 }}><b>{x.ad}</b> · son gün {tUzun(x.tarih)} ({x.gun_kaldi === 0 ? 'BUGÜN' : x.gun_kaldi < 0 ? `${-x.gun_kaldi} gün GEÇTİ` : `${x.gun_kaldi} gün kaldı`})
           <div style={{ fontSize: 11.5, color: R.not }}>{x.kalan != null ? <>Ekstre {fmt(x.ekstre)} · kalan <b style={num}>{fmt(x.kalan)}</b> ₺ — Ödeme'den "Kart borcu" olarak gir</> : 'Ekstre tutarı girilmedi — Kartlar bölümünden teyit et'}</div></div>
         <Dugme kucuk onClick={() => { sayfayaGit('kartlar'); }}>Kartlar</Dugme>
       </div>
@@ -1853,7 +1837,7 @@ function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, 
         <Cip tur="sari">Teslim onayı</Cip>
         <div style={{ minWidth: 0, fontSize: 13 }}><b>{x.ad}</b> · <span style={num}>{fmt(x.tutar)}</span> ₺<div style={{ fontSize: 11.5, color: R.not }}>{x.hedef_kisa} saydığı tutarı yazıp onaylar · {yas}</div></div>
         <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <input type="number" min="0" step="0.01" value={say} placeholder="saydığın" onChange={(e) => setSay(e.target.value)} aria-label="Sayılan tutar" style={{ ...alanStil, width: 110, padding: '4px 7px' }} />
+          <input inputMode="decimal" value={say} placeholder="saydığın" onChange={(e) => setSay(e.target.value)} aria-label="Sayılan tutar" style={{ ...alanStil, width: 110, padding: '4px 7px' }} />
           <Dugme ana kucuk disabled={say === ''} onClick={() => onTeslim(x.id, say)}>{x.hedef_kisa} aldı</Dugme>
         </span>
       </div>
@@ -1869,4 +1853,4 @@ function IsSatir({ x, bugun, uyariSay = 0, onTeyit, onTeslim, onCoz, onKapanis, 
 }
 
 // Diğer Evvel Yeni bölümleri (Gelir, Gider…) aynı görsel dili kullanır
-export { sor, soruOnay, soruYaz, SorKatmani, dugmeSade, ALAN, AySecici, Etiket, OzetKutusu, sayfayaGit, useSonIstek, PATRONLAR, sayiTR, odemeFisi, PI_CSS, R, kart, etiketStil, num, Dugme, Cip, Cekmece, fmt, tl, tUzun, tKisa, gunAdi, alfa };
+export { OkumaHatasi, sor, soruOnay, soruTarih, soruYaz, SorKatmani, dugmeSade, ALAN, AySecici, Etiket, OzetKutusu, sayfayaGit, useSonIstek, PATRONLAR, sayiTR, odemeFisi, PI_CSS, R, kart, etiketStil, num, Dugme, Cip, Cekmece, fmt, tl, tUzun, tKisa, gunAdi, alfa };

@@ -64,10 +64,10 @@ export default function KrediModulu({ onToast, onSekme }) {
       } else {
         const tk = sayiTR(form.aylik_taksit);
         if (Number.isNaN(tk)) { onToast?.('Taksiti sayı olarak yaz (ör. 12.500,00)'); return; }
-        govde = { ad: form.ad, tur: form.tur, aktif: form.aktif, aylik_taksit: tk, ilk_ay: form.ilk_ay,
+        govde = { ad: form.ad, tur: form.tur, aktif: form.aktif, gecerli_ay: form.id ? form.gecerli_ay || null : undefined, aylik_taksit: tk, ilk_ay: form.ilk_ay,
           odeme_gunu: Number(form.odeme_gunu) || 0, taksit_sayisi: form.taksit_sayisi ? Number(form.taksit_sayisi) : null };
       }
-      const r = await api(form.id ? `/evvel-yeni/kredi/${form.id}` : '/evvel-yeni/kredi', { method: 'POST', body: govde });
+      const r = await api(form.id ? `/evvel-yeni/kredi/${form.id}` : '/evvel-yeni/kredi', { method: 'POST', body: form.id ? govde : { ...govde, istek_id: form.istek_id } });
       onToast?.(r.mesaj); setForm(null); setOnizleme(null); yukle();
     } catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); }
   };
@@ -87,7 +87,7 @@ export default function KrediModulu({ onToast, onSekme }) {
       <style>{PI_CSS}</style>
       <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
         <div><div className="pi-eyebrow">Evvel Yeni · Krediler</div><h1 style={{ fontSize: 30 }}>Kredi takvimi</h1></div>
-        <Dugme kucuk ana onClick={() => setForm({ ad: '', tur: 'Kredi', aylik_taksit: '', odeme_gunu: '', ilk_ay: ayBugun(), taksit_sayisi: '', aktif: true })}>+ Kredi ekle</Dugme>
+        <Dugme kucuk ana onClick={() => setForm({ ad: '', tur: 'Kredi', aylik_taksit: '', odeme_gunu: '', ilk_ay: ayBugun(), taksit_sayisi: '', aktif: true, istek_id: `k-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` })}>+ Kredi ekle</Dugme>
         <YilSecici yil={yil} setYil={setYil} />
       </div>
       <Lejant />
@@ -148,7 +148,7 @@ export default function KrediModulu({ onToast, onSekme }) {
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-start', flexWrap: 'wrap' }}>
             {sec.a.kalan > 0 && sec.a.durum !== 'once' && <Dugme kucuk ana onClick={() => ode(sec.k, sec.a)}>Bu taksiti öde →</Dugme>}
             <Dugme kucuk onClick={() => kullanimGeldi(sec.k)}>Kredi kullanımı geldi →</Dugme>
-            <Dugme kucuk onClick={() => { setForm({ id: sec.k.id, ad: sec.k.ad, tur: sec.k.tur, aylik_taksit: sec.k.taksit == null ? '' : fmt(sec.k.taksit), odeme_gunu: String(sec.k.odeme_gunu), ilk_ay: sec.k.ilk_ay, taksit_sayisi: sec.k.son_ay ? String(monthsBetween(sec.k.ilk_ay, sec.k.son_ay)) : '', aktif: true, planli_kayit: !!sec.k.plan_var, plan_adet: sec.k.plan_adet }); setSec(null); setOnizleme(null); }}>Krediyi düzelt</Dugme>
+            <Dugme kucuk onClick={() => { setForm({ id: sec.k.id, ad: sec.k.ad, tur: sec.k.tur, aylik_taksit: sec.k.taksit == null ? '' : fmt(sec.k.taksit), odeme_gunu: String(sec.k.odeme_gunu), ilk_ay: sec.k.ilk_ay, taksit_sayisi: sec.k.son_ay ? String(monthsBetween(sec.k.ilk_ay, sec.k.son_ay)) : '', aktif: true, gecerli_ay: ayBugun(), eski_taksit: sec.k.taksit, planli_kayit: !!sec.k.plan_var, plan_adet: sec.k.plan_adet }); setSec(null); setOnizleme(null); }}>Krediyi düzelt</Dugme>
           </div>
         </Pencere>
       )}
@@ -160,6 +160,8 @@ export default function KrediModulu({ onToast, onSekme }) {
           {!form.planli && !form.planli_kayit && [['aylik_taksit', 'Aylık taksit (₺)'], ['odeme_gunu', 'Ödeme günü (1–31)'], ['ilk_ay', 'İlk taksit ayı (YYYY-AA)'], ['taksit_sayisi', 'Taksit sayısı (bilmiyorsan boş)']].map(([k, a]) => (
             <Alan key={k} k={k} a={a} form={form} setForm={setForm} />
           ))}
+          {form.id && !form.planli && !form.planli_kayit && sayiTR(form.aylik_taksit) !== form.eski_taksit &&
+            <Alan k="gecerli_ay" a="Yeni taksit hangi aydan geçerli (öncesi eski tutarla kalır)" form={form} setForm={setForm} />}
           {form.planli && <>
             <Alan k="ilk_vade" a="İlk taksitin tarihi" form={form} setForm={setForm} temizle={() => setOnizleme(null)} />
             <Alan k="adet" a="Toplam taksit sayısı" form={form} setForm={setForm} temizle={() => setOnizleme(null)} />
@@ -219,7 +221,7 @@ function Alan({ k, a, form, setForm, temizle }) {
   const sayi = ['aylik_taksit', 'odeme_gunu', 'taksit_sayisi', 'adet', 'tutar', 'ilk_adet', 'ilk_tutar', 'son_tutar'].includes(k);
   return (
     <label style={{ display: 'grid', gap: 4, fontSize: 13 }}>{a}
-      <input style={alan} type={k === 'ilk_ay' ? 'month' : k === 'ilk_vade' ? 'date' : 'text'} inputMode={sayi ? 'decimal' : undefined}
+      <input style={alan} type={k === 'ilk_ay' || k === 'gecerli_ay' ? 'month' : k === 'ilk_vade' ? 'date' : 'text'} inputMode={sayi ? 'decimal' : undefined}
         value={form[k] ?? ''} onChange={(e) => { setForm((f) => ({ ...f, [k]: e.target.value })); temizle?.(); }} /></label>
   );
 }

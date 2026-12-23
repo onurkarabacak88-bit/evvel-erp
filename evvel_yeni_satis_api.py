@@ -22,7 +22,7 @@ from typing import Optional
 
 from fastapi import APIRouter
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/evvel-yeni/satis", tags=["evvel-yeni-satis"])
@@ -59,14 +59,14 @@ def _esas_kalem(kalemler: list) -> dict:
     return out
 
 
-def _gunluk(ay: str) -> dict:
+def _gunluk(ay: str, hazir: Optional[dict] = None) -> dict:
     """{(sube_id, gun): {bardak, ciro, nakit, neden}} — bar sayımı + kasa kapanışı, iki ay."""
     from evvel_yeni_bar_api import bar_ozet
     from evvel_yeni_kasa_api import kasa_hazirla as _hazirla, kasa_kayitlari as _yukle
     out = {}
     for a in (_ay_onceki(_ay_onceki(ay)), _ay_onceki(ay), ay):
         try:
-            b = bar_ozet(a)
+            b = hazir if hazir and a == ay else bar_ozet(a)   # aynı ay ikinci kez hesaplanmasın
         except Exception as e:  # noqa: BLE001
             log.warning("satış kontrolü: bar okunamadı %s: %s", a, str(e)[:120])
             continue
@@ -142,15 +142,19 @@ def _mad(xs, m):
 
 
 @router.get("/kontrol")
-def satis_kontrol(ay: Optional[str] = None):
+def satis_kontrol_uc(ay: Optional[str] = None):
+    return satis_kontrol(ay)
+
+
+def satis_kontrol(ay: Optional[str] = None, bar: Optional[dict] = None):
     from evvel_yeni_cekirdek import bugun as _bugun
-    from evvel_yeni_tanim_api import subeler as _ey_subeler
+    from evvel_yeni_olay import donem_subeleri
     bugun = _bugun()
     a_ = (ay or bugun.strftime("%Y-%m"))[:7]
-    G = _gunluk(a_)
-    with db() as (conn, cur):
-        subeler = _ey_subeler(cur)
+    G = _gunluk(a_, bar)
     ay_bas = date.fromisoformat(a_ + "-01")
+    with db() as (conn, cur):
+        subeler = donem_subeleri(cur, ay_bas, (ay_bas + timedelta(days=32)).replace(day=1) - timedelta(days=1))
     sonuc = []
     for s in subeler:
         sid = s["id"]
@@ -424,6 +428,8 @@ def _mut_veri_yeni(cur, gun: str) -> dict:
                 {k: t[k] for k in ("tutar", "alan", "alan_ad", "eden", "not")})
     except Exception:  # noqa: BLE001
         log.warning("satış: merkez teslimleri okunamadı", exc_info=True)
+        for x in out.values():
+            x["okunamadi"] = "merkezin aldığı teslimler okunamadı"   # eksik bilgiyle 'kasa açığı' gösterilmez
     for c in cekmece_cikislari(cur, gun):
         out.setdefault(c["sube_id"], {**mut_bos(), "kor_ara_dahil": False})["giderler"].append({"tutar": c["tutar"], "ad": c["ad"], "kim": c["kim"], "bekliyor": False})
     return out
@@ -441,9 +447,9 @@ def mutabakat_hesapla(x: dict) -> dict:
     gid = round(sum(y["tutar"] for y in x.get("giderler") or []), 2)
     ara = round(sum(y["tutar"] for y in x.get("ara_teslimler") or []), 2)
     x["gider_toplam"], x["ara_toplam"] = gid, ara
-    tam = x.get("acilis") is not None and x.get("z_nakit") is not None and x.get("devir") is not None and not x.get("gider_kaynak_yok")
+    tam = x.get("acilis") is not None and x.get("z_nakit") is not None and x.get("devir") is not None and not x.get("gider_kaynak_yok") and not x.get("okunamadi")
     x["fark"] = round(x["acilis"] + x["z_nakit"] - gid - ara - (x.get("teslim") or 0) - x["devir"], 2) if tam else None
-    x["eksik"] = None if tam else ("nakit gider defteri henüz yok — kasa farkı hesaplanmaz (anlık gider basamağı)" if x.get("gider_kaynak_yok") else
+    x["eksik"] = None if tam else f"{x['okunamadi']} — fark hesaplanmadı, sayfayı yenile" if x.get("okunamadi") else ("nakit gider defteri henüz yok — kasa farkı hesaplanmaz (anlık gider basamağı)" if x.get("gider_kaynak_yok") else
                                    "sabah kasa sayımı yok" if x.get("acilis") is None else
                                    "kapanış (nakit satış / devir) yok" if x.get("z_nakit") is None or x.get("devir") is None else None)
     x["sabah_fark"] = round(x["acilis"] - x["dun_devir"], 2) if (x.get("acilis") is not None and x.get("dun_devir") is not None) else None
@@ -626,8 +632,9 @@ def satis_gun(gun: Optional[str] = None):
     from evvel_yeni_cekirdek import bugun as _bugun
     g_ = (gun or (_bugun() - timedelta(days=1)).isoformat())[:10]
     ay = g_[:7]
-    bar = {s["sube_id"]: s for s in bar_ozet(ay)["subeler"]}
-    kontrol = {s["sube_id"]: s for s in satis_kontrol(ay)["subeler"]}
+    _bar = bar_ozet(ay)
+    bar = {s["sube_id"]: s for s in _bar["subeler"]}
+    kontrol = {s["sube_id"]: s for s in satis_kontrol(ay, _bar)["subeler"]}
     try:   # F1.12 R7-1 (sim 26 Eki): gün içi devir tutmadıysa şube kartında tek satır — bilgi devir defterinden (aynı okuyucu, ağır Faz 2'siz)
         devir = {s["sube_id"]: s for s in devir_defteri(ay, hafif=True)["subeler"]}
     except Exception as e:  # noqa: BLE001
@@ -808,7 +815,7 @@ def devir_defteri_uc(ay: Optional[str] = None):
 def _devir_defteri_yeni(ay: Optional[str] = None, hafif: bool = False):
     from evvel_yeni_cekirdek import is_gunu as _ig, tr_saat
     from evvel_yeni_kasa_api import TESLIM_HEDEFLERI
-    from evvel_yeni_tanim_api import subeler as _ey_subeler
+    from evvel_yeni_olay import donem_subeleri
     bugun = _ig()
     a_ = (ay or bugun.strftime("%Y-%m"))[:7]
     ay_bas = date.fromisoformat(a_ + "-01")
@@ -816,7 +823,7 @@ def _devir_defteri_yeni(ay: Optional[str] = None, hafif: bool = False):
     alan_ad = {cid: ad for ad, cid in TESLIM_HEDEFLERI.items()}
     ev = {}
     with db() as (conn, cur):
-        subeler = _ey_subeler(cur)
+        subeler = donem_subeleri(cur, ay_bas, ay_son)
         _sb = {}
         for o in _panel_olaylari(cur, ay_bas - timedelta(days=ZINCIR_GERI_GUN), ay_son + timedelta(days=1), {"acilis", "kapanis", "vardiya", "teslim"}):
             sid_ = str(o["sube_id"])

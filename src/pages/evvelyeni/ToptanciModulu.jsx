@@ -8,13 +8,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiBlob } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
+import { yeniIstekId } from '../../utils/cihazImza';
 import { girisler } from '../../utils/miktar';
 import { ALAN, Cekmece, Cip, Dugme, Etiket, fmt, kart, num, PI_CSS, R, sayfayaGit, sor, tKisa } from './KasaModulu';
 import { Pencere as OrtakPencere } from './AyTakvim';
+import { izinVar } from './yetki';
 
 export const TOPTANCI_SAYFALAR = [
   { id: 'toptancilar', ad: 'Toptancılar', alt: 'Borcumuz · vade · teslimler' },
-  { id: 'urun_fiyatlari', ad: 'Ürün fiyatları', alt: 'Panel kategorileri · eksik fiyat' },
+  { id: 'urun_fiyatlari', ad: 'Ürün fiyatları', alt: 'Fiyatlar · zam takibi' },
 ];
 
 const alan = { ...ALAN, width: '100%', padding: '10px 12px', fontSize: 15, minWidth: 0 };   // temel stil KasaModulu ALAN (T4-15)
@@ -216,12 +218,14 @@ export default function ToptanciModulu({ onToast }) {
     try { const r = await api('/evvel-yeni/toptanci/ozet'); if (n === no.current) { setV(r); setHata(null); } } catch (e) { if (n === no.current) setHata(e?.message || 'okunamadı'); }
   }, []);
   useEffect(() => { yukle(); }, [yukle]);
-  useEffect(() => {   // tutar kaydedildi → aynı toptancının izine geri dön (bağlam kaybolmasın)
-    if (!v || !donus.current || tutarForm) return;
-    const t = v.toptancilar.find((x) => x.id === donus.current);
+  const izeDon = () => {   // tutar formu kapandı → aynı toptancının izine geri dön (bağlam kaybolmasın)
+    const t = v && donus.current && v.toptancilar.find((x) => x.id === donus.current);
     donus.current = null;
     if (t) setCk(toptanciCk(t));
-  }, [v, tutarForm]);   // eslint-disable-line react-hooks/exhaustive-deps
+  };
+  // kaydedince YENİ veri gelince dönülür (eski tutarlı çekmece açılmasın); vazgeçince hemen
+  useEffect(() => { if (v && donus.current && !tutarForm) izeDon(); }, [v]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const tutarVazgec = () => { setTutarForm(null); izeDon(); };
 
   const gonder = async (yol, body, kapat) => {
     setMesgul(true);
@@ -293,7 +297,7 @@ export default function ToptanciModulu({ onToast }) {
         ...bilinmeyen.map((h) => ({ ad: `❓ ${tKisa(h.tarih)} ${h.sube} teslimi — ${h.durum === 'bilinmiyor' ? 'tutar yok' : `${h.fiyat_eksik} kalem fiyatsız, tahmin eksik`}`, tutar: 'tutar gir', detay: 'Tıkla → fatura/ekstredeki tutarı gir', onTikla: () => tutarAc(h, t) })),
       ],
       aksiyonlar: [{ ad: 'Öde', birincil: true, onTikla: () => ode(t) },
-        { ad: '+ Teslim (merkezden)', onTikla: () => setTeslimForm({ t, tutar: '', tarih: gunStr(new Date()), fatura_geldi: true, fatura_no: '', aciklama: '' }) }],
+        { ad: '+ Teslim (merkezden)', onTikla: () => setTeslimForm({ t, tutar: '', tarih: gunStr(new Date()), fatura_geldi: true, fatura_no: '', aciklama: '', istek_id: yeniIstekId() }) }],
       tablo: { ad: 'İz', kolonlar: [{ ad: 'Gün' }, { ad: 'Ne', sar: true }, { ad: 'Nereye / nereden', sar: true }, { ad: 'Kim' }, { ad: 'Borç +', sag: true }, { ad: 'Ödeme −', sag: true }, { ad: 'Kalan borç', sag: true }, { ad: 'Durum' }],
         satirlar: izSatir.reverse() },
     };
@@ -383,7 +387,7 @@ export default function ToptanciModulu({ onToast }) {
               <span style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
                 <Dugme kucuk onClick={() => setCk(toptanciCk(t))}>🔍 Nerede?</Dugme>
                 {t.fatura_iste && <FaturaIste t={t} mesgul={mesgul} gonder={gonder} />}
-                <Dugme kucuk onClick={() => setTeslimForm({ t, tutar: '', tarih: gunStr(new Date()), fatura_geldi: true, fatura_no: '', aciklama: '' })}>+ Teslim</Dugme>
+                <Dugme kucuk onClick={() => setTeslimForm({ t, tutar: '', tarih: gunStr(new Date()), fatura_geldi: true, fatura_no: '', aciklama: '', istek_id: yeniIstekId() })}>+ Teslim</Dugme>
                 <Dugme ana kucuk onClick={() => ode(t)}>Öde</Dugme>
               </span>
             </div>
@@ -451,7 +455,7 @@ export default function ToptanciModulu({ onToast }) {
       {kitap && <BelgeKitap h={kitap.h} t={kitap.t} onKapat={() => setKitap(null)} onToast={onToast} yenile={yukle} />}
       {kalemFiyat && <KalemFiyatPencere h={kalemFiyat.h} t={kalemFiyat.t} onKapat={() => setKalemFiyat(null)} onToast={onToast} yenile={yukle} />}
       {tutarForm && (
-        <Pencere baslik={`🧾 Tutar — ${tKisa(tutarForm.h.tarih)} ${tutarForm.h.sube}`} onKapat={() => !mesgul && setTutarForm(null)}>
+        <Pencere baslik={`🧾 Tutar — ${tKisa(tutarForm.h.tarih)} ${tutarForm.h.sube}`} onKapat={() => !mesgul && tutarVazgec()}>
           {tutarForm.h.tahmini != null && <div style={{ fontSize: 13, color: R.not }}>Sistemin tahmini: {fmt(tutarForm.h.tahmini)} ₺</div>}
           {(() => {   // adım 170 (sahip 14 Ara "borç mekanizmasını düzenle"): 4 teslimde KDV HARİÇ toplam ("Mal Hizmet Toplamı") yazılmıştı
             const n = sayiTR(tutarForm.tutar, null); const tah = tutarForm.h.tahmini;
@@ -466,7 +470,7 @@ export default function ToptanciModulu({ onToast }) {
             <option value="fatura">Fatura geldi</option><option value="ekstre">Fatura yok — ekstre / fiş / toptancıdan öğrenildi</option></select></Etiket>
           {tutarForm.kaynak === 'fatura' && <Etiket ad="Fatura no"><input style={alan} value={tutarForm.fatura_no} onChange={(e) => setTutarForm({ ...tutarForm, fatura_no: e.target.value })} /></Etiket>}
           {tutarForm.h.kesin != null && <Etiket ad="Neden değişiyor? *"><input style={alan} value={tutarForm.sebep} onChange={(e) => setTutarForm({ ...tutarForm, sebep: e.target.value })} /></Etiket>}
-          <Butonlar mesgul={mesgul} onVazgec={() => setTutarForm(null)} onKaydet={() => {
+          <Butonlar mesgul={mesgul} onVazgec={tutarVazgec} onKaydet={() => {
             const t = sayi(tutarForm.tutar);
             if (!(t > 0)) { onToast?.('Tutar gir'); return; }
             gonder(`/evvel-yeni/toptanci/teslim/${tutarForm.h.id}/tutar`, { tutar: t, fatura_geldi: tutarForm.kaynak === 'fatura', fatura_no: tutarForm.kaynak === 'fatura' ? (tutarForm.fatura_no || null) : null, sebep: tutarForm.sebep || (tutarForm.kaynak === 'fatura' ? null : 'ekstre/fiş') }, () => setTutarForm(null));
@@ -484,7 +488,7 @@ export default function ToptanciModulu({ onToast }) {
           <Butonlar mesgul={mesgul} onVazgec={() => setTeslimForm(null)} onKaydet={() => {
             const t = sayi(teslimForm.tutar);
             if (Number.isNaN(t) || (t != null && t <= 0)) { onToast?.('Tutar sayı olmalı'); return; }
-            gonder('/evvel-yeni/toptanci/teslim', { toptanci_id: teslimForm.t.id, tarih: teslimForm.tarih, tutar: t, fatura_geldi: teslimForm.fatura_geldi, fatura_no: teslimForm.fatura_no || null, aciklama: teslimForm.aciklama || null }, () => setTeslimForm(null));
+            gonder('/evvel-yeni/toptanci/teslim', { toptanci_id: teslimForm.t.id, istek_id: teslimForm.istek_id, tarih: teslimForm.tarih, tutar: t, fatura_geldi: teslimForm.fatura_geldi, fatura_no: teslimForm.fatura_no || null, aciklama: teslimForm.aciklama || null }, () => setTeslimForm(null));
           }} />
         </Pencere>
       )}
@@ -498,9 +502,10 @@ export default function ToptanciModulu({ onToast }) {
 // Önce "Önizle" (sunucu dene=1: önceki fiyat, % değişim, Σ satır ↔ kesin mutabakatı) — sonra Kaydet. OCR YOK: fiyatı insan okur.
 function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
   const kal = (h.kalemler || []).filter((k) => k.urun_id);
-  const [f, setF] = useState(() => Object.fromEntries(kal.map((k) => [k.urun_id, k.birim != null ? String(k.birim).replace('.', ',') : ''])));
+  const kayitli = h.fatura_fiyat?.fiyat || {};   // daha önce faturadan girilmiş fiyatlar (yoksa kutu boş: tahmin, fatura fiyatı sanılmasın)
+  const [f, setF] = useState(() => Object.fromEntries(kal.map((k) => [k.urun_id, kayitli[k.urun_id] != null ? String(kayitli[k.urun_id]).replace('.', ',') : ''])));
   const [kdv, setKdv] = useState('');
-  const [tarih, setTarih] = useState(h.tarih);
+  const [tarih, setTarih] = useState(h.fatura_fiyat?.tarih || h.tarih);
   const [belge, setBelge] = useState(h.fatura_no || '');
   const [onizleme, setOnizleme] = useState(null);
   const [mesgul, setMesgul] = useState(false);
@@ -508,10 +513,13 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
   const [sebep, setSebep] = useState('');
   // adım 181 (Baskılı Peçete fiyatı 0,25 ₺ TANE ↔ 12,60 ₺ PAKET öğrenilmişti): fiyat HANGİ birimin — seçilir, sunucu çevirir
   const [urunler, setUrunler] = useState({});
+  const [katDurum, setKatDurum] = useState('');   // '' okunuyor · 'tamam' · 'hata' — birimler gelmeden fiyat kaydedilmez
   const [fb, setFb] = useState({});   // urun_id → fiyat birimi kodu (boş = sayım birimi)
-  useEffect(() => {
-    api('/evvel-yeni/urun/katalog').then((r) => setUrunler(Object.fromEntries((r.kategoriler || []).flatMap((x) => x.urunler.map((u) => [u.id, u]))))).catch(() => {});
+  const katOku = useCallback(() => {
+    setKatDurum('');
+    api('/evvel-yeni/urun/katalog').then((r) => { setUrunler(Object.fromEntries((r.kategoriler || []).flatMap((x) => x.urunler.map((u) => [u.id, u])))); setKatDurum('tamam'); }).catch(() => setKatDurum('hata'));
   }, []);
+  useEffect(() => { katOku(); }, [katOku]);
   const gs = (uid) => (urunler[uid]?.fiyat_birimleri?.length ? urunler[uid].fiyat_birimleri : girisler(urunler[uid]));   // Codex 2. tur P1-2: sunucunun fiyat birimleri (TEK katsayı)
   const birimG = (uid) => gs(uid).find((g) => g.kod === fb[uid]) || gs(uid)[0];
   const fiyat = (uid) => { const n = sayiTR(f[uid], null); const k = sayiTR(kdv, 0) || 0; return n > 0 ? Math.round(n * (1 + k / 100) * 100) / 100 : null; };
@@ -569,12 +577,75 @@ function KalemFiyatPencere({ h, t, onKapat, onToast, yenile }) {
         </div>)}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <Dugme kucuk disabled={mesgul} onClick={onKapat}>Vazgeç</Dugme>
-        <Dugme kucuk disabled={mesgul} onClick={() => istek(true)}>Önizle</Dugme>
-        <Dugme ana disabled={mesgul || !onizleme} onClick={() => istek(false)}>{mesgul ? 'Kaydediliyor…' : 'Kaydet'}</Dugme>
+        {katDurum === 'hata' && <span style={{ fontSize: 12.5, color: R.kirmizi, marginRight: 'auto' }}>Ürün birimleri okunamadı, kayıt kapalı. <Dugme kucuk onClick={katOku}>Yeniden dene</Dugme></span>}
+        <Dugme kucuk disabled={mesgul || katDurum !== 'tamam'} onClick={() => istek(true)}>Önizle</Dugme>
+        <Dugme ana disabled={mesgul || !onizleme || katDurum !== 'tamam'} onClick={() => istek(false)}>{mesgul ? 'Kaydediliyor…' : 'Kaydet'}</Dugme>
       </div>
       </div>
       </div>
     </Pencere>
+  );
+}
+
+// 📈 FİYAT ÇİZELGESİ (adım 185 · sahip 23 Ara): geçerli fiyatın basamaklı çizgisi — fiyat bir sonraki değişime kadar aynı kalır.
+// Tek seri, tek eksen; ilk ve son fiyat çizgide yazar, noktanın üstüne gelince / dokununca tarih + fiyat + toptancı. Tablosu alttaki tarih listesi.
+function FiyatCizelgesi({ seriler, bugun, birim }) {
+  const kutu = useRef(null);
+  const [en, setEn] = useState(0);
+  const [sec, setSec] = useState(null);
+  useEffect(() => {
+    const olc = () => setEn(kutu.current?.clientWidth || 0);
+    olc();
+    window.addEventListener('resize', olc);
+    return () => window.removeEventListener('resize', olc);
+  }, []);
+  const boy = 170; const sol = 52; const sag = 14; const ust = 26; const alt = 24;
+  const gun = (t) => new Date(`${t}T12:00:00`).getTime();
+  const renkler = ['var(--pi-seri-1)', 'var(--pi-seri-2)', 'var(--pi-seri-3)', 'var(--pi-seri-4)'];   // toptancı sırası sabit
+  const cizgi = seriler.flatMap((s, i) => s.cizgi.map((c) => ({ ...c, s: i }))).sort((a, b) => (a.tarih < b.tarih ? -1 : a.tarih > b.tarih ? 1 : 0));
+  const dolu = cizgi.filter((c) => c.fiyat != null);
+  const t0 = gun(cizgi[0].tarih); const t1 = Math.max(gun(bugun), t0 + 864e5);
+  const f = dolu.map((c) => c.fiyat); const enAz = Math.min(...f); const enCok = Math.max(...f);
+  const pay = (enCok - enAz) * 0.15 || enCok * 0.1 || 1;
+  const y0 = Math.max(0, enAz - pay); const y1 = enCok + pay;
+  const X = (t) => sol + ((t - t0) / (t1 - t0)) * Math.max(1, en - sol - sag);
+  const Y = (v) => ust + (1 - (v - y0) / (y1 - y0)) * (boy - ust - alt);
+  const nk = dolu.map((c) => ({ ...c, x: X(gun(c.tarih)), y: Y(c.fiyat) }));
+  const son = nk[nk.length - 1];
+  const yollar = seriler.map((s) => {   // fiyat bir sonraki değişime kadar aynı; fiyat kaldırıldıysa çizgi orada biter
+    let y = ''; let acik = false;
+    s.cizgi.forEach((c) => {
+      const x = X(gun(c.tarih));
+      if (c.fiyat == null) { if (acik) y += `H${x}`; acik = false; } else { y += acik ? `H${x}V${Y(c.fiyat)}` : `M${x} ${Y(c.fiyat)}`; acik = true; }
+    });
+    return acik ? `${y}H${X(t1)}` : y;
+  });
+  const sn = sec != null ? nk[sec] : null;
+  const yaklas = (e) => {
+    const x = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    setSec(nk.reduce((a, n, i) => (Math.abs(n.x - x) < Math.abs(nk[a].x - x) ? i : a), 0));
+  };
+  const orta = t0 + (t1 - t0) / 2;
+  const isoGun = (t) => new Date(t).toISOString().slice(0, 10);
+  return (
+    <div ref={kutu} style={{ position: 'relative', width: '100%', minHeight: boy }}>
+      {en > 0 && <svg width={en} height={boy} role="img" aria-label={`Fiyat çizelgesi: ${tKisa(cizgi[0].tarih)} ${fmt(f[0])} ₺, şu an ${fmt(son.fiyat)} ₺`}
+        style={{ display: 'block', touchAction: 'pan-y' }} onPointerMove={yaklas} onPointerDown={yaklas} onPointerLeave={(e) => { if (e.pointerType === 'mouse') setSec(null); }}>
+        {[...new Set([enAz, enCok])].map((v) => <g key={v}>
+          <line x1={sol} x2={en - sag} y1={Y(v)} y2={Y(v)} stroke={R.cizgi} strokeWidth="1" />
+          <text x={sol - 6} y={Y(v) + 4} textAnchor="end" fontSize="11" fill={R.not}>{fmt(v)}</text></g>)}
+        {[[t0, 'start'], [orta, 'middle'], [t1, 'end']].map(([t, a]) => <text key={a} x={X(t)} y={boy - 6} textAnchor={a} fontSize="11" fill={R.not}>{a === 'end' ? 'bugün' : tKisa(isoGun(t))}</text>)}
+        {sn && <line x1={sn.x} x2={sn.x} y1={ust - 6} y2={boy - alt} stroke={R.not} strokeWidth="1" />}
+        {yollar.map((y, i) => <path key={seriler[i].ad} d={y} fill="none" stroke={renkler[i % 4]} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />)}
+        {nk.map((n, i) => <circle key={`${n.s}${n.tarih}`} cx={n.x} cy={n.y} r={sec === i ? 6 : 4.5} fill={renkler[n.s % 4]} stroke="var(--pi-paper)" strokeWidth="2" />)}
+      </svg>}
+      {seriler.length > 1 && <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
+        {seriler.map((s, i) => { const d = s.cizgi.filter((c) => c.fiyat != null); const a = d[0]?.fiyat; const z = d[d.length - 1]?.fiyat; const yz = a && z !== a ? Math.round(((z - a) * 1000) / a) / 10 : 0;
+          return <span key={s.ad} style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}><span style={{ width: 14, height: 3, borderRadius: 2, background: renkler[i % 4] }} />{s.ad} <b style={num}>{fmt(z)} ₺</b>
+            {yz ? <b style={{ color: yz > 0 ? R.kirmizi : R.yesil }}>{yz > 0 ? '▲ +' : '▼ '}{yz}%</b> : null}</span>; })}</div>}
+      {sn && <div style={{ position: 'absolute', top: 0, left: Math.min(Math.max(0, sn.x - 80), Math.max(0, en - 170)), width: 170, pointerEvents: 'none', background: 'var(--pi-paper)', border: `1px solid ${R.cizgi}`, borderRadius: 8, padding: '4px 8px', fontSize: 11.5, boxShadow: '0 2px 8px rgba(0,0,0,.12)', zIndex: 1 }}>
+        <b style={num}>{fmt(sn.fiyat)} ₺</b> / {birim || 'adet'}<br /><span style={{ color: R.not }}>{tKisa(sn.tarih)} · {sn.seri}</span></div>}
+    </div>
   );
 }
 
@@ -594,6 +665,8 @@ export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _incele
   if (hata) return <div style={{ fontSize: 12.5, color: R.kirmizi }}>Fiyat izi okunamadı: {hata}</div>;
   if (!v) return <div style={{ fontSize: 12.5, color: R.not }}>Fiyat izi yükleniyor…</div>;
   const d = v.degisimler || [];
+  const cizgi = v.cizgi || []; const doluC = cizgi.filter((c) => c.fiyat != null); const ilk = doluC[0]; const son = cizgi[cizgi.length - 1];
+  const cokTop = (v.seriler || []).length > 1;   // iki toptancı: tek çizgi zikzak yapar, olmayan zam gösterir → her biri kendi çizgisi
   const belgeGorur = v.belge_gorur !== false;   // Codex P1-1: fatura uçları ayrı izin (toptanci.liste) — sunucu söyler
   const iptal = (v.satirlar || []).filter((s) => s.iptal).length;
   return (
@@ -602,6 +675,12 @@ export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _incele
         <b>📈 Fiyat izi</b>
         {v.guncel != null && <span style={{ color: R.not }}>şu an {fmt(v.guncel)} ₺ ({v.guncel_kaynak}{v.guncel_tarih ? ` · ${tKisa(v.guncel_tarih)}` : ''})</span>}
       </div>
+      {!cokTop && ilk && son?.fiyat != null && ilk.fiyat !== son.fiyat && (() => {
+        const y = Math.round(((son.fiyat - ilk.fiyat) * 1000) / ilk.fiyat) / 10; const artti = son.fiyat > ilk.fiyat;
+        return <div style={{ ...num, fontSize: 15 }}>{fmt(ilk.fiyat)} ₺ → <b>{fmt(son.fiyat)} ₺</b> <b style={{ color: artti ? R.kirmizi : R.yesil }}>{artti ? '▲ +' : '▼ '}{y}%</b>
+          <span style={{ fontSize: 12, color: R.not }}> · {tKisa(ilk.tarih)} tarihinden beri toplam{ilk.seri === 'elle' ? ' (ilk fiyat elle girilmişti)' : ''}</span></div>;
+      })()}
+      {doluC.length > 0 && <FiyatCizelgesi seriler={cokTop ? v.seriler : [{ ad: 'geçerli fiyat', cizgi }]} bugun={v.bugun} birim={birim} />}
       {!d.length && <div style={{ color: R.not }}>Bu ürünün tarihli fiyat geçmişi yok.</div>}
       <div style={{ display: 'grid', gap: 3, maxHeight: 240, overflowY: 'auto' }}>
         {[...d].reverse().map((x, i) => {
@@ -619,7 +698,7 @@ export function FiyatIzi({ uid, birim, onToast }) {   // export: yalnız _incele
             </div>);
         })}
       </div>
-      <div style={{ fontSize: 11.5, color: R.not }}>Artış / azalış aynı toptancının bir önceki fiyatına göre; toptancının ilk fiyatı o güne kadar geçerli fiyatla kıyaslanır.</div>
+      <div style={{ fontSize: 11.5, color: R.not }}>Artış / azalış aynı toptancının bir önceki fiyatına göre; toptancının ilk fiyatı, elle girilen ve elle girişten sonraki fatura, o güne kadar geçerli fiyatla kıyaslanır.</div>
       {(v.toptancilar || []).length > 1 && <div style={{ fontSize: 12, color: R.not }}>Toptancıya göre son fiyat: {v.toptancilar.map((t) => `${t.toptanci} ${fmt(t.birim)} ₺ (${tKisa(t.tarih)})`).join(' · ')}</div>}
       {(v.satirlar || []).length > 0 && <div><Dugme kucuk onClick={() => setHam((x) => !x)}>{ham ? 'Kayıtları gizle' : `Bütün kayıtlar (${v.satirlar.length}${iptal ? ` · ${iptal} iptal` : ''})`}</Dugme></div>}
       {ham && <div style={{ display: 'grid', gap: 2, fontSize: 11.5, color: R.metin2, maxHeight: 180, overflowY: 'auto' }}>
@@ -661,6 +740,78 @@ function Butonlar({ mesgul, onVazgec, onKaydet }) {
   );
 }
 
+// ── 📈 ZAM TAKİBİ (adım 185 · sahip 23 Ara "izlerde ürün artışlarını takip edebilmeliyiz"): bütün ürünlerin fiyat değişimleri tek listede.
+// Hesap sunucuda (ürün iziyle AYNI _degisimler); ekran yalnız süzer ve dizer.
+const CINS = { zam: null, indirim: null, ilk_fatura: 'önceki fiyat elle girilmişti', toptanci_farki: 'önceki fiyat başka toptancıdan', elle: 'elle girildi', elle_kaldirildi: 'elle fiyat kaldırıldı' };
+const ayAd = (a) => new Date(`${a}-15T12:00:00`).toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+export function ZamTakibi({ onToast }) {
+  const [v, setV] = useState(null);
+  const [hata, setHata] = useState('');
+  const [yon, setYon] = useState('artis');   // artis · dusus · hepsi
+  const [ara, setAra] = useState('');
+  const [iz, setIz] = useState(null);
+  const [fatura, setFatura] = useState(null);
+  const [gir, setGir] = useState(null);
+  const [bekHepsi, setBekHepsi] = useState(false);
+  const yukle = useCallback(() => api('/evvel-yeni/toptanci/fiyat-degisimleri').then((r) => { setV(r); setHata(''); }).catch((e) => setHata(e?.message || 'okunamadı')), []);
+  useEffect(() => { yukle(); }, [yukle]);
+  if (hata && !v) return <div style={{ ...kart, padding: 16, color: R.kirmizi }}>Zam takibi okunamadı: {hata} <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div>;
+  if (!v) return <div style={{ color: R.not }}>Fiyat değişimleri hazırlanıyor…</div>;
+  const q = ara.trim().toLocaleLowerCase('tr');
+  const liste = v.degisimler.filter((d) => (yon === 'hepsi' || (yon === 'artis' ? d.fark > 0 : d.fark < 0)) && (!q || `${d.ad} ${d.seri} ${d.kategori}`.toLocaleLowerCase('tr').includes(q)));
+  const aylar = [...new Set(liste.map((d) => d.tarih.slice(0, 7)))];
+  const bek = v.bekleyen || [];
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      {bek.length > 0 && (
+        <div style={{ ...kart, padding: 12, display: 'grid', gap: 6, border: `1px solid ${R.amber}` }}>
+          <b>⚠ Fiyatı girilmemiş faturalar ({bek.length})</b>
+          <span style={{ fontSize: 12.5, color: R.not }}>Fatura tutarı ile sistemin hesabı farklı ya da kalemin fiyatı yok. Zam gelmiş, tutar veya adet yanlış yazılmış olabilir. Fiyatlar girilene kadar sistem eski fiyatla hesaplar.</span>
+          {(bekHepsi ? bek : bek.filter((x) => x.neden !== 'kucuk')).map(({ h, t, neden }) => (
+            <div key={h.id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${R.cizgi}`, paddingTop: 6, fontSize: 13 }}>
+              <span style={{ ...num, color: R.not, minWidth: 74 }}>{tKisa(h.tarih)}</span>
+              <span style={{ flex: '1 1 240px', minWidth: 0 }}><b>{t.ad}</b> · {h.sube}<br /><span style={{ fontSize: 11.5, color: R.not }}>{(h.kalemler || []).map((k) => `${k.ad} ×${k.adet}`).join(' · ')}</span></span>
+              {neden === 'fiyatsiz' ? <span style={num}><b>{fmt(h.kesin)} ₺</b> <b style={{ color: R.kirmizi }}>{h.fiyat_eksik} kalemin fiyatı yok</b></span>
+                : <span style={num}>tahmin {fmt(h.tahmini)} → <b>{fmt(h.kesin)} ₺</b> <b style={{ color: h.kesin > h.tahmini ? R.kirmizi : R.yesil }}>{h.kesin > h.tahmini ? '▲ +' : '▼ '}{h.sapma || (Math.round((h.kesin - h.tahmini) * 1000 / h.tahmini) / 10)}%</b></span>}
+              {izinVar('toptanci.fiyat.islem') && <Dugme kucuk onClick={() => setGir({ h, t })}>🧾 fiyatları gir</Dugme>}
+            </div>))}
+          {!bekHepsi && bek.some((x) => x.neden === 'kucuk') && <span><Dugme kucuk onClick={() => setBekHepsi(true)}>Farkı %5'in altında {bek.filter((x) => x.neden === 'kucuk').length} teslim daha</Dugme></span>}
+        </div>)}
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        {[['artis', '▲ Artanlar'], ['dusus', '▼ Düşenler'], ['hepsi', 'Hepsi']].map(([k, ad]) => <Dugme key={k} kucuk ana={yon === k} onClick={() => setYon(k)}>{ad}</Dugme>)}
+        <input value={ara} onChange={(e) => setAra(e.target.value)} placeholder="ürün ya da toptancı ara" style={{ ...ALAN, marginLeft: 'auto', width: 220 }} />
+      </div>
+      {!liste.length && <div style={{ color: R.not, fontSize: 13 }}>Bu süzgeçte fiyat değişimi yok.</div>}
+      {aylar.map((a) => {
+        const s = liste.filter((d) => d.tarih.startsWith(a));
+        const etki = s.reduce((x, d) => x + (d.cins === 'zam' || d.cins === 'indirim' ? d.etki || 0 : 0), 0);   // yalnız aynı toptancının iki faturası
+        return (
+          <div key={a} style={{ ...kart, padding: 12, display: 'grid', gap: 2 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', paddingBottom: 4 }}>
+              <b style={{ textTransform: 'capitalize' }}>{ayAd(a)}</b><span style={{ color: R.not, fontSize: 12.5 }}>{s.length} değişim</span>
+              {Math.abs(etki) >= 1 && <span style={{ ...num, marginLeft: 'auto', fontSize: 12.5, color: R.not }}>aynı toptancının fiyat değişiminden <b style={{ color: etki > 0 ? R.kirmizi : R.yesil }}>{etki > 0 ? '+' : ''}{fmt(Math.round(etki * 100) / 100)} ₺</b></span>}
+            </div>
+            {s.map((d, i) => (
+              <div key={`${d.urun_id}${d.tarih}${i}`} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${R.cizgi}`, padding: '6px 0', fontSize: 13 }}>
+                <span style={{ ...num, color: R.not, minWidth: 74 }}>{tKisa(d.tarih)}</span>
+                <span style={{ flex: '1 1 200px', minWidth: 0 }}>
+                  <button type="button" title="Fiyat izini aç" onClick={() => setIz(d)} style={{ border: 'none', background: 'none', padding: 0, font: 'inherit', fontWeight: 700, color: 'var(--pi-accent)', cursor: 'pointer', textAlign: 'left' }}>{d.ad}</button>
+                  <br /><span style={{ fontSize: 11.5, color: R.not }}>{d.seri}{CINS[d.cins] && CINS[d.cins] !== 'elle girildi' ? ` · ${CINS[d.cins]}` : ''}</span></span>
+                <span style={{ ...num, minWidth: 170 }}>{fmt(d.onceki)} → <b>{fmt(d.yeni)} ₺</b><span style={{ color: R.not, fontSize: 11.5 }}> / {d.birim}</span></span>
+                <b style={{ ...num, minWidth: 74, color: d.fark > 0 ? R.kirmizi : R.yesil }}>{d.fark > 0 ? '▲ +' : '▼ '}{d.yuzde}%</b>
+                <span style={{ ...num, minWidth: 130, color: R.not, fontSize: 12 }}>{d.etki != null ? `${d.adet} ${d.birim}: ${d.etki > 0 ? '+' : ''}${fmt(d.etki)} ₺` : ''}</span>
+                {d.belge_sayi > 0 && v.belge_gorur && <Dugme kucuk title="Faturayı göster" onClick={() => setFatura({ tid: d.teslim_id, baslik: `${d.seri} · ${tKisa(d.tarih)}` })}>🧾 fatura</Dugme>}
+              </div>))}
+          </div>);
+      })}
+      <div style={{ fontSize: 11.5, color: R.not }}>Fiyatlar KDV dahil. Artış, aynı toptancının bir önceki fiyatına göredir. «Önceki fiyat elle girilmişti» yazanlarda fark zam da olabilir, eski kaydın yanlışlığı da.</div>
+      {iz && <Pencere baslik={<>📈 {iz.ad}</>} onKapat={() => setIz(null)} genislik={620} kapatDugmesi><FiyatIzi uid={iz.urun_id} birim={iz.birim} onToast={onToast} /></Pencere>}
+      {fatura && <Pencere baslik={<>🧾 Fatura · {fatura.baslik}</>} onKapat={() => setFatura(null)} genislik={1000} kapatDugmesi><FaturaGorsel tid={fatura.tid} onToast={onToast} /></Pencere>}
+      {gir && <KalemFiyatPencere h={gir.h} t={gir.t} onKapat={() => setGir(null)} onToast={onToast} yenile={yukle} />}
+    </div>
+  );
+}
+
 // ── 🏷️ ÜRÜN FİYATLARI — sahip (2026-10-16): "paneldeki kategori şekliyle ürün fiyatlarını kur, benzer olsun;
 //    fiyatı olmayan ürünleri manuel girebilelim" ──
 const KAYNAK_RENK = { elle: 'var(--pi-accent)', 'son alış': R.yesil, katalog: R.amber, 'toptancı': R.yesil };
@@ -669,6 +820,7 @@ export function UrunFiyatlari({ onToast }) {
   const [hata, setHata] = useState(null);
   const [kat, setKat] = useState(null);
   const [sadeceEksik, setSadeceEksik] = useState(false);
+  const [gorunum, setGorunum] = useState('fiyat');   // adım 185: fiyat · zam
   const [duz, setDuz] = useState(null);   // {u, deger}
   const [mesgul, setMesgul] = useState(false);
   const [evren, setEvrenS] = useState(() => { try { return localStorage.getItem('ey_fiyat_evren') || ''; } catch { return ''; } });
@@ -686,7 +838,7 @@ export function UrunFiyatlari({ onToast }) {
       const hk = hedef && r.kategoriler.find((k) => k.urunler.some((u) => u.id === hedef));
       if (hk) {
         const u = hk.urunler.find((x) => x.id === hedef);
-        setKat(hk.id); setDuz({ u, deger: u.elle != null ? String(u.elle) : '' });
+        setKat(hk.id); setDuz({ u, deger: '', tarih: '' });
       } else {
         if (q.get('eksik')) { setSadeceEksik(true); setKat((k) => k || (r.kategoriler.find((x) => x.eksik) || r.kategoriler[0])?.id); }
         else setKat((k) => k || r.kategoriler[0]?.id);
@@ -698,7 +850,7 @@ export function UrunFiyatlari({ onToast }) {
   useEffect(() => { yukle(); }, [yukle]);
   const kaydet = async (birim) => {
     setMesgul(true);
-    try { const r = await api('/evvel-yeni/toptanci/fiyat', { method: 'POST', body: { urun_id: duz.u.id, birim } }); onToast?.(r.mesaj); setDuz(null); yukle(); }
+    try { const r = await api('/evvel-yeni/toptanci/fiyat', { method: 'POST', body: { urun_id: duz.u.id, birim, tarih: duz.tarih || null } }); onToast?.(r.mesaj); setDuz(null); yukle(); }
     catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); } finally { setMesgul(false); }
   };
   if (hata && !v) return <div className="pi"><style>{PI_CSS}</style><div style={{ ...kart, padding: 16, color: R.kirmizi }}>Fiyatlar okunamadı: {hata} <Dugme kucuk onClick={yukle}>Tekrar dene</Dugme></div></div>;
@@ -712,9 +864,14 @@ export function UrunFiyatlari({ onToast }) {
         <div><div className="pi-eyebrow">Evvel Yeni · Tedarik</div><h1 style={{ fontSize: 30 }}>Ürün fiyatları</h1></div>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           {v.eksik > 0 && <Cip tur="kirmizi">{v.eksik} / {v.toplam} ürünün fiyatı yok</Cip>}
-          <label style={{ fontSize: 13, display: 'flex', gap: 5, alignItems: 'center' }}><input type="checkbox" checked={sadeceEksik} onChange={(e) => setSadeceEksik(e.target.checked)} />yalnız fiyatı olmayanlar</label>
+          {gorunum === 'fiyat' && <label style={{ fontSize: 13, display: 'flex', gap: 5, alignItems: 'center' }}><input type="checkbox" checked={sadeceEksik} onChange={(e) => setSadeceEksik(e.target.checked)} />yalnız fiyatı olmayanlar</label>}
         </span>
       </div>
+      {v.evren === 'yeni' && <div style={{ display: 'flex', gap: 6 }}>
+        <Dugme ana={gorunum === 'fiyat'} onClick={() => { setGorunum('fiyat'); yukle(); }}>🏷️ Fiyatlar</Dugme>
+        <Dugme ana={gorunum === 'zam'} onClick={() => setGorunum('zam')}>📈 Zam takibi</Dugme>
+      </div>}
+      {gorunum === 'zam' && v.evren === 'yeni' ? <ZamTakibi onToast={onToast} /> : <>
       <div style={{ ...kart, padding: '8px 12px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}>
         <span style={{ color: R.not }}>Katalog:</span>
         <b style={{ color: v.evren === 'yeni' ? R.yesil : R.not }}>{v.evren === 'yeni' ? '🆕 Yeni katalog (Evvel Yeni)' : '🔁 Geçiş — eski katalog'}</b>
@@ -733,7 +890,7 @@ export function UrunFiyatlari({ onToast }) {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 10 }}>
         {urunler.map((u) => (
-          <button key={u.id} type="button" onClick={() => setDuz({ u, deger: u.elle != null ? String(u.elle) : '' })} style={{
+          <button key={u.id} type="button" onClick={() => setDuz({ u, deger: '', tarih: '' })} style={{
             ...kart, textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'var(--pi-ink)', padding: 12, minHeight: 92,
             display: 'flex', flexDirection: 'column', gap: 4, border: u.gecerli == null ? `2px solid ${R.kirmizi}` : kart.border,
           }}>
@@ -751,6 +908,7 @@ export function UrunFiyatlari({ onToast }) {
         ))}
         {urunler.length === 0 && <div style={{ color: R.not, fontSize: 13 }}>{sadeceEksik ? 'Bu kategoride fiyatı olmayan ürün yok ✓' : 'Ürün yok.'}</div>}
       </div>
+      </>}
       {duz && (
         <Pencere baslik={<>🏷️ {duz.u.ad}</>} onKapat={() => setDuz(null)} genislik={520} kapatDugmesi={false} mesgul={mesgul} aralik={10}>   {/* ortak Pencere (T4-06) */}
             {v.evren === 'yeni' && <FiyatIzi uid={duz.u.id} birim={duz.u.birim} onToast={onToast} />}
@@ -760,14 +918,20 @@ export function UrunFiyatlari({ onToast }) {
               {duz.u.elle != null && <span>Elle girilen: {fmt(duz.u.elle)} ₺{duz.u.elle_kim ? ` · ${duz.u.elle_kim}` : ''}</span>}
             </div>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 13, fontWeight: 600 }}>1 {(duz.u.birim || 'adet').toUpperCase()} fiyatı ₺ (KDV dahil){duz.u.koli ? ` — kolide ${duz.u.koli} adet var, koli fiyatını ${duz.u.koli}'e böl` : ''}
-              <input autoFocus inputMode="decimal" value={duz.deger} onChange={(e) => setDuz({ ...duz, deger: e.target.value })}
+              <input autoFocus inputMode="decimal" value={duz.deger} placeholder={duz.u.gecerli != null ? `şu an ${fmt(duz.u.gecerli)}` : ''} onChange={(e) => setDuz({ ...duz, deger: e.target.value })}
                 style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid var(--pi-line)', background: 'var(--pi-bg)', color: 'var(--pi-ink)', font: 'inherit', fontSize: 18 }} /></label>
+            {v.evren === 'yeni' && <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 13, fontWeight: 600 }}>Hangi günden geçerli?
+              <input type="date" value={duz.tarih || ''} max={gunStr(new Date())} onChange={(e) => setDuz({ ...duz, tarih: e.target.value })} style={{ ...ALAN, width: 170 }} />
+              <span style={{ fontSize: 11.5, fontWeight: 400, color: R.not }}>{duz.u.gecerli == null ? 'Boş bırakırsan 1 Kasım: bu ürünün ilk fiyatı, geçmiş tüketim de bununla hesaplanır.' : 'Boş bırakırsan bugün.'}</span></label>}
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               {duz.u.elle != null && <Dugme kucuk disabled={mesgul} onClick={() => kaydet(null)}>Elle fiyatı kaldır</Dugme>}
               <Dugme kucuk disabled={mesgul} onClick={() => setDuz(null)}>Vazgeç</Dugme>
-              <Dugme ana disabled={mesgul} onClick={() => {
+              <Dugme ana disabled={mesgul} onClick={async () => {
                 const n = sayiTR(duz.deger, null);
                 if (!(n > 0)) { onToast?.('Fiyat yaz'); return; }
+                const g = duz.u.gecerli; const y = g ? Math.round(((n - g) * 1000) / g) / 10 : 0;
+                if (g && (y <= -15 || y >= 50) && !(await sor({ soru: `${duz.u.ad}: şu an ${fmt(g)} ₺, sen ${fmt(n)} ₺ yazdın (${y > 0 ? '+' : ''}${y}%). Doğru mu?`,
+                  ipucu: `Fiyat 1 ${duz.u.birim || 'adet'} için, KDV dahil. Koli ya da tane fiyatı yazılmış olmasın.`, tamam: 'Evet, doğru' }))) return;
                 kaydet(n);
               }}>{mesgul ? 'Kaydediliyor…' : 'Kaydet'}</Dugme>
             </div>

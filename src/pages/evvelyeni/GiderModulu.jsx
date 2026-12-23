@@ -10,7 +10,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useState } from 'react';
 import { api } from '../../utils/api';
-import { AySecici, Cekmece, Cip, Dugme, dugmeSade, etiketStil, fmt, kart, num, PI_CSS, R, soruOnay, tKisa, tl, tUzun, useSonIstek } from './KasaModulu';
+import { OkumaHatasi, AySecici, Cekmece, Cip, Dugme, dugmeSade, etiketStil, fmt, kart, num, PI_CSS, R, soruOnay, tKisa, tl, tUzun, useSonIstek } from './KasaModulu';
 import { ayTR } from '../../utils/trTarih';
 
 export const GIDER_SAYFALAR = [
@@ -97,6 +97,7 @@ export default function GiderModulu({ onToast }) {
             style={{ font: 'inherit', padding: '6px 9px', borderRadius: 9, border: '1px solid var(--pi-line)', background: 'var(--pi-paper)', color: 'var(--pi-ink)' }} />
         </label>
       </div>
+      <OkumaHatasi hata={hata} yukle={yukle} />
 
       <div style={{ ...kart, padding: '16px 20px', background: 'var(--pi-accent-soft)', display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div>
@@ -154,8 +155,9 @@ export default function GiderModulu({ onToast }) {
             <span>🚬 <b>{aday.length} dükkân gideri patron harcaması mı?</b> ({aday.map((x) => `${x.sube} ${tKisa(x.gun)} ${fmt(x.tutar)}`).join(', ')})</span>
             <Dugme ana kucuk onClick={async () => {
               if (!(await soruOnay(`${aday.length} kayıt patron harcaması olarak ayrılsın mı? Şube giderinden çıkar; hangi patron olduğu Patron harcamaları'nda seçilir.`))) return;
-              for (const x of aday) { try { await api('/evvel-yeni/gider/siniflandir', { method: 'POST', body: { kaynak_ref: x.kaynak_ref, tur: 'cekis', kimin: null } }); } catch { /* devam */ } }
-              onToast?.(`${aday.length} kayıt patron harcaması olarak ayrıldı`); yukle();
+              const olmadi = [];
+              for (const x of aday) { try { await api('/evvel-yeni/gider/siniflandir', { method: 'POST', body: { kaynak_ref: x.kaynak_ref, tur: 'cekis', kimin: null } }); } catch (e) { olmadi.push(`${x.sube} ${tKisa(x.gun)} ${fmt(x.tutar)} ₺ (${e?.message || 'hata'})`); } }
+              onToast?.(`${aday.length - olmadi.length} kayıt patron harcaması olarak ayrıldı${olmadi.length ? ` · ayrılamayan: ${olmadi.join(', ')}` : ''}`); yukle();
             }}>Evet, patron harcaması</Dugme>
           </div>
         );

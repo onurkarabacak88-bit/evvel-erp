@@ -7,7 +7,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../utils/api';
-import { AySecici, Cip, Dugme, fmt, kart, num, PI_CSS, R, tKisa, useSonIstek } from './KasaModulu';
+import { OkumaHatasi, AySecici, Cip, Dugme, fmt, kart, num, PI_CSS, R, tKisa, useSonIstek } from './KasaModulu';
 import { ayTR, gunKaydir, tarihKaydir } from '../../utils/trTarih';
 import { yapabilir } from './yetki';   // 🔐 işlem düğmesi izni (sunucu da engeller)
 
@@ -277,6 +277,7 @@ function BeklenenSatis() {
         <AySecici ay={ay} setAy={setAy}
           style={{ font: 'inherit', padding: '6px 9px', borderRadius: 9, border: '1px solid var(--pi-line)', background: 'var(--pi-paper)', color: 'var(--pi-ink)' }} />
       </div>
+      <OkumaHatasi hata={hata} yukle={yukle} />
       <div style={{ fontSize: 13.5 }}>Bardaktan <b>tahmini</b> ciro ile girilen ciro — kesin değil, uyum izleme. Kesin rakamlar <b>Satış kontrolü</b> sekmesinde.</div>
       <div style={{ fontSize: 12.5, color: R.not }}>{v.not}</div>
 

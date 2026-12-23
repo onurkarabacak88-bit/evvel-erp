@@ -26,7 +26,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/evvel-yeni/tanim", tags=["evvel-yeni-tanim"])
@@ -39,7 +39,7 @@ _HAZIR = False
 _TANIM_NESNE = {"ey_sube": ("depo", "lat", "lng", "yaricap_m", "kira_artis_ayi", "kira_odeme_gunu", "kira_yok", "pos_cihaz_ucreti"),
                 "ey_personel": ("cikis", "calisma_turu", "kisi_id", "erken_acilis", "pin_salt", "pin_hash", "yetki_geri_alma", "konum_muaf"),
                 "ey_kart": ("limit_tutar", "kesim_gunu", "son_odeme_gunu", "limit_grup", "eklenme"), "ey_toptanci": ("vade_gun",),
-                "ey_personel_ucret": ("saatlik", "yol"), "ey_pin_deneme": ()}
+                "ey_personel_ucret": ("saatlik", "yol"), "ey_pin_deneme": (), "ey_personel_tur_gecmis": ("iptal",)}
 _GUNCELLENIR = {"ey_sube": {"lat", "lng", "yaricap_m", "kira_artis_ayi", "kira_odeme_gunu", "kira_yok"},
                 "ey_personel": {"konum_muaf", "aktif", "cikis"},
                 "ey_kart": {"limit_tutar", "kesim_gunu", "son_odeme_gunu", "limit_grup"}, "ey_toptanci": {"vade_gun"}}
@@ -122,6 +122,9 @@ def _tanim_ddl(cur) -> None:
     cur.execute("ALTER TABLE ey_toptanci ADD COLUMN IF NOT EXISTS vade_gun INT")   # Toptancı
     cur.execute("""CREATE TABLE IF NOT EXISTS ey_pin_deneme (
         personel_id TEXT PRIMARY KEY, yanlis INT NOT NULL DEFAULT 0, kilit_bitis TIMESTAMPTZ, son TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+    # 23 Ara: tam ⇄ yarı zamanlı değişince ESKİ aylar eski türüyle hesaplanır (gecerli_ay'dan önce 'eski' geçerliydi)
+    cur.execute("""CREATE TABLE IF NOT EXISTS ey_personel_tur_gecmis (id BIGSERIAL PRIMARY KEY, personel_id TEXT NOT NULL, gecerli_ay TEXT NOT NULL,
+        eski TEXT NOT NULL, iptal BOOLEAN NOT NULL DEFAULT FALSE, degistiren TEXT, zaman TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
 
 
 def _eski_kopyalar() -> list:
@@ -228,14 +231,47 @@ def ucret_yaz(cur, *, personel_id: str, ay: str, kim: str, maas: Optional[int] =
         raise HTTPException(400, "Tutar eksi olamaz")
     cur.execute("""SELECT maas, yemek, saatlik, yol FROM ey_personel_ucret WHERE personel_id=%s AND gecerli_ay <= %s
                     ORDER BY gecerli_ay DESC LIMIT 1""", (str(personel_id), ay))
-    o = dict(cur.fetchone() or {"maas": 0, "yemek": 0, "saatlik": 0, "yol": 0})
-    yu = {k: (int(v) if v is not None else int(o[k] or 0)) for k, v in yeni.items()}
+    ilk = cur.fetchone()
+    o = {k: int(v or 0) for k, v in dict(ilk or {"maas": 0, "yemek": 0, "saatlik": 0, "yol": 0}).items()}
+    yu = {k: (int(v) if v is not None else o[k]) for k, v in yeni.items()}
+    if ilk and yu == o:
+        return {**yu, "degisti": False, "sonraki": []}   # 23 Ara: değişmeyen ücret için yeni satır yok (ad düzeltmek ücret geçmişini şişiriyordu)
     cur.execute("""INSERT INTO ey_personel_ucret (personel_id, gecerli_ay, maas, yemek, saatlik, yol, degistiren)
                    VALUES (%s,%s,%s,%s,%s,%s,%s)
                    ON CONFLICT (personel_id, gecerli_ay) DO UPDATE SET maas=EXCLUDED.maas, yemek=EXCLUDED.yemek,
                      saatlik=EXCLUDED.saatlik, yol=EXCLUDED.yol, degistiren=EXCLUDED.degistiren, zaman=NOW()""",
                 (str(personel_id), ay, yu["maas"], yu["yemek"], yu["saatlik"], yu["yol"], kim))
-    return yu
+    # Geriye dönük zam: sonraki ayların kayıtları eski rakamı TAŞIYORSA yeni rakam onlara da geçer (yoksa zam bir sonraki kayıtta geri dönüyordu).
+    # Sonraki ayda ayrıca başka bir rakam yazılmışsa ona dokunulmaz — çağırana söylenir.
+    farkli, kalan = {k for k in yu if yu[k] != o[k]}, []
+    cur.execute("SELECT gecerli_ay, maas, yemek, saatlik, yol FROM ey_personel_ucret WHERE personel_id=%s AND gecerli_ay > %s ORDER BY gecerli_ay",
+                (str(personel_id), ay))
+    for r in [dict(x) for x in cur.fetchall() or []]:
+        tasi = {k: yu[k] for k in farkli if int(r[k] or 0) == o[k]}
+        farkli = {k for k in farkli if k in tasi}   # bir ayda ayrı rakam varsa ondan sonrası da o rakamın devamıdır
+        if tasi:
+            cur.execute(f"UPDATE ey_personel_ucret SET {', '.join(f'{k}=%s' for k in tasi)}, degistiren=%s, zaman=NOW() WHERE personel_id=%s AND gecerli_ay=%s",
+                        (*tasi.values(), kim, str(personel_id), r["gecerli_ay"]))
+        if any(int(r[k] or 0) != o[k] and yu[k] != o[k] for k in yu):
+            kalan.append(r["gecerli_ay"])
+    return {**yu, "degisti": True, "sonraki": kalan}
+
+
+def calisma_turleri(cur, ay: str) -> Dict[str, str]:
+    """PUBLIC (Maaş) — {personel_id: 'tam'|'yari'} YALNIZ o ay bugünkünden FARKLI olabilecek kişiler (tür sonradan değişmiş)."""
+    tanim_hazirla(cur)
+    cur.execute("""SELECT DISTINCT ON (personel_id) personel_id, eski FROM ey_personel_tur_gecmis
+                    WHERE NOT iptal AND gecerli_ay > %s ORDER BY personel_id, gecerli_ay, id""", (str(ay)[:7],))
+    return {dict(r)["personel_id"]: dict(r)["eski"] for r in cur.fetchall() or []}
+
+
+def _tur_degisti(cur, pid: str, simdiki: str, yeni: str, ay: str, kim: str) -> None:
+    """Çalışma türü 'ay'dan itibaren 'yeni' olur; önceki aylar o güne kadarki türüyle kalır."""
+    onceki_ay = __import__("evvel_yeni_cekirdek").ay_kaydir(ay, -1)
+    eski = calisma_turleri(cur, onceki_ay).get(pid, simdiki)
+    cur.execute("UPDATE ey_personel_tur_gecmis SET iptal=TRUE WHERE personel_id=%s AND gecerli_ay >= %s AND NOT iptal", (pid, ay))
+    if eski != yeni:
+        cur.execute("INSERT INTO ey_personel_tur_gecmis (personel_id, gecerli_ay, eski, degistiren) VALUES (%s,%s,%s,%s)", (pid, ay, eski, kim))
 
 
 def pin_dogrula(cur, personel_id: str, pin: Optional[str]) -> None:
@@ -353,6 +389,11 @@ def tam_taban(cur, ay: str) -> Optional[int]:
     return int(s[max(gecerli)]) if gecerli else None
 
 
+def taban_surumleri(cur) -> Dict[str, int]:
+    from evvel_yeni_cekirdek import ayar_oku, json_ac
+    return dict(json_ac(ayar_oku(cur, "tam_taban", None), None) or TAM_TABAN_VARSAYILAN)
+
+
 def _u_ay(b, giris) -> str:
     """Ücretin geçerli olduğu ay (personel kaydında aynı kural: ucret_ay, yoksa giriş ayı, yoksa bu ay)."""
     from evvel_yeni_cekirdek import bugun as _bugun
@@ -378,9 +419,12 @@ def ay_ucretleri(cur, ay: str) -> Dict[str, dict]:
         if taban:
             from decimal import Decimal as _D
             oran = _D(taban) / SAATLIK_BOLEN
-            cur.execute("SELECT id FROM ey_personel WHERE calisma_turu = 'yari'")
-            for r in cur.fetchall() or []:
-                pid = dict(r)["id"]
+            tur = calisma_turleri(cur, ay)
+            cur.execute("SELECT id, calisma_turu FROM ey_personel")
+            for r in [dict(x) for x in cur.fetchall() or []]:
+                pid = r["id"]
+                if tur.get(pid, r["calisma_turu"]) != "yari":
+                    continue
                 x = out.setdefault(pid, {"personel_id": pid, "maas": 0, "yemek": 0, "saatlik": 0, "yol": 0, "degistiren": None})
                 x.update({"saatlik_oran": oran, "saatlik": int(oran.quantize(_D(1))), "saatlik_otomatik": True})
     return out
@@ -534,6 +578,7 @@ def _liste_buda(d: dict, iz: Optional[dict]) -> dict:
     if not var("tanim.personel"):   # ücret yalnız personel tanımını görene (maaş satırı kendi ucunda)
         d["personel"] = [{k: v for k, v in x.items() if k not in ("maas", "yemek", "saatlik", "yol", "ucret_eski", "pin_var", "saatlik_otomatik")}
                          for x in d["personel"]]
+        d["saatlik_taban"] = []
     if not var("tanim.kart", "kart.liste", "kart.takvim"):
         d["kartlar"] = []
     if not var("tanim.banka", "kasa.banka", "kasa.mutabakat"):
@@ -578,6 +623,8 @@ def _liste_tam():
             if x["calisma_turu"] == "yari" and u.get("saatlik_otomatik"):
                 x["saatlik"] = float((u["saatlik_oran"] / 100).quantize(Decimal("0.01")))
                 x["saatlik_otomatik"] = True
+        taban = [{"ay": a, "tutar": _tl(k), "saatlik": float((Decimal(k) / SAATLIK_BOLEN / 100).quantize(Decimal("0.01")))}
+                 for a, k in sorted(taban_surumleri(cur).items())]
         try:
             from evvel_yeni_kira_api import kira_tanimlari
             with savepoint(cur, "sp_ey_t_kira"):
@@ -599,7 +646,7 @@ def _liste_tam():
                      "konum": (f"{konum[s['id']]['lat']}, {konum[s['id']]['lng']}" if (konum.get(s["id"]) or {}).get("lat") is not None else None),
                      "yaricap_m": (konum.get(s["id"]) or {}).get("yaricap_m"), "pos_cihaz_ucreti": _tl(s.get("pos_cihaz_ucreti") or 0)}
                     for s in sube],
-        "personel": personel, "kartlar": kart, "toptancilar": top, "bankalar": banka, "ay": ay,
+        "personel": personel, "kartlar": kart, "toptancilar": top, "bankalar": banka, "ay": ay, "saatlik_taban": taban,
     }
 
 
@@ -618,6 +665,7 @@ class TanimBody(BaseModel):
     yemek: Optional[TrTutar] = None
     ucret_ay: Optional[str] = None       # maaş/yemek değişikliği hangi aydan itibaren
     cikis: Optional[str] = None          # işten ayrılış (YYYY-AA-GG) — son maaş için
+    cikis_sil: Optional[bool] = None     # ayrılış yanlış girilmiş → sil
     calisma_turu: Optional[str] = None   # 'tam' | 'yari'
     erken_acilis: Optional[bool] = None   # B7: panelde 07:00 öncesi açılış izni
     pin: Optional[str] = None             # panel PIN'i (4 hane) — yalnız değiştirmek için; asla geri dönmez
@@ -679,6 +727,52 @@ def _ad(b: TanimBody, zorunlu: bool) -> Optional[str]:
     if zorunlu and len(ad) < 2:
         raise HTTPException(400, "Ad yaz")
     return ad[:80] or None
+
+
+class TabanBody(BaseModel):
+    ay: str
+    tutar: TrTutar
+
+
+@router.post("/saatlik-taban")
+def saatlik_taban(b: TabanBody, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """Yarı zamanlı saatliğinin dayandığı tam zamanlı aylık (asgari ücret) — o aydan itibaren; eski aylar eski tabanla kalır."""
+    from evvel_yeni_cekirdek import aktor as _aktor, ayar_yaz
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", b.ay or ""):
+        raise HTTPException(400, "Ayı seç")
+    t = _kurus(b.tutar)
+    if not 1_000_000 <= t <= 50_000_000:
+        raise HTTPException(400, "Aylık taban 10.000 – 500.000 ₺ arası olmalı")
+    with db() as (conn, cur):
+        tanim_hazirla(cur)
+        if b.ay < otomatik_saatlik_ayi(cur):
+            raise HTTPException(400, "Bu ay eski sistemin hesabıyla kapandı")
+        s = taban_surumleri(cur)
+        s[b.ay] = t
+        ayar_yaz(cur, "tam_taban", __import__("json").dumps(s), _aktor(cur, x_evvel_oturum))
+    return {"ok": True, "mesaj": f"{b.ay} ayından itibaren saatlik {t / SAATLIK_BOLEN / 100:.2f} ₺".replace(".", ",")}
+
+
+def _isler(cur, baglam: dict) -> List[dict]:
+    """Bekleyen işler: (1) pasif ama ayrılış günü yok → maaşı işliyor · (2) yeni yılın asgari ücreti girilmedi (15 Aralık'tan itibaren)."""
+    from evvel_yeni_cekirdek import bugun as _bugun
+    from evvel_yeni_maas_api import ucreti_isleyen_pasifler
+    b, out = _bugun(), []
+    for p in ucreti_isleyen_pasifler(cur):
+        out.append({"tur": "personel_ayrilis_yok", "genel": True, "grup": "personel", "id": f"ayrilis:{p['id']}", "tarih": b.isoformat(),
+                    "etiket": "👤 Ayrılış günü yok", "ad": p["ad"], "alt": "Pasif ama son çalıştığı gün yazılmamış — maaşı işlemeye devam ediyor",
+                    "sayfa": "tanim_personel", "dugme": "Personel"})
+    yil = b.year + 1 if (b.month, b.day) >= (12, 15) else b.year
+    if yil >= 2027 and not any(a >= f"{yil}-01" for a in taban_surumleri(cur)):
+        cur.execute("SELECT 1 FROM ey_personel WHERE aktif AND calisma_turu='yari' LIMIT 1")
+        if cur.fetchone():
+            out.append({"tur": "saatlik_taban", "genel": True, "grup": "personel", "id": f"taban:{yil}", "tarih": b.isoformat(),
+                        "etiket": "🕘 Yeni yıl saatliği", "ad": f"{yil} asgari ücreti girilmedi", "alt": "Yarı zamanlıların saatliği eski tabandan hesaplanıyor",
+                        "sayfa": "tanim_personel", "dugme": "Personel"})
+    return out
+
+
+__import__("evvel_yeni_cekirdek").bekleyen_is_kaydet("tanim", _isler)
 
 
 @router.post("/{tur}")
@@ -786,6 +880,17 @@ def _yaz(tur: str, tid: Optional[str], b: TanimBody, jeton: Optional[str]):
                 giris_, cikis_ = giris or _e.get("giris"), cikis or _e.get("cikis")
             else:
                 giris_, cikis_ = giris, cikis
+            if b.cikis_sil:
+                cikis = cikis_ = None
+            if not yeni:
+                cur.execute("SELECT aktif, calisma_turu, cikis FROM ey_personel WHERE id=%s FOR UPDATE", (tid,))
+                _p = dict(cur.fetchone())
+                cikis_ = None if b.cikis_sil else (cikis or _p["cikis"])
+                # 23 Ara: ayrılış günü olmadan pasif yapılan kişinin maaşı her ay işlemeye devam ediyordu
+                if b.aktif is False and _p["aktif"] and not cikis_:
+                    raise HTTPException(400, "Son çalıştığı günü yaz — ayrılış günü olmadan maaşı işlemeye devam eder")
+                if b.aktif is True and not _p["aktif"] and cikis_ and not b.cikis:
+                    raise HTTPException(409, f"{cikis_.strftime('%d.%m.%Y')} ayrılış günü duruyor — yanlış girildiyse ayrılışı sil; işe geri döndüyse yeni kayıt aç")
             if giris_ and cikis_ and cikis_ < giris_:
                 raise HTTPException(400, "Ayrılış tarihi işe girişten önce olamaz")   # E2E #16
             if yeni:
@@ -803,12 +908,14 @@ def _yaz(tur: str, tid: Optional[str], b: TanimBody, jeton: Optional[str]):
             else:
                 cur.execute("""UPDATE ey_personel SET ad=COALESCE(%s,ad),
                                  sube_id=CASE WHEN %s THEN NULL ELSE COALESCE(%s,sube_id) END, gorev=COALESCE(%s,gorev),
-                                 giris=COALESCE(%s,giris), cikis=COALESCE(%s,cikis), calisma_turu=COALESCE(%s,calisma_turu),
+                                 giris=COALESCE(%s,giris), cikis=CASE WHEN %s THEN NULL ELSE COALESCE(%s,cikis) END, calisma_turu=COALESCE(%s,calisma_turu),
                                  aktif=COALESCE(%s,aktif), erken_acilis=COALESCE(%s,erken_acilis),
                                  yetki_geri_alma=COALESCE(%s,yetki_geri_alma), degistiren=%s, zaman=NOW() WHERE id=%s""",
                             (ad, b.sube_id == "ortak", None if b.sube_id == "ortak" else b.sube_id,
-                             (b.gorev or "").strip()[:40] or None, giris, cikis, b.calisma_turu, b.aktif, b.erken_acilis,
+                             (b.gorev or "").strip()[:40] or None, giris, bool(b.cikis_sil), cikis, b.calisma_turu, b.aktif, b.erken_acilis,
                              b.yetki_geri_alma, kim, tid))
+                if b.calisma_turu and b.calisma_turu != _p["calisma_turu"]:
+                    _tur_degisti(cur, tid, _p["calisma_turu"], b.calisma_turu, (b.ucret_ay or _bugun().isoformat())[:7], kim)
             if b.pin is not None and str(b.pin).strip():
                 yp = str(b.pin).strip()
                 if not (len(yp) == 4 and yp.isdigit()):
@@ -817,11 +924,16 @@ def _yaz(tur: str, tid: Optional[str], b: TanimBody, jeton: Optional[str]):
                 cur.execute("UPDATE ey_personel SET pin_salt=%s, pin_hash=%s, degistiren=%s, zaman=NOW() WHERE id=%s",
                             (tuz, _pin_hash(tuz, yp), kim, tid))
                 cur.execute("DELETE FROM ey_pin_deneme WHERE personel_id=%s", (tid,))
+            ek = ""
             if any(x is not None for x in (b.maas, b.yemek, b.saatlik, b.yol)):
-                ay = (b.ucret_ay or (giris.isoformat() if giris else _bugun().isoformat()))[:7]
-                ucret_yaz(cur, personel_id=tid, ay=ay, kim=kim,
+                ay = (b.ucret_ay or (giris.isoformat() if giris and yeni else _bugun().isoformat()))[:7]
+                if b.saatlik is not None and (ay_ucretleri(cur, ay).get(tid) or {}).get("saatlik_otomatik"):
+                    b.saatlik = None   # yarı zamanlının saatliği otomatik (taban ÷ 285) — formdaki gösterim kayda yazılmaz
+                u_ = ucret_yaz(cur, personel_id=tid, ay=ay, kim=kim,
                           **{k: (_kurus(getattr(b, k)) if getattr(b, k) is not None else None) for k in ("maas", "yemek", "saatlik", "yol")})
-            return {"ok": True, "id": tid, "mesaj": f"Personel {'eklendi' if yeni else 'güncellendi'}"}
+                if u_["sonraki"]:
+                    ek = f" · {', '.join(u_['sonraki'])} için ayrıca yazılmış ücret var, ona dokunulmadı"
+            return {"ok": True, "id": tid, "mesaj": f"Personel {'eklendi' if yeni else 'güncellendi'}{ek}"}
 
         if tur == "kart":
             from evvel_yeni_kart_api import kart_hazirla

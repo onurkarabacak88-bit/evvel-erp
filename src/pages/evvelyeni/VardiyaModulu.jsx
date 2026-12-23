@@ -66,7 +66,9 @@ export default function VardiyaModulu({ onToast }) {
 
   const yap = async (yol, govde, sonra) => {
     setMesgul(true); setHata('');
-    try { const d = await api(`/evvel-yeni/vardiya/${yol}`, { method: 'POST', body: govde }); onToast?.(d.mesaj); sonra?.(); await yukle(); return true; }
+    try { const d = await api(`/evvel-yeni/vardiya/${yol}`, { method: 'POST', body: govde });
+      if (d.soru) { setMesgul(false); return (await soruOnay(d.soru, 'Kaldır, izin yaz')) ? yap(yol, { ...govde, vardiyalari_kaldir: true }, sonra) : false; }
+      onToast?.(d.mesaj); sonra?.(); await yukle(); return true; }
     catch (e) { setHata(e?.message || 'İşlenemedi'); return false; }
     finally { setMesgul(false); }
   };
@@ -98,8 +100,8 @@ export default function VardiyaModulu({ onToast }) {
     }
     ekleAc({ ...o, personel_id: bostaMi(o.gun) ? secili : '' });
   };
-  const ekleAc = (o) => setForm({ yeni: true, tur: 'calisma', personel_id: '', bas: '09:00', bit: '18:30', ...o });
-  const duzenleAc = (p) => setForm({ yeni: false, ...p });
+  const ekleAc = (o) => { setHata(''); setForm({ yeni: true, tur: 'calisma', personel_id: '', bas: '09:00', bit: '18:30', ...o }); };
+  const duzenleAc = (p) => { setHata(''); setForm({ yeni: false, ...p }); };
 
   return (
     <div className="pi vd-alan" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -122,8 +124,7 @@ export default function VardiyaModulu({ onToast }) {
       </div>
       <div className="vd-gizle" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <Dugme kucuk disabled={mesgul} onClick={async () => { if (await soruOnay('Geçen haftanın planı bu haftaya kopyalansın mı? (Dolu hücreler atlanır, taslak olarak gelir.)')) yap('hafta-kopyala', { pazartesi: hafta }); }}>📋 Geçen haftayı kopyala</Dugme>
-        {v.eski_kopya && <Dugme kucuk disabled={mesgul} onClick={async () => { if (await soruOnay('Eski vardiya ekranında bu hafta için yazılmış plan buraya alınsın mı? (Alınan hafta yayında sayılır.)')) yap('eski-kopya', { pazartesi: hafta }); }}>⤵ Eski plandan al</Dugme>}
-        <Dugme kucuk onClick={() => setKalipAcik(true)}>⚙ Kalıplar</Dugme>
+        <Dugme kucuk onClick={() => { setHata(''); setKalipAcik(true); }}>⚙ Kalıplar</Dugme>
         <Dugme kucuk onClick={() => window.print()}>🖨 Yazdır</Dugme>
         <Dugme kucuk onClick={() => setGecmisAcik(true)}>🕘 Değişiklikler</Dugme>
         {v.son_islem && <Dugme kucuk disabled={mesgul} onClick={async () => {
@@ -262,11 +263,11 @@ export default function VardiyaModulu({ onToast }) {
         ))}
       </div>
 
-      {form && <PlanFormu form={form} setForm={setForm} v={v} mesgul={mesgul} yap={yap} gecmis={gecmis} />}
+      {form && <PlanFormu form={form} setForm={setForm} v={v} mesgul={mesgul} yap={yap} gecmis={gecmis} hata={hata} />}
       {gecmisAcik && <Degisiklikler hafta={hafta} surum={v} onKapat={() => setGecmisAcik(false)}
         onSec={(x) => { setGecmisAcik(false); setGunSec(x.gun); setVurgu({ id: x.canli ? x.id : null, pid: x.personel_id, gun: x.gun });
           if (!x.canli) onToast?.(`${x.ad} · ${gunBaslik(x.gun)} · ${x.sube}: ${x.metin} — bu satır artık planda yok`); }} />}
-      {kalipAcik && <Kaliplar v={v} mesgul={mesgul} yap={yap} onKapat={() => setKalipAcik(false)} />}
+      {kalipAcik && <Kaliplar v={v} mesgul={mesgul} yap={yap} hata={hata} onKapat={() => setKalipAcik(false)} />}
     </div>
   );
 }
@@ -312,7 +313,7 @@ function Degisiklikler({ hafta, surum, onKapat, onSec }) {
 }
 
 // ── Ekle / düzenle penceresi ──
-function PlanFormu({ form, setForm, v, mesgul, yap, gecmis }) {
+function PlanFormu({ form, setForm, v, mesgul, yap, gecmis, hata }) {
   const gecmisUyari = gecmis(form.gun) ? '\nGeçmiş gün — yoklama ve maaş bu plana bakar.' : '';
   const set = (k, x) => setForm((f) => ({ ...f, [k]: x }));
   const kapat = () => setForm(null);
@@ -327,7 +328,7 @@ function PlanFormu({ form, setForm, v, mesgul, yap, gecmis }) {
     : `${kisi?.ad || '—'} · ${gunBaslik(form.gun)}`;
   if (!form.yeni) {
     return (
-      <Pencere baslik={baslik} onKapat={kapat} mesgul={mesgul}>
+      <Pencere baslik={baslik} onKapat={kapat} mesgul={mesgul} hata={hata}>
         {form.tur === 'izin' ? <div style={{ fontSize: 13.5 }}><b>İzinli</b> · {tarihNokta(form.izin_bas).slice(0, 5)}–{form.izin_bit ? tarihNokta(form.izin_bit).slice(0, 5) : 'bitişi belli değil'}<div style={{ fontSize: 12, color: R.not }}>İzin Personel'in izin defterinde (maaş da buradan okur).</div></div> : (
           <>
             <div style={{ fontSize: 13, color: R.metin2 }}>{v.subeler.find((s) => s.id === form.sube_id)?.ad} · {form.saat} saat{form.kaynak === 'sonradan' ? ' · sonradan yazıldı' : ''}</div>
@@ -349,7 +350,7 @@ function PlanFormu({ form, setForm, v, mesgul, yap, gecmis }) {
     : yap('plan', { personel_id: form.personel_id, gun: form.gun, tur: 'calisma', sube_id: form.sube_id, bas: form.bas, bit: form.bit, kalip_id: form.kalip_id }, kapat));
   const kaliplar = v.kaliplar.filter((k) => k.sube_id === form.sube_id);
   return (
-    <Pencere baslik={baslik} onKapat={kapat} mesgul={mesgul}>
+    <Pencere baslik={baslik} onKapat={kapat} mesgul={mesgul} hata={hata}>
       {form.kisiSabit && v.izin_acik && (
         <div style={{ display: 'flex', gap: 6 }}>
           <Dugme kucuk ana={form.tur === 'calisma'} onClick={() => set('tur', 'calisma')}>Çalışıyor</Dugme>
@@ -405,7 +406,7 @@ function PlanFormu({ form, setForm, v, mesgul, yap, gecmis }) {
 const GUN_SIRA = [1, 2, 3, 4, 5, 6, 7];
 const GUN_AD = ['', 'Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct', 'Pz'];
 
-function Kaliplar({ v, mesgul, yap, onKapat }) {
+function Kaliplar({ v, mesgul, yap, onKapat, hata }) {
   const [duz, setDuz] = useState({});      // id → değişen alanlar
   const [yeni, setYeni] = useState(null);
   const [ayar, setAyar] = useState(null);

@@ -9,7 +9,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { yapabilir } from './yetki';   // 🔐 işlem düğmesi izni (sunucu da engeller)
 import { api } from '../../utils/api';
 import { sayiTR } from '../../utils/trSayi';
-import { ALAN, AySecici, Cip, Dugme, etiketStil, fmt, kart, num, PI_CSS, R, soruOnay, soruYaz, tl, useSonIstek } from './KasaModulu';
+import { OkumaHatasi, ALAN, AySecici, Cip, Dugme, etiketStil, fmt, kart, num, PI_CSS, R, sor, soruOnay, soruTarih, tl, useSonIstek } from './KasaModulu';
 import { ayAdi, ayKaydir, ayTR } from '../../utils/trTarih';
 import { Pencere } from './AyTakvim';
 // B39: tablo sütunlarında tutarlar aynı biçimde (35.200,00 · 20.533,33) — karışık ondalık gözü yanıltmasın
@@ -44,9 +44,7 @@ export default function MaasModulu({ onToast, onSekme }) {
   const r = sec && v.personel.find((x) => x.personel_id === sec);
   const ac = (x) => {
     setSec(x.personel_id);
-    const e = x.elle || {};
-    setD({ eksik_gun: e.eksik_gun ?? '', rapor_gun: e.rapor_gun ?? '', rapor_kesinti: !!e.rapor_kesinti, bayram_saat: e.bayram_saat ?? '',
-      mesai_saat: e.mesai_saat ?? '', calisma_saat: e.calisma_saat ?? '', duzeltme: e.duzeltme || '', aciklama: e.aciklama || '' });
+    setD(ilkAlan(x));
   };
   // 🟡 E8: eski bordroda olmayan Evvel Yeni personeli — Ekim hak edişi (yalnız hak + gerekçe; sunucu başka alanı reddeder)
   const kaydetHak = async () => {
@@ -76,7 +74,12 @@ export default function MaasModulu({ onToast, onSekme }) {
     try { const res = await api(`/evvel-yeni/maas/${encodeURIComponent(sec)}/${v.ay}/gec-karar`, { method: 'POST', body: { karar, gun: gun || null, hepsi: !!hepsi, tur } }); onToast?.(res.mesaj); yukle(); }
     catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); }
   };
+  const ilkAlan = (x) => { const e = x?.elle || {}; return { eksik_gun: e.eksik_gun ?? '', rapor_gun: e.rapor_gun ?? '', rapor_kesinti: !!e.rapor_kesinti, bayram_saat: e.bayram_saat ?? '',
+    mesai_saat: e.mesai_saat ?? '', calisma_saat: e.calisma_saat ?? '', duzeltme: e.duzeltme || '', aciklama: e.aciklama || '' }; };
+  const degisti = !!r && Object.entries(ilkAlan(r)).some(([k, x]) => (typeof x === 'boolean' ? x !== !!d[k]
+    : k === 'aciklama' ? (d[k] || '') !== x : (sayi(d[k]) ?? 0) !== (sayi(x) ?? 0) || ((d[k] === '') !== (x === '') && ['mesai_saat', 'calisma_saat'].includes(k))));
   const onayla = async (kaldir) => {
+    if (!kaldir && degisti) { onToast?.('Yazdığın değişiklik kaydedilmedi — önce Kaydet, yeni tutarı gör, sonra onayla'); return; }
     try { const res = await api(`/evvel-yeni/maas/${encodeURIComponent(sec)}/${v.ay}/onay${kaldir ? '?kaldir=true' : ''}`, { method: 'POST' }); onToast?.(res.mesaj); yukle(); }
     catch (e) { onToast?.(e?.message || 'Olmadı'); }
   };
@@ -95,10 +98,12 @@ export default function MaasModulu({ onToast, onSekme }) {
         </label>
       </div>
 
+      <OkumaHatasi hata={hata} yukle={yukle} />
       <div style={{ ...kart, padding: '14px 18px', background: 'var(--pi-accent-soft)', display: 'flex', gap: 22, flexWrap: 'wrap' }}>
         {[['Hak ediş', v.toplam.hak_edis], ['Avans mahsubu', v.toplam.avans_mahsup], ['Ödenen', v.toplam.odenen], ['Kalan', v.toplam.kalan]].map(([a, t], i) => (
           <div key={a}><div style={etiketStil}>{a}</div><div style={{ ...num, fontSize: i === 3 ? 28 : 18, fontWeight: 700, color: i === 3 ? R.kirmizi : R.krem }}>{fmt(t)}</div></div>
         ))}
+        {v.toplam.fazla > 0 && <div><div style={etiketStil}>Fazla ödenen</div><div style={{ ...num, fontSize: 18, fontWeight: 700, color: R.kirmizi }}>{fmt(v.toplam.fazla)}</div></div>}
         {v.kapali ? <Cip tur="yesil">Kapanmış ay — ödendi sayıldı</Cip> : v.eski_mod && <Cip tur="sari">eski sistemin hesabı</Cip>}
       </div>
       <div style={{ fontSize: 12.5, color: R.not }}>{v.not}</div>
@@ -115,7 +120,7 @@ export default function MaasModulu({ onToast, onSekme }) {
                 <td style={num}>{fmt2(x.hak_edis)}</td>
                 <td style={num}>{x.avans_mahsup ? `−${fmt2(x.avans_mahsup)}` : ''}</td>
                 <td style={num}>{x.odenen ? `−${fmt2(x.odenen)}` : ''}</td>
-                <td style={{ ...num, fontWeight: 700, color: x.kalan > 0 ? R.kirmizi : R.yesil }}>{fmt2(x.kalan)}</td>
+                <td style={{ ...num, fontWeight: 700, color: x.kalan !== 0 ? R.kirmizi : R.yesil }}>{fmt2(x.kalan)}{x.kalan < 0 && <div style={{ fontSize: 11, fontWeight: 600 }}>fazla ödendi</div>}</td>
                 <td style={{ textAlign: 'left' }}>
                   {x.onay ? <Cip tur="yesil">onaylı</Cip> : x.kaynak === 'eski_sistem' ? <Cip tur="sari">eski hesap</Cip> : x.ay_acik ? <Cip>ay sürüyor</Cip> : <Cip>onay bekliyor</Cip>}
                   {(x.uyari || []).length > 0 && <Cip tur="kirmizi">⚠ {x.uyari.length}</Cip>}
@@ -189,7 +194,8 @@ export default function MaasModulu({ onToast, onSekme }) {
               <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontWeight: 700 }}><span>Hak ediş</span><span style={num}>{tl(r.hak_edis)}</span></div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span>− Avans mahsubu{r.avans_devir_onceki ? ` (önceki aydan devreden ${fmt(r.avans_devir_onceki)} dahil)` : ''}</span><span style={num}>{fmt(r.avans_mahsup)}</span></div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span>− Ödenen ({Object.entries(r.odeme_kalemleri).filter(([k]) => k !== 'Avans').map(([k, t]) => `${k} ${fmt(t)}`).join(', ') || 'yok'})</span><span style={num}>{fmt(r.odenen)}</span></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontWeight: 800, fontSize: 17 }}><span>Kalan</span><span style={{ ...num, color: r.kalan > 0 ? R.kirmizi : R.yesil }}>{tl(r.kalan)}</span></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontWeight: 800, fontSize: 17 }}><span>{r.kalan < 0 ? 'Fazla ödendi' : 'Kalan'}</span><span style={{ ...num, color: r.kalan !== 0 ? R.kirmizi : R.yesil }}>{tl(Math.abs(r.kalan))}</span></div>
+              {r.kalan < 0 && <div style={{ fontSize: 13, color: R.kirmizi }}>Hak edişten {fmt(-r.kalan)} ₺ fazla verilmiş. Ek mesai ya da ikramiyeyse bu ayın Düzeltme alanına artı yaz, gidere de girsin. Sonraki aydan düşülecekse o ayın Düzeltme alanına eksi yaz; kendiliğinden düşmez.</div>}
               {r.avans_devir_sonraki > 0 && <div style={{ fontSize: 13, color: R.amber }}>Avans hak edişi aştı: {fmt(r.avans_devir_sonraki)} ₺ sonraki aya devreder.</div>}
             </div>
 
@@ -241,11 +247,23 @@ export function PersonelTakvim({ onToast }) {
   const [yenile, setYenile] = useState(0);
   const no = useRef(0);
   const cevapla = async (s, karar) => {
-    let izin_bitis = null;
-    if (karar === 'izin') { izin_bitis = (await soruYaz(`${s.ad} yıllık izinde — izin hangi gün bitiyor? (YYYY-AA-GG, boş bırakabilirsin)`, true)) || null; }
-    if (karar === 'ayrildi' && !(await soruOnay(`${s.ad} ayrıldı olarak işaretlensin mi?\nPasife alınır; ayrılış = son QR girişi (${s.son_qr || '?'}).`))) return;
-    try { const r = await api('/evvel-yeni/maas/takvim-karar', { method: 'POST', body: { personel_id: s.personel_id, karar, tarih: s.ilk_gun, izin_bitis } }); onToast?.(r.mesaj); setYenile((x) => x + 1); }
-    catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); }
+    const govde = { personel_id: s.personel_id, karar, tarih: s.ilk_gun };
+    if (karar === 'izin') {
+      const secim = await sor({ soru: `${s.ad} izinde — ne zaman bitiyor belli mi?`, secenekler: [{ deger: 'belli', ad: 'Gününü yazacağım' }, { deger: 'acik', ad: 'Belli değil' }] });
+      if (!secim) return;   // 23 Ara: Vazgeç, süresiz izin yazıyordu
+      if (secim === 'belli') { govde.izin_bitis = await soruTarih('İznin son günü', s.ilk_gun, 'İzni yaz'); if (!govde.izin_bitis) return; }
+    }
+    if (karar === 'ayrildi') {
+      const secim = await sor({ soru: `${s.ad} ayrıldı — son çalıştığı gün?\nPasife alınır, maaşı o güne kadar hesaplanır.`,
+        secenekler: [{ deger: 'sistem', ad: s.son_qr ? `Son girişi: ${s.son_qr.slice(8, 10)}.${s.son_qr.slice(5, 7)}` : 'Son kaydına göre' }, { deger: 'yaz', ad: 'Başka gün' }] });
+      if (!secim) return;
+      if (secim === 'yaz') { govde.cikis = await soruTarih(`${s.ad} — son çalıştığı gün`, s.son_qr || s.ilk_gun, 'Ayrıldı'); if (!govde.cikis) return; }
+    }
+    try {
+      let c = await api('/evvel-yeni/maas/takvim-karar', { method: 'POST', body: govde });
+      if (c.soru) { if (!(await soruOnay(c.soru, 'Kaldır, izin yaz'))) return; c = await api('/evvel-yeni/maas/takvim-karar', { method: 'POST', body: { ...govde, vardiyalari_kaldir: true } }); }
+      onToast?.(c.mesaj); setYenile((x) => x + 1);
+    } catch (e) { onToast?.(e?.message || 'Kaydedilemedi'); }
   };
   useEffect(() => {
     const n = ++no.current;

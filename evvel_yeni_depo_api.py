@@ -24,7 +24,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from database import db, savepoint
+from evvel_yeni_vt import db, savepoint
 from evvel_yeni_cekirdek import adet_oku, kalem_topla, merkez_aktor
 from evvel_yeni_cekirdek import bekleyen_is_kaydet, deneme_mi, is_gunu as _is_gunu   # K1/F#23: Depo'da tek gün = İŞ GÜNÜ
 
@@ -336,13 +336,6 @@ def senkron(cur, son_aktarim: bool = False) -> dict:
     return rapor
 
 
-def otomatik_senkron_gorevi() -> dict:
-    """Depo'nun ARKA PLAN görevi (manifest 'depo_senkron', 5 dk) — çekirdeğin zamanlayıcısı koşturur, sonucu ey_gorev_kosu'ya yazar.
-    IS 5c (sim 26 Eki · Opus + Codex + Fable): eskiden Nerede / Yoldakiler ekranı açılınca çalışıyordu. Kesim kuralı senkron() içinde."""
-    with db() as (conn, cur):
-        return senkron(cur)
-
-
 def _eksi_baslangic(cur, eksi: dict) -> dict:
     """{(urun, konum): gün} — eksi bakiyenin SON KEZ sıfırın altına düştüğü iş günü (yeni evren, iptalsiz hareketler, gün + kayıt sırası)."""
     out = {}
@@ -362,9 +355,21 @@ def _eksi_baslangic(cur, eksi: dict) -> dict:
     return out
 
 
-def _bakiyeler(cur, yeni: Optional[bool] = None) -> dict:
-    """{(urun_id, konum): adet} — iptal olmayan hareketlerden. yeni=True/False: yalnız o kimlik evreni; None: hepsi."""
+def _bakiyeler(cur, yeni: Optional[bool] = None, konum: Optional[str] = None, urunler=None) -> dict:
+    """{(urun_id, konum): adet} — iptal olmayan hareketlerden. yeni=True/False: yalnız o kimlik evreni; None: hepsi.
+    konum / urunler verilirse yalnız onlar okunur (tek ürün için bütün defter toplanmasın)."""
     q = "" if yeni is None else (" AND yeni" if yeni else " AND NOT yeni")
+    if konum is not None or urunler is not None:
+        kos, prm = [], []
+        for yon, isaret in (("hedef", ""), ("kaynak", "-")):
+            k_ = [f"{yon} = %s"] if konum is not None else []
+            prm += [konum] if konum is not None else []
+            if urunler is not None:
+                k_.append("urun_id = ANY(%s)")
+                prm.append([str(u) for u in urunler])
+            kos.append(f"SELECT urun_id, {yon} AS konum, {isaret}adet AS d FROM ey_stok_hareket WHERE NOT iptal{q} AND " + " AND ".join(k_))
+        cur.execute("SELECT urun_id, konum, SUM(d) AS adet FROM (" + " UNION ALL ".join(kos) + ") x GROUP BY urun_id, konum", tuple(prm))
+        return {(dict(r)["urun_id"], dict(r)["konum"]): int(dict(r)["adet"] or 0) for r in cur.fetchall() or []}
     cur.execute(f"""SELECT urun_id, konum, SUM(d) AS adet FROM (
                      SELECT urun_id, hedef AS konum, adet AS d FROM ey_stok_hareket WHERE NOT iptal{q}
                      UNION ALL SELECT urun_id, kaynak AS konum, -adet AS d FROM ey_stok_hareket WHERE NOT iptal{q}) x
@@ -469,9 +474,7 @@ def hareket_iptal(cur, *, bag: str, sebep: str, hepsi_ya_hic: bool = False, net_
         if not kon:
             sil.append(r["id"])
             continue
-        cur.execute("""SELECT 1 FROM ey_stok_sayim WHERE yeni AND durum='onaylandi' AND konum = ANY(%s) AND zaman > %s
-                         AND satirlar @> %s::jsonb LIMIT 1""", (kon, r["zaman"], json.dumps([{"urun_id": str(r["urun_id"])}])))
-        if cur.fetchone():   # bu ürün o konumda sonradan SAYILDI → stok kesinleşti, satır kalır
+        if any(_sonra_sayilan(cur, k, {str(r["urun_id"]): r["zaman"]}) for k in kon):   # bu ürün o konumda sonradan SAYILDI → stok kesinleşti, satır kalır
             kalan.append(r["urun_ad"] or r["urun_id"])
             continue
         sil.append(r["id"])
@@ -502,6 +505,17 @@ def hareketler(cur, *, turler, bas, son, hedefler=None, hedef_onek=None, kaynak_
     return [dict(x) for x in cur.fetchall() or []]
 
 
+def sevk_zayiati(cur, bas, son) -> List[dict]:
+    """PUBLIC (Gider): sevkte hasarlı gelip FİRE yazılan ve KAYIP yazılan mal, gönderildiği şubeyle. Kaynağı 'askıda' / 'yolda' olduğu için
+    şube deposundan düşen fire okuyucusuna hiç girmiyordu (23 Ara)."""
+    hs = hareketler(cur, turler=("hasar_fire", "kayip"), bas=bas, son=son)
+    hedef = {}
+    for h in hs:
+        if h["bag"] not in hedef:
+            hedef[h["bag"]] = _hedef_sube(cur, h["bag"])
+    return [{**h, "sube_id": hedef[h["bag"]]} for h in hs if hedef[h["bag"]]]
+
+
 def _adet_duzelt(cur, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
     """Ortak gövde (Fable L6 adım 148): çağıranın SELECT'i (id, adet, aciklama) imleçte — YANLIŞ adette ve izsiz TEK satır düzeltilir."""
     rs = [dict(r) for r in cur.fetchall() or []]
@@ -516,78 +530,6 @@ def _adet_duzelt(cur, eski: int, yeni: int, iz: str, yaz: bool) -> dict:
                     (int(yeni), (hedef[0]["aciklama"] + " | " if hedef[0]["aciklama"] else "") + f"{iz} {eski}→{yeni}", hedef[0]["id"]))
     return {"durum": "bulundu", "sayi": 1}
 
-def ac_adet_duzelt(cur, sube_id: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool, urun_id: Optional[str] = None) -> dict:
-    """PUBLIC — Gider 'urun-ac-duzelt' (sahip onayıyla, satır satır listeli): yeni panelin ÜRÜN AÇ hareketinde (tur 'ac', depo:şube →
-    dışarı:tuketim) yanlış girilen adedi düzeltir. Eşleşme şube + gün + ürün adı + bugünkü yanlış adet; iz açıklamaya eklenir. Dönüş
-    {"durum": "bulundu" | "zaten" | "yok" | "cok", "sayi": n}. yaz=False yalnız sayar. Sonraki sayım farkını DÜZELTMEZ (çağıran önce bakar)."""
-    depo_hazirla(cur)
-    cur.execute("""SELECT id, adet, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
-                    WHERE yeni AND NOT iptal AND tur='ac' AND kaynak=%s AND hedef='dışarı:tuketim' AND is_gunu=%s
-                      AND lower(urun_ad)=lower(%s) AND (%s::text IS NULL OR urun_id=%s) FOR UPDATE""",
-                (f"depo:{sube_id}", gun, urun_ad, urun_id, urun_id))   # Codex 7. tur P1-2: kimlik verilmişse AYNI ürün
-    return _adet_duzelt(cur, eski, yeni, iz, yaz)
-
-
-
-def sayim_adet_duzelt(cur, konum: str, gun: str, urun_ad: str, eski: int, yeni: int, iz: str, yaz: bool, urun_id: Optional[str] = None) -> dict:
-    """PUBLIC — ac_adet_duzelt'in eşi (Fable L6 adım 148): yanlış Ürün Aç'tan SONRA yapılan sayım, eksiye düşmüş defteri farkla sıfırladıysa
-    (ör. defter −100, sayılan 0 → +100) Ürün Aç düzeltilince bu fark da düzelmeli; yoksa bakiye çift şişer. Eşleşme konum + gün + ad +
-    YANLIŞ fark adedi (sayim / acilis_sayim); iz açıklamaya. Dönüş ac_adet_duzelt ile aynı biçim."""
-    depo_hazirla(cur)
-    cur.execute("""SELECT id, adet, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
-                    WHERE yeni AND NOT iptal AND tur IN ('sayim', 'acilis_sayim') AND kaynak='dışarı:sayim' AND hedef=%s AND is_gunu=%s
-                      AND lower(urun_ad)=lower(%s) AND (%s::text IS NULL OR urun_id=%s) FOR UPDATE""",
-                (konum, gun, urun_ad, urun_id, urun_id))   # Codex 7. tur P1-2: yalnız eksi defteri sıfırlayan GİRİŞ yönü (dışarı:sayim → konum)
-    return _adet_duzelt(cur, eski, yeni, iz, yaz)
-
-
-def sevk_kalem_duzelt(cur, parti_id: str, sira: int, urun_ad: str, eski: dict, yeni: dict, iz: str, yaz: bool) -> dict:
-    """PUBLIC — birim düzeltmesi (sahip 4 Kas: şube TANE girdi, sistem PAKET sandı — Plastik Kapak "300" = 3 paket): bir sevk kaleminin
-    (bag sevk:<parti>:<sıra>) sevk / kabul / iade_geri satırlarını TÜR TÜR bugünkü YANLIŞ adetle eşler; hepsi tutarsa adet + iz yazılır ve
-    ey_sevk_parti.kalemler[sıra].adet yeni sevk adedi olur. Satır hareketten SONRA sayılmış konumdaysa (hareket_iptal kuralı) durur — o sayım
-    farkı ayrıca sayim_adet_duzelt ile listeye eklenmeli (Fable L4b). Dönüş {"durum": bulundu|zaten|yok|cok|sayimli, "sayi", "neden"}."""
-    depo_hazirla(cur)
-    _sevk_hazirla(cur)
-    i = int(sira)
-    bag = f"sevk:{parti_id}:{i}"
-    cur.execute("SELECT kaynak, hedef, kalemler FROM ey_sevk_parti WHERE id=%s AND NOT iptal", (parti_id,))
-    p = cur.fetchone()
-    if not p:
-        return {"durum": "yok", "sayi": 0, "neden": "paket yok ya da iptal"}
-    p = dict(p)
-    kal = list(p["kalemler"] or [])
-    if i >= len(kal) or (kal[i].get("ad") or "").lower() != urun_ad.lower():
-        return {"durum": "yok", "sayi": 0, "neden": "kalem adı tutmuyor"}
-    _konum_kilidi(cur, f"depo:{p['kaynak']}", f"depo:{p['hedef']}")   # F2: konum ÖNCE
-    _bag_kilidi(cur, bag)                                               # F2: kalem SONRA
-    cur.execute("""SELECT id, tur, adet, urun_id, kaynak, hedef, zaman, COALESCE(aciklama, '') AS aciklama FROM ey_stok_hareket
-                    WHERE yeni AND NOT iptal AND bag=%s AND tur = ANY(%s) FOR UPDATE""", (bag, list(eski)))
-    rs = [dict(r) for r in cur.fetchall() or []]
-    if rs and all(iz in r["aciklama"] for r in rs) and \
-            sorted((r["tur"], int(r["adet"])) for r in rs) == sorted((t, int(a)) for t, a in yeni.items()):
-        return {"durum": "zaten", "sayi": 0, "neden": ""}
-    hedef = []
-    for t, a in eski.items():
-        m = [r for r in rs if r["tur"] == t and int(r["adet"]) == int(a) and iz not in r["aciklama"]]
-        if len(m) != 1:
-            return {"durum": "yok" if not m else "cok", "sayi": len(m), "neden": f"{t} {a}"}
-        hedef.append((m[0], int(yeni[t])))
-    for r, _y in hedef:   # sonradan sayıldıysa stok kesinleşti → dokunma (hareket_iptal / kabul_yaz ile aynı kural)
-        kon = [k for k in (r["kaynak"], r["hedef"]) if k.startswith("depo:") or k.startswith("bar:")]
-        cur.execute("""SELECT konum, zaman FROM ey_stok_sayim WHERE yeni AND durum='onaylandi' AND konum = ANY(%s) AND zaman > %s
-                         AND satirlar @> %s::jsonb ORDER BY zaman LIMIT 1""", (kon, r["zaman"], json.dumps([{"urun_id": str(r["urun_id"])}])))
-        s = cur.fetchone()
-        if s:
-            return {"durum": "sayimli", "sayi": 0, "neden": f"{r['tur']} sonrası {dict(s)['konum']} {str(dict(s)['zaman'])[:16]} sayıldı"}
-    if yaz:
-        for r, y in hedef:
-            cur.execute("UPDATE ey_stok_hareket SET adet=%s, aciklama=%s WHERE id=%s",
-                        (y, (r["aciklama"] + " | " if r["aciklama"] else "") + f"{iz} {r['adet']}→{y}", r["id"]))
-        if "sevk" in yeni:
-            kal[i] = {**kal[i], "adet": int(yeni["sevk"])}
-            cur.execute("UPDATE ey_sevk_parti SET kalemler=%s::jsonb WHERE id=%s", (json.dumps(kal, ensure_ascii=False), parti_id))
-    return {"durum": "bulundu", "sayi": len(hedef), "neden": ""}
-
 
 def urun_hareketi_var(cur, urun_id: str) -> bool:
     """PUBLIC: ürünün YENİ evrende (ey_urun kimliğiyle) stok hareketi var mı — Ürün kataloğu birim kilidi bunu sorar."""
@@ -599,8 +541,7 @@ def urun_hareketi_var(cur, urun_id: str) -> bool:
 def bakiye(cur, konum: Optional[str] = None, urun_id: Optional[str] = None) -> dict:
     """PUBLIC: {(urun_id, konum): adet} — YENİ evren (ey_urun kimliği), iptal olmayan hareketlerden (ayrı saklanan bakiye yok)."""
     depo_hazirla(cur)
-    return {k: v for k, v in _bakiyeler(cur, yeni=True).items()
-            if (konum is None or k[1] == konum) and (urun_id is None or k[0] == str(urun_id))}
+    return _bakiyeler(cur, yeni=True, konum=konum, urunler=None if urun_id is None else [urun_id])
 
 
 def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sayim", kaynak_ref: Optional[str] = None,
@@ -614,7 +555,8 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
     kismi=True (merkezin birkaç ürün için istediği sayım — Fable L4b 10 Kas): konumun ilk sayımı olsa da AÇILIŞ sayılmaz.
     onay_bekle=True (8 Ara · sahip "toplu olarak onaylayarak sayıma güncellense" · Codex L4b B): sayım KAYDEDİLİR ama stoğa
     İŞLENMEZ — defter ve fark sayım anında SABİTLENİR, merkez `sayim_onayla` deyince o FARK güncel stoğa eklenir (arada mal
-    girdiyse gelen mal silinmez: sistem 10 · sayılan 8 · arada +3 → onayda −2, sonuç 11)."""
+    girdiyse gelen mal silinmez: sistem 10 · sayılan 8 · arada +3 → onayda −2, sonuç 11).
+    satirlar[].zaman (isteğe bağlı): ürünün sayıldığı an → fark o andaki defterle (sunucunun belirlediği an; istemci saati değil)."""
     depo_hazirla(cur)
     if not (konum.startswith("depo:") or konum.startswith("bar:")):
         raise HTTPException(400, "Sayım yalnız bir şube deposunda ya da barında yapılır")
@@ -631,7 +573,11 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
             return {"sayim_id": sid, "tekrar": True, "kayit": k_, "farklar": [x for x in k_ if x.get("fark")]}
     else:
         sid = "ss-" + uuid.uuid4().hex[:12]
-    B = _bakiyeler(cur, yeni=not eski_evren)
+    B = _bakiyeler(cur, yeni=not eski_evren, konum=konum)
+    # 23 Ara (31 Aralık sayımı öncesi): satır 'zaman' taşıyorsa fark, ürünün SAYILDIĞI andaki defterle kurulur — sayım sürerken yapılan
+    # sevk / ürün aç / teslim sahte fark doğurmaz. Taşımıyorsa (panelin anlık açılış / kapanış sayımı) şimdiki defter.
+    _an = {} if eski_evren else {str(x["urun_id"]): x["zaman"] for x in satirlar if x.get("urun_id") and x.get("zaman")}
+    B_an, sonra_ = (_defter_anlari(cur, konum, True, _an), set() if onay_bekle else _sonra_sayilan(cur, konum, _an)) if _an else ({}, set())
     gun = gun or _is_gunu()
     if not eski_evren and any(isinstance(x, dict) and x.get("miktar") is not None for x in satirlar):
         # adım 181 — BİRİMLİ SAYIM: her sayım yolu (merkez · şube · telefon) buradan geçer → çevrim TEK yer (urun_api.miktar_cevir).
@@ -673,12 +619,13 @@ def sayim_yaz(cur, *, konum: str, satirlar: List[dict], kim: str, tur: str = "sa
         if uid in gorulen:   # Codex: aynı ürün iki satırda → biri sessizce atlanıyordu
             raise HTTPException(400, f"Aynı ürün iki kez sayıldı: {uid}")
         gorulen.add(uid)
-        onceki = B.get((uid, konum), 0)
+        onceki = B_an.get(uid, 0) if uid in _an else B.get((uid, konum), 0)
         f_ = say - onceki
-        kayit.append({"urun_id": uid, "sayilan": say, "defter": onceki, "fark": f_,
+        kayit.append({"urun_id": uid, "sayilan": say, "defter": onceki, "fark": f_, **({"zaman": str(_an[uid])} if uid in _an else {}),
+                      **({"atlandi": "sonradan yeniden sayıldı"} if uid in sonra_ else {}),
                       **({"koli_ici": _koli_an.get(uid)} if _koli_an.get(uid) else {}),   # Codex P1.7: koli içi sayım anında sabit
                       **({"giris": s.get("giris")} if s.get("giris") else {})})   # adım 181: personelin yazdığı birimli hâl (iz)
-        if f_:
+        if f_ and uid not in sonra_:
             uad = ad_coz(uid) if ad_coz else s.get("urun_ad")
             if tur == "gunluk" and f_ < 0:
                 ht, kaynak, hedef, acik = "tuketim", konum, "dışarı:tuketim", f"Günlük sayım — dün/defter {onceki}, bugün {say} (kullanılan)"
@@ -746,15 +693,15 @@ def koli_payi(k) -> int:
     return 2 if int(k or 0) >= 50 else 0
 
 
-def _bar_fazla_acik(cur, sube_id: str, uid: str, bas, son) -> int:
-    """Codex P1.4 (adım 175): (bas, son] aralığında bar günlük sayımının yazdığı, henüz geri alınmamış 'fazla' (dışarı:sayim → bar).
+def _bar_fazla_acik(cur, sube_id: str, uid: str, bas_an, son) -> int:
+    """Codex P1.4 (adım 175): önceki depo sayımının ANINDAN sonra, son iş gününe kadar bar günlük sayımının yazdığı, henüz geri alınmamış 'fazla' (dışarı:sayim → bar).
     Ürün Aç girilmeyen kolinin bara geçen kısmı bu sahte fazla olarak görünür — depo koli eksiğinden düşülmezse gider şişer."""
     bar = f"bar:{sube_id}"
     cur.execute("""SELECT COALESCE(SUM(CASE WHEN kaynak='dışarı:sayim' AND hedef=%s THEN adet ELSE 0 END),0)
                         - COALESCE(SUM(CASE WHEN kaynak=%s AND hedef='dışarı:sayim'
                                              AND (kaynak_ref LIKE 'ac_eksik:%%' OR kaynak_ref LIKE '%%:barfazla_geri') THEN adet ELSE 0 END),0) AS n
-                     FROM ey_stok_hareket WHERE yeni AND NOT iptal AND tur='sayim' AND urun_id=%s AND is_gunu > %s AND is_gunu <= %s""",
-                (bar, bar, uid, bas, son))
+                     FROM ey_stok_hareket WHERE yeni AND NOT iptal AND tur='sayim' AND urun_id=%s AND zaman > %s AND is_gunu <= %s""",
+                (bar, bar, uid, bas_an, son))
     return max(0, int(dict(cur.fetchone() or {}).get("n") or 0))
 
 
@@ -769,10 +716,13 @@ def koli_tuketim_satirlari(cur, *, sid: str, konum: str, uid: str, uad, fark: in
     if not n:
         return None
     sube = konum.split(":", 1)[1]
-    cur.execute("""SELECT MAX(is_gunu) AS g FROM ey_stok_sayim WHERE konum=%s AND yeni AND durum='onaylandi' AND id<>%s
-                     AND COALESCE(tur,'sayim') IN ('sayim','acilis') AND is_gunu < %s
-                     AND EXISTS (SELECT 1 FROM jsonb_array_elements(satirlar) e WHERE e->>'urun_id' = %s)""", (konum, sid, gun, uid))
-    onceki = dict(cur.fetchone() or {}).get("g") or (gun - timedelta(days=45) if isinstance(gun, date) else date.fromisoformat(str(gun)[:10]) - timedelta(days=45))
+    # Önceki sayımın GÜNÜ değil ANI (23 Ara): gün sınırı, sayım gününün akşamında barın yazdığı fazlayı dışarıda bırakıyor, aynı koli iki kez
+    # gider oluyordu. O fazla önceki sayımda mahsup edildiyse 'barfazla_geri' satırı da aynı aralıkta → ikinci kez sayılmaz.
+    cur.execute("""SELECT MAX(COALESCE((e->>'zaman')::timestamptz, s.zaman)) AS z FROM ey_stok_sayim s, jsonb_array_elements(s.satirlar) e
+                    WHERE s.konum=%s AND s.yeni AND s.durum='onaylandi' AND s.id<>%s AND COALESCE(s.tur,'sayim') IN ('sayim','acilis')
+                      AND e->>'urun_id' = %s AND NOT (e ? 'atlandi')
+                      AND s.zaman < COALESCE((SELECT zaman FROM ey_stok_sayim WHERE id=%s), NOW())""", (konum, sid, uid, sid))
+    onceki = dict(cur.fetchone() or {}).get("z") or _simdi_tr() - timedelta(days=45)
     X = -int(fark)
     F = min(X, _bar_fazla_acik(cur, sube, uid, onceki, gun))
     ek = f" · {n} {acilis_birimi(koli_ici)} eksik — Ürün Aç girilmemiş" + (f"; {F} adedi barda sahte fazla olarak görünmüştü (bara taşındı, geri alındı)" if F else "")
@@ -844,13 +794,13 @@ def son_depo_sayimlari(cur) -> dict:
 
 def _sayim_hareketleri(cur, sid: str, konum: str, kayit: list, gun, kim: str, acilis: bool, yeni: bool) -> list:
     """Sabitlenmiş farktan stok hareketi satırları (onayda yazılır). Fark 0 olan satır hareket üretmez."""
-    B = _bakiyeler(cur, yeni=yeni)
+    B = _bakiyeler(cur, yeni=yeni, konum=konum)
     _ad = _ey_urun_dogrula(cur, [k["urun_id"] for k in kayit]) if yeni else {}
     _bil = (__import__("evvel_yeni_urun_api").urun_bilgi(cur, sorted({str(k["urun_id"]) for k in kayit})) or {}) if (yeni and not acilis) else {}
     rows = []
     for k in kayit:
         f_ = int(k.get("fark") or 0)
-        if not f_:
+        if not f_ or k.get("atlandi"):
             continue
         uid = str(k["urun_id"])
         uad = (_ad.get(uid) or {}).get("ad")
@@ -868,50 +818,57 @@ def _sayim_hareketleri(cur, sid: str, konum: str, kayit: list, gun, kim: str, ac
     return rows
 
 
-def _sayim_gecerli_mi(cur, r: dict, kayit: list) -> Optional[str]:
-    """Sabitlenmiş farkın DAYANAĞI hâlâ duruyor mu? (Codex L6 adım 163 — iki gerçek çakışma)
+def _satir_ani(k: dict, sayim_zaman):
+    """Sayım satırının DAYANDIĞI an: ikinci sayım geçerliyse onun anı · kutunun yazıldığı an · yoksa sayım kaydının anı."""
+    return (k.get("ikinci_zaman") if k.get("ikinci_gecerli") else None) or k.get("zaman") or sayim_zaman
 
-    1) SAYIMDAN SONRA aynı yerde başka bir sayım işlendi (ör. kapanış bar sayımı stoğu zaten sayılan değere çekti) →
-       eski fark ikinci kez uygulanırsa stok YANLIŞ olur. Örnek: defter 10 · sayılan 8 · bekleyen fark −2; kapanış 8 sayıp
-       stoğu 8 yapar; eski sayım onaylanınca 6 olurdu.
-    2) Sayımdan ÖNCEKİ bir hareket sonradan İPTAL edildi (ya da düzeltildi) → sayım anındaki defter artık o değil;
-       fark başka bir tabana oturur. Sayım anına göre defter YENİDEN hesaplanır, sabitlenenle kıyaslanır.
-    Dönüş: engel metni ya da None. Engel hâlinde sayım REDDEDİLİP yeniden istenir (sessizce yanlış yazmaktansa durur).
-    """
-    uidler = sorted({str(k.get("urun_id")) for k in kayit if k.get("urun_id")})
-    if not uidler:
-        return None
-    cur.execute("""SELECT 1 FROM ey_stok_sayim WHERE konum=%s AND durum='onaylandi' AND id <> %s AND zaman >= %s
-                     AND satirlar::text <> '[]' AND EXISTS (
-                       SELECT 1 FROM jsonb_array_elements(satirlar) e WHERE e->>'urun_id' = ANY(%s)) LIMIT 1""",
-                (r["konum"], r["id"], r["zaman"], uidler))   # Codex L6: >= + kendini dışla (aynı damgalı sayım kaçmasın)
-    if cur.fetchone():
-        return ("Bu sayımdan SONRA aynı yerde başka bir sayım işlendi (ör. kapanış sayımı) — eski fark ikinci kez "
-                "uygulanırsa stok yanlış olur. Bu sayımı reddet ve yeniden iste.")
-    # 2) sayım ANINA göre defteri yeniden hesapla (o andan önceki, iptal olmayan hareketler). adım 184: ikinci sayımı geçerli satırın
-    #    dayanağı İKİNCİ sayım anıdır (Fable) — her satır kendi anına göre sınanır.
-    anlar = {}
+
+def _defter_anlari(cur, konum: str, yeni: bool, anlar: dict) -> dict:
+    """{urun_id: adet} — her ürünün KENDİ anındaki defteri (iptaller hariç). anlar: {urun_id: an}. Tek sorgu."""
+    if not anlar:
+        return {}
+    cur.execute("""SELECT x.uid, COALESCE(SUM(CASE WHEN h.hedef=%s THEN h.adet ELSE 0 END - CASE WHEN h.kaynak=%s THEN h.adet ELSE 0 END), 0) AS adet
+                     FROM unnest(%s::text[], %s::timestamptz[]) AS x(uid, an)
+                     LEFT JOIN ey_stok_hareket h ON h.urun_id = x.uid AND NOT h.iptal AND h.yeni = %s AND h.zaman <= x.an AND (h.hedef=%s OR h.kaynak=%s)
+                    GROUP BY x.uid""", (konum, konum, list(anlar), [str(a) for a in anlar.values()], bool(yeni), konum, konum))
+    return {dict(r)["uid"]: int(dict(r)["adet"] or 0) for r in cur.fetchall() or []}
+
+
+def _sonra_sayilan(cur, konum: str, anlar: dict, haric: str = "") -> set:
+    """O andan SONRA aynı yerde onaylı bir sayımda yeniden sayılmış ürünler: stok o sayımla kesinleşti, eski fark / iptal işlenmez."""
+    if not anlar:
+        return set()
+    cur.execute("""SELECT DISTINCT x.uid FROM unnest(%s::text[], %s::timestamptz[]) AS x(uid, an)
+                    WHERE EXISTS (SELECT 1 FROM ey_stok_sayim s, jsonb_array_elements(s.satirlar) e
+                                   WHERE s.konum=%s AND s.yeni AND s.durum='onaylandi' AND s.id <> %s AND s.zaman > x.an
+                                     AND e->>'urun_id' = x.uid AND NOT (e ? 'atlandi') AND COALESCE((e->>'zaman')::timestamptz, s.zaman) > x.an)""",
+                (list(anlar), [str(a) for a in anlar.values()], konum, haric or ""))
+    return {dict(r)["uid"] for r in cur.fetchall() or []}
+
+
+def _sayim_tazele(cur, r: dict, kayit: list) -> dict:
+    """Bekleyen sayımın farklarını BUGÜNKÜ defter bilgisiyle yeniden kurar (23 Ara: tek ürün yüzünden 120 ürünlük sayım çöpe gidiyordu).
+      · Fark = sayılan − o ürünün SAYILDIĞI andaki defter. Sayımdan önceki bir hareket sonradan iptal edildiyse / düzeldiyse o anın defteri
+        değişir → fark da düzelir (sayım o anın gerçeğidir).
+      · Ürün o andan sonra yeniden sayıldıysa (ör. kapanış) stok o sayımla kesinleşti → YALNIZ o ürün atlanır, gerisi işlenir.
+    kayit yerinde güncellenir. Dönüş: {duzelen: [...], atlanan: [...]} (ürün kimlikleri)."""
+    if not bool(r["yeni"]):
+        return {"duzelen": [], "atlanan": []}
+    anlar = {str(k["urun_id"]): _satir_ani(k, r["zaman"]) for k in kayit if k.get("urun_id")}
+    simdiki, sonra = _defter_anlari(cur, r["konum"], True, anlar), _sonra_sayilan(cur, r["konum"], anlar, r["id"])
+    duzelen, atlanan = [], []
     for k in kayit:
-        anlar.setdefault(k.get("ikinci_zaman") if k.get("ikinci_gecerli") else r["zaman"], []).append(k)
-    for an, ks in anlar.items():
-        simdiki = _defter_ani(cur, r, [str(k.get("urun_id")) for k in ks], an)
-        if any(int(k.get("defter") or 0) != simdiki.get(str(k.get("urun_id")), 0) for k in ks):
-            return ("Sayım anındaki kayıtlar sonradan değişti (bir hareket iptal edilmiş ya da düzeltilmiş) — "
-                    "sabitlenen fark artık doğru tabana oturmuyor. Bu sayımı reddet ve yeniden iste.")
-    return None
-
-
-def _defter_ani(cur, r: dict, uidler: list, an) -> dict:
-    """{urun_id: adet} — konumun verilen ANDAKİ defteri (iptaller hariç)."""
-    cur.execute("""SELECT urun_id, SUM(d) AS adet FROM (
-                     SELECT urun_id, adet AS d FROM ey_stok_hareket
-                      WHERE NOT iptal AND yeni = %s AND hedef = %s AND urun_id = ANY(%s) AND zaman <= %s
-                     UNION ALL
-                     SELECT urun_id, -adet AS d FROM ey_stok_hareket
-                      WHERE NOT iptal AND yeni = %s AND kaynak = %s AND urun_id = ANY(%s) AND zaman <= %s) x
-                   GROUP BY urun_id""",
-                (bool(r["yeni"]), r["konum"], uidler, an, bool(r["yeni"]), r["konum"], uidler, an))
-    return {dict(x)["urun_id"]: int(dict(x)["adet"] or 0) for x in cur.fetchall() or []}
+        uid = str(k.get("urun_id"))
+        yeni_defter = simdiki.get(uid, 0)
+        if int(k.get("defter") or 0) != yeni_defter:
+            k.setdefault("defter_ilk", int(k.get("defter") or 0))
+            k["defter"], k["fark"] = yeni_defter, int(k.get("sayilan") or 0) - yeni_defter
+            duzelen.append(uid)
+        k.pop("atlandi", None)
+        if uid in sonra:
+            k["atlandi"] = "sonradan yeniden sayıldı"
+            atlanan.append(uid)
+    return {"duzelen": duzelen, "atlanan": atlanan}
 
 
 def sayim_onayla(cur, sayim_id: str, kim: str) -> dict:
@@ -927,14 +884,15 @@ def sayim_onayla(cur, sayim_id: str, kim: str) -> dict:
         raise HTTPException(409, "Bu sayım reddedilmiş — yeniden sayım iste")
     _konum_kilidi(cur, r["konum"])
     kayit = __import__("evvel_yeni_cekirdek").json_ac(r["satirlar"], []) or []
-    engel = _sayim_gecerli_mi(cur, r, kayit)   # Codex L6: sessizce yanlış yazmaktansa DUR
-    if engel:
-        raise HTTPException(409, engel)
+    t = _sayim_tazele(cur, r, kayit)
     rows = _sayim_hareketleri(cur, sayim_id, r["konum"], kayit, r["is_gunu"], kim, bool(r["acilis"]), bool(r["yeni"]))
     _yaz(cur, rows, yeni=bool(r["yeni"]))
-    cur.execute("UPDATE ey_stok_sayim SET durum='onaylandi', onaylayan=%s, onay_zaman=NOW() WHERE id=%s", (kim, sayim_id))
-    return {"sayim_id": sayim_id, "tekrar": False, "islenen": len(rows),
-            "mesaj": f"{len(rows)} üründe fark stoğa işlendi" if rows else "Fark yoktu — sayım onaylandı"}
+    cur.execute("UPDATE ey_stok_sayim SET durum='onaylandi', onaylayan=%s, onay_zaman=NOW(), satirlar=%s::jsonb WHERE id=%s",
+                (kim, json.dumps(kayit, ensure_ascii=False, default=str), sayim_id))
+    islenen = sum(1 for k in kayit if k.get("fark") and not k.get("atlandi"))
+    return {"sayim_id": sayim_id, "tekrar": False, "islenen": islenen, "atlanan": t["atlanan"],
+            "mesaj": (f"{islenen} üründe fark stoğa işlendi" if islenen else "Fark yoktu — sayım onaylandı")
+            + (f" · {len(t['atlanan'])} ürün sonradan yeniden sayıldığı için atlandı" if t["atlanan"] else "")}
 
 
 def sayim_ikinci(cur, sayim_id: str, satirlar: List[dict], kim: str, gun) -> dict:
@@ -948,20 +906,22 @@ def sayim_ikinci(cur, sayim_id: str, satirlar: List[dict], kim: str, gun) -> dic
     _konum_kilidi(cur, r["konum"])
     from evvel_yeni_urun_api import satir_miktari, urun_bilgi
     bil = urun_bilgi(cur, [x["urun_id"] for x in satirlar], kilit=True)
-    B, say = _bakiyeler(cur, yeni=True), {}
+    say = {}
     for x in satirlar:
         uid = str(x["urun_id"])
         if uid not in bil:
             raise HTTPException(400, "Sayılan ürün katalogda yok — sayfayı yenile")
         say[uid] = satir_miktari(bil[uid], x, "sayilan") if x.get("miktar") is not None else adet_oku(x.get("sayilan"), "Sayılan")
     cur.execute("SELECT clock_timestamp()::text AS t")
-    an = dict(cur.fetchone())["t"]
+    simdi_ = dict(cur.fetchone())["t"]
+    anlar = {str(x["urun_id"]): str(x.get("zaman") or simdi_) for x in satirlar}   # "Sayımı gönder" anı — QR onayı sonra gelir
+    B = _defter_anlari(cur, r["konum"], True, anlar)
     kayit = __import__("evvel_yeni_cekirdek").json_ac(r["satirlar"], []) or []
     for k in kayit:
         uid = str(k["urun_id"])
         if uid in say:
-            df = B.get((uid, r["konum"]), 0)
-            k.update(ikinci=say[uid], ikinci_defter=df, ikinci_fark=say[uid] - df, ikinci_kim=kim, ikinci_gun=str(gun), ikinci_zaman=an)
+            df = B.get(uid, 0)
+            k.update(ikinci=say[uid], ikinci_defter=df, ikinci_fark=say[uid] - df, ikinci_kim=kim, ikinci_gun=str(gun), ikinci_zaman=anlar[uid])
     cur.execute("UPDATE ey_stok_sayim SET satirlar=%s::jsonb WHERE id=%s", (json.dumps(kayit, ensure_ascii=False), sayim_id))
     return {"mesaj": f"{len(say)} ürünün ikinci sayımı merkeze gitti ✓", "sayim_id": sayim_id}
 
@@ -1007,6 +967,17 @@ def _konumlar(cur) -> list:
                     "sube_id": s["id"]})
     for s in sorted(_ey_subeler(cur), key=lambda x: (x["id"] != depo, x["ad"])):   # tezgah (açılış/kapanış sayımının yeri)
         out.append({"id": f"bar:{s['id']}", "ad": s["ad"] + " · bar", "merkez": False, "sube_id": s["id"], "bar": True})
+    pasif = {str(s["id"]): s["ad"] for s in _ey_subeler(cur, hepsi=True) if not s["aktif"]}
+    if pasif:   # kapanan şubede kalan mal görünür ve taşınır (23 Ara: Alsancak) — stoğu sıfırlanınca kendiliğinden kalkar
+        ks = [f"{t}:{i}" for i in pasif for t in ("depo", "bar")]
+        cur.execute("""SELECT konum FROM (SELECT hedef AS konum, urun_id, adet AS d FROM ey_stok_hareket WHERE NOT iptal AND yeni AND hedef = ANY(%s)
+                         UNION ALL SELECT kaynak, urun_id, -adet FROM ey_stok_hareket WHERE NOT iptal AND yeni AND kaynak = ANY(%s)) x
+                        GROUP BY konum, urun_id HAVING SUM(d) <> 0""", (ks, ks))
+        dolu = {dict(r)["konum"] for r in cur.fetchall() or []}
+        for k in sorted(dolu, key=lambda x: (x.startswith("bar:"), x)):
+            sid = k.split(":", 1)[1]
+            out.append({"id": k, "ad": pasif[sid] + (" · bar" if k.startswith("bar:") else "") + " (kapalı)", "merkez": False, "sube_id": sid,
+                        "kapali": True, **({"bar": True} if k.startswith("bar:") else {})})
     out.append({"id": "yolda", "ad": "Yolda", "merkez": False, "sube_id": None})
     out.append({"id": "askida", "ad": "Askıda (fazla / hasarlı)", "merkez": False, "sube_id": None})
     return out
@@ -1086,7 +1057,7 @@ def depo_ozet(evren: Optional[str] = None):
                           # (bar sayımları 'gunluk' türünde, açılış bayrağı hiç TRUE olmadığı için üç bar hep "açılış sayımı YOK" görünüyordu)
                           "acilis_sayimi": bool((sayimlar.get(k["id"]) or {}).get("acilis")) or bool(k.get("bar") and sayimlar.get(k["id"]))}
                          for k in konumlar],
-            "satirlar": satirlar, "eksi_sayi": eksi, "senkron": _senkron_son(), "evren": "yeni" if yeni else "eski",
+            "satirlar": satirlar, "eksi_sayi": eksi, "evren": "yeni" if yeni else "eski",
             "varsayilan_evren": "yeni" if varsayilan_yeni else "eski",
             "baslangic": BASLANGIC.isoformat(),
             "not": "Stok = 1 Ekim'den bu yana panel kayıtlarının toplamı (Ürün Teslim Al + kabul − sevk − ürün aç − fire ± sayım). "
@@ -1228,6 +1199,15 @@ class SayimBody(BaseModel):
     evren: Optional[str] = None   # 'yeni' | 'eski' — ekran hangi katalogla sayıyorsa (ozet.evren)
 
 
+def sayim_ani(once_sn=None):
+    """PUBLIC — kutunun yazıldığı an: SUNUCU saati − ekranın söylediği saniye (0–12 saat). Cihaz saati yanlış olsa da an doğru kalır."""
+    try:
+        sn = min(max(int(once_sn or 0), 0), 12 * 3600)
+    except (TypeError, ValueError):
+        sn = 0
+    return _simdi_tr() - timedelta(seconds=sn)
+
+
 @router.post("/sayim")
 def depo_sayim(body: SayimBody, x_evvel_oturum: Optional[str] = Header(default=None)):
     """Kör sayım → her sayılan ürün için FARK hareketi (sayılan − defter). Defter sayım ANINDAKİ haliyle karşılaştırılır."""
@@ -1240,14 +1220,19 @@ def depo_sayim(body: SayimBody, x_evvel_oturum: Optional[str] = Header(default=N
         if not yeni and evren_yeni(cur):
             raise HTTPException(400, "1 Kasım'dan sonra eski katalogla sayım yapılmaz — ekranda 'Yeni katalog'a geç")
         if yeni:   # Fable: merkez sayımı yeni katalog kimliğiyle (panel sayımıyla AYNI ürün kimliği)
-            r = sayim_yaz(cur, konum=body.konum, satirlar=body.satirlar, kim=kim, tur="acilis" if body.acilis else "sayim")
+            satir = [{**{k_: v_ for k_, v_ in x.items() if k_ not in ("zaman", "once_sn")}, "zaman": sayim_ani(x.get("once_sn"))} for x in body.satirlar]
+            sayilan = {str(x.get("urun_id")) for x in satir if x.get("miktar") is not None or x.get("sayilan") not in (None, "")}
+            tam = {str(u["id"]) for u in __import__("evvel_yeni_panel_api").sayim_urunleri(cur, body.konum)} <= sayilan
+            r = sayim_yaz(cur, konum=body.konum, satirlar=satir, kim=kim, tur="acilis" if body.acilis else "sayim", kismi=not tam and not body.acilis)
         else:
             senkron(cur)   # Codex: aktarılmamış son kayıtlar farka girip sonra İKİNCİ kez yazılmasın
             coz = _urun_haritasi(cur)
             r = sayim_yaz(cur, konum=body.konum, satirlar=body.satirlar, kim=kim, tur="acilis" if body.acilis else "sayim",
                           ad_coz=lambda u: coz(u)[1], eski_evren=True)
     kayit = r["kayit"]
-    return {"ok": True, "mesaj": f"{len(kayit)} ürün sayıldı · {sum(1 for k in kayit if k['fark'])} üründe fark yazıldı", "sayim_id": r["sayim_id"],
+    atlanan = sum(1 for k in kayit if k.get("atlandi"))
+    return {"ok": True, "mesaj": f"{len(kayit)} ürün sayıldı · {sum(1 for k in kayit if k['fark'] and not k.get('atlandi'))} üründe fark yazıldı"
+            + (f" · {atlanan} ürün sen sayarken yeniden sayıldı, atlandı" if atlanan else ""), "sayim_id": r["sayim_id"],
             "farklar": r["farklar"]}
 
 
@@ -1260,9 +1245,11 @@ class SayimRedBody(BaseModel):
     sebep: str = ""
 
 
-def _sayim_satir_zengin(cur, r: dict) -> dict:
-    """Sayım kaydını ekranın okuyabileceği hâle getirir: ürün adı + birim + sayım anındaki defter + sayılan + fark."""
+def _sayim_satir_zengin(cur, r: dict, fiyat: Optional[dict] = None) -> dict:
+    """Sayım kaydını ekranın okuyabileceği hâle getirir: ürün adı + birim + sayım anındaki defter + sayılan + fark.
+    Bekleyen sayımda onayın yazacağı farklar AYNEN gösterilir (_sayim_tazele). fiyat: gün listesi toplu okuyup verir."""
     kayit = __import__("evvel_yeni_cekirdek").json_ac(r.get("satirlar"), []) or []
+    t = _sayim_tazele(cur, r, kayit) if r.get("durum") == "bekliyor" else None
     from evvel_yeni_urun_api import urun_bilgi
     _b = urun_bilgi(cur, sorted({str(k.get("urun_id")) for k in kayit if k.get("urun_id")})) if kayit else {}   # gösterim: yoksa 400 ATMAZ
     from evvel_yeni_panel_api import konum_paket_esik   # TEK kural (sayım ekranıyla aynı; merkez depoda 10 katı — adım 175d)
@@ -1271,19 +1258,19 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
         _merkez_konum = f"depo:{_depo_sube(cur)}"   # adım 175: merkez depoda koli kuralı yok
     except HTTPException:
         _merkez_konum = None
-    _f = {}
-    if r.get("durum") == "bekliyor":   # adım 184: farkın ₺ karşılığı yalnız onay ekranında (uzun fark listesinde sorgu çoğalmasın)
+    _f = fiyat or {}
+    if fiyat is None and r.get("durum") == "bekliyor":   # adım 184: farkın ₺ karşılığı yalnız onay ekranında (uzun fark listesinde sorgu çoğalmasın)
         _f = __import__("evvel_yeni_panel_api")._fiyatlar_guvenli(cur, [str(k["urun_id"]) for k in kayit if k.get("urun_id")], r.get("is_gunu"))
     for k in kayit:
         u = _b.get(str(k.get("urun_id"))) or {}
-        esik = konum_paket_esik(cur, r.get("konum") or "", u.get("birim"), u.get("sayim_ici"))
+        esik = konum_paket_esik(cur, r.get("konum") or "", u.get("birim"), u.get("sayim_ici"), merkez=_merkez_konum)
         say = k.get("sayilan")
         # 📋 adım 167 (Zafer 4 Ara: 8oz Kapak 'sayılan 12.000' paket birimli üründe TANE yazılmıştı): paket içi tane kadar ya da
         # fazlası sayıldıysa satır ŞÜPHELİ — onay ekranı kırmızı gösterir, onaylamadan önce ayrıca sorar.
         supheli = bool(esik and isinstance(say, (int, float)) and say >= esik and (k.get("fark") or 0) > 0)
         satir.append({"urun_id": k.get("urun_id"), "ad": u.get("ad") or "❔ katalogda yok", "birim": u.get("birim"),
                       "sayim_ici": u.get("sayim_ici"), "defter": k.get("defter"), "sayilan": say, "fark": k.get("fark") or 0,
-                      "kismi": bool(k.get("kismi")), "supheli": supheli,
+                      "kismi": bool(k.get("kismi")), "supheli": supheli, "atlandi": k.get("atlandi"), "defter_ilk": k.get("defter_ilk"),
                       "tl": round((k.get("fark") or 0) * int(_f[str(k.get("urun_id"))]) / 100, 2) if _f.get(str(k.get("urun_id"))) else None,
                       "ikinci": k.get("ikinci"), "ikinci_fark": k.get("ikinci_fark"), "ikinci_kim": k.get("ikinci_kim"), "ikinci_gecerli": bool(k.get("ikinci_gecerli")),
                       "ilk": k.get("ilk"),
@@ -1301,17 +1288,13 @@ def _sayim_satir_zengin(cur, r: dict) -> dict:
     return {"id": r["id"], "konum": r["konum"], "konum_ad": kon.get(r["konum"], r["konum"]), "is_gunu": str(r["is_gunu"]),
             "kim": r.get("kim"), "acilis": bool(r.get("acilis")), "durum": r.get("durum"), "zaman": r.get("zaman"),
             "onaylayan": r.get("onaylayan"), "onay_zaman": r.get("onay_zaman"), "red_sebep": r.get("red_sebep"),
-            "tur": r.get("tur"), "satirlar": satir, "fark_adet": sum(1 for x in satir if x["fark"]), "urun_adet": len(satir),
+            "tur": r.get("tur"), "satirlar": satir, "fark_adet": sum(1 for x in satir if x["fark"] and not x["atlandi"]),
+            "bilgi": " · ".join(b for b in [
+                f"{len(t['duzelen'])} üründe önceki bir kayıt sonradan değişti, fark ona göre düzeltildi" if t["duzelen"] else "",
+                f"{len(t['atlanan'])} ürün sonradan yeniden sayıldı, onayda atlanır" if t["atlanan"] else ""] if b) or None if t else None, "urun_adet": len(satir),
             "supheli_adet": sum(1 for x in satir if x["supheli"]),
-            "net_tl": round(sum(x["tl"] or 0 for x in satir), 2) if _f else None, "fiyatsiz": sum(1 for x in satir if x["fark"] and x["tl"] is None) if _f else 0}
-
-
-def _sayim_engeli(cur, r: dict) -> Optional[str]:
-    """📋 adım 167: bekleyen sayım hâlâ onaylanabilir mi? (onaylamadan ÖNCE ekranda söylensin — merkez 409'u düğmeye basınca öğreniyordu).
-    Kural aynı: _sayim_gecerli_mi (tek yer). Yalnız okur."""
-    if r.get("durum") != "bekliyor":
-        return None
-    return _sayim_gecerli_mi(cur, r, __import__("evvel_yeni_cekirdek").json_ac(r.get("satirlar"), []) or [])
+            "net_tl": round(sum(x["tl"] or 0 for x in satir if not x["atlandi"]), 2) if _f else None,
+            "fiyatsiz": sum(1 for x in satir if x["fark"] and not x["atlandi"] and x["tl"] is None) if _f else 0}
 
 
 @router.get("/sayim/bekleyenler")
@@ -1321,8 +1304,7 @@ def sayim_bekleyenler(x_evvel_oturum: Optional[str] = Header(default=None)):
         depo_hazirla(cur)
         merkez_aktor(cur, x_evvel_oturum)
         cur.execute("SELECT * FROM ey_stok_sayim WHERE durum='bekliyor' ORDER BY zaman DESC LIMIT 40")
-        return {"sayimlar": [{**_sayim_satir_zengin(cur, r), "engel": _sayim_engeli(cur, r)}
-                             for r in [dict(x) for x in cur.fetchall() or []]]}
+        return {"sayimlar": [_sayim_satir_zengin(cur, r) for r in [dict(x) for x in cur.fetchall() or []]]}
 
 
 @router.get("/sayim/{sid}")
@@ -1334,7 +1316,7 @@ def sayim_ayrinti(sid: str, x_evvel_oturum: Optional[str] = Header(default=None)
         r = cur.fetchone()
         if not r:
             raise HTTPException(404, "Sayım bulunamadı")
-        return {**_sayim_satir_zengin(cur, dict(r)), "engel": _sayim_engeli(cur, dict(r))}
+        return _sayim_satir_zengin(cur, dict(r))
 
 
 @router.post("/sayim/{sid}/onayla")
@@ -1395,16 +1377,28 @@ def sayim_farklari(ay: Optional[str] = None, konum: Optional[str] = None, x_evve
             kos.append("konum = %s")
             par.append(konum)
         cur.execute("SELECT * FROM ey_stok_sayim WHERE " + " AND ".join(kos) + " ORDER BY is_gunu DESC, zaman DESC LIMIT 400", par)
-        hepsi = [{**_sayim_satir_zengin(cur, r), "engel": _sayim_engeli(cur, r)} for r in [dict(x) for x in cur.fetchall() or []]]
+        ham = [dict(x) for x in cur.fetchall() or []]
+        json_ac = __import__("evvel_yeni_cekirdek").json_ac
+        fiyat = {}   # gün → o günün fiyatları (gün başına tek okuma)
+        for g_ in {r["is_gunu"] for r in ham}:
+            ids = sorted({str(k["urun_id"]) for r in ham if r["is_gunu"] == g_ for k in json_ac(r["satirlar"], []) or [] if k.get("fark") and k.get("urun_id")})
+            fiyat[g_] = __import__("evvel_yeni_panel_api")._fiyatlar_guvenli(cur, ids, g_) if ids else {}
+        hepsi = [_sayim_satir_zengin(cur, r, fiyat[r["is_gunu"]]) for r in ham]
         gunler = {}
         for x in hepsi:
-            g = gunler.setdefault(x["is_gunu"], {"gun": x["is_gunu"], "sayimlar": [], "arti": 0, "eksi": 0, "bekleyen": 0})
+            g = gunler.setdefault(x["is_gunu"], {"gun": x["is_gunu"], "sayimlar": [], "arti_tl": 0.0, "eksi_tl": 0.0, "fiyatsiz": 0, "fark": 0, "acilis": 0, "bekleyen": 0})
             g["sayimlar"].append(x)
             if x["durum"] == "bekliyor":
                 g["bekleyen"] += 1
             elif x["durum"] == "onaylandi":
-                g["arti"] += sum(y["fark"] for y in x["satirlar"] if y["fark"] > 0)
-                g["eksi"] += sum(-y["fark"] for y in x["satirlar"] if y["fark"] < 0)
+                if x["acilis"]:   # ilk sayım stoğu kurar: fazla / eksik değildir
+                    g["acilis"] += 1
+                    continue
+                y_ = [y for y in x["satirlar"] if y["fark"] and not y["atlandi"]]   # paket + koli + adet toplanmaz → ₺
+                g["fark"] += len(y_)
+                g["arti_tl"] += sum(y["tl"] or 0 for y in y_ if y["fark"] > 0)
+                g["eksi_tl"] += sum(-(y["tl"] or 0) for y in y_ if y["fark"] < 0)
+                g["fiyatsiz"] += sum(1 for y in y_ if y["tl"] is None)
         return {"ay": ay, "gunler": sorted(gunler.values(), key=lambda x: x["gun"], reverse=True),
                 "konumlar": [{"id": k["id"], "ad": k["ad"]} for k in _konumlar(cur) if k["id"].startswith(("depo:", "bar:"))]}
 
@@ -1521,7 +1515,7 @@ def fark_coz(yid: str, body: FarkCozBody, x_evvel_oturum: Optional[str] = Header
         cur.execute("SELECT DISTINCT kaynak, hedef FROM ey_stok_hareket WHERE bag=%s AND NOT iptal", (yid,))
         _konum_kilidi(cur, *{k for r in cur.fetchall() or [] for k in (dict(r)["kaynak"], dict(r)["hedef"])})   # F2 sıra
         _bag_kilidi(cur, yid)   # Codex #5: aynı anda iki çözüm çift yazmasın — kilit altında yeniden hesaplanır
-        cur.execute("""SELECT tur, urun_id, urun_ad, adet, kaynak, hedef, yeni FROM ey_stok_hareket WHERE bag=%s AND NOT iptal""", (yid,))
+        cur.execute("""SELECT tur, urun_id, urun_ad, adet, kaynak, hedef, yeni, zaman FROM ey_stok_hareket WHERE bag=%s AND NOT iptal""", (yid,))
         hs = [dict(x) for x in cur.fetchall() or []]
         if not hs:
             raise HTTPException(404, "Sevk bulunamadı")
@@ -1571,6 +1565,15 @@ def fark_coz(yid: str, body: FarkCozBody, x_evvel_oturum: Optional[str] = Header
             once = sum(h["adet"] for h in hs if h["tur"] in ("hasar_fire", "hasar_iade"))
             kp = max(0, min(hasar, hy - once))
             satirlar = ([row[:4] + (kp,) + row[5:]] if kp else []) +                 ([(row[0] + ":fazla", row[1], u, ua, hasar - kp, "askida", "dışarı:bilinmeyen") + row[7:]] if hasar - kp else [])
+        # Fazla gelen mal da kaynak depodan çıktı (3 yazıldı 5 gitti) → onaylanan / fire yazılan fazla kaynaktan da düşer (23 Ara — eskiden kaynak
+        # stoğu şişik kalıyordu). Kaynak o ürünü sevkten sonra SAYDIYSA stok zaten doğru: ikinci kez düşülmez.
+        asan = fazla if body.karar == "fazla_onay" else 0
+        if body.karar == "hasar_fire":
+            hy_ = sum(h["adet"] for h in hs if h["tur"] == "hasar" and h["kaynak"] == "yolda")
+            asan = max(0, hasar - max(0, hy_ - sum(h["adet"] for h in hs if h["tur"] in ("hasar_fire", "hasar_iade"))))
+        if asan and sev and sev.get("yeni") and str(sev["kaynak"]).startswith("depo:") \
+                and not _sonra_sayilan(cur, sev["kaynak"], {str(u): sev["zaman"]}):
+            satirlar.append((row[0] + ":kaynaktan", "sevk_fazla", u, ua, asan, sev["kaynak"], "dışarı:bilinmeyen") + row[7:])
         _yaz(cur, satirlar, yeni=bool(hs[0].get("yeni")))   # Fable: çözüm sevkin evreninde (aksi hâlde yeni evrende sevk hep 'yolda')
         if body.karar in ("fazla_onay", "sube_saydi") and hs[0].get("yeni"):   # B26: şubeye giren kabul ile aynı kural
             _gununde_tuket(cur, _urun_bilgi1(cur, u), kaynak_ref=row[0], urun_id=u, urun_ad=ua, adet=row[4], konum=hedef, kim=kim, bag=yid,
@@ -1627,7 +1630,7 @@ def _parti_hedefleri(cur) -> dict:
     """{bag: hedef_sube} — yeni sevkler parti başlığından (tablo yoksa boş)."""
     if not _var_tablo(cur, "ey_sevk_parti"):
         return {}
-    cur.execute("""SELECT h.bag, p.hedef FROM ey_stok_hareket h JOIN ey_sevk_parti p ON h.bag LIKE 'sevk:' || p.id || ':%'
+    cur.execute("""SELECT h.bag, p.hedef FROM ey_stok_hareket h JOIN ey_sevk_parti p ON p.id = split_part(h.bag, ':', 2)
                     WHERE h.tur='sevk' AND h.bag LIKE 'sevk:%'""")
     return {dict(r)["bag"]: dict(r)["hedef"] for r in cur.fetchall() or []}
 
@@ -1688,7 +1691,8 @@ def sevk_yaz(cur, *, kaynak_sube: str, hedef_sube: str, kalemler: List[dict], ki
     _sevk_hazirla(cur)
     from evvel_yeni_tanim_api import subeler as _ey_subeler
     aktif = {s["id"] for s in _ey_subeler(cur)}
-    if kaynak_sube not in aktif or hedef_sube not in aktif:
+    kapali = kaynak_sube not in aktif and any(str(s["id"]) == str(kaynak_sube) for s in _ey_subeler(cur, hepsi=True))
+    if (kaynak_sube not in aktif and not kapali) or hedef_sube not in aktif:
         raise HTTPException(400, "Şube bulunamadı")
     if kaynak_sube == hedef_sube:
         raise HTTPException(400, "Kaynak ile hedef aynı şube olamaz")
@@ -1726,12 +1730,18 @@ def sevk_yaz(cur, *, kaynak_sube: str, hedef_sube: str, kalemler: List[dict], ki
     cur.execute("""INSERT INTO ey_sevk_parti (id, kaynak, hedef, kim, istek_id, notu, is_gunu, kalemler)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                 (pid, kaynak_sube, hedef_sube, kim, str(istek_id), (notu or "").strip()[:300] or None, g, json.dumps(ozet, ensure_ascii=False)))
+    if kapali:   # kapanan şubede barda kalan mal da taşınır: depoda yetmeyen kısım önce bardan depoya geçer (aynı kişi, aynı an)
+        _konum_kilidi(cur, f"bar:{kaynak_sube}")
+        K = _bakiyeler(cur, yeni=True, urunler=[x["urun_id"] for x in ozet])
+        _yaz(cur, [(f"kapali_bar:{pid}:{x['urun_id']}", "tasima", x["urun_id"], x["ad"], n_, f"bar:{kaynak_sube}", f"depo:{kaynak_sube}", g, _simdi_tr(),
+                    kim, "Kapanan şube: bardaki mal depoya alındı", f"kapali_bar:{pid}") for x in ozet
+                   for n_ in [min(x["adet"] - max(0, K.get((x["urun_id"], f"depo:{kaynak_sube}"), 0)), K.get((x["urun_id"], f"bar:{kaynak_sube}"), 0))] if n_ > 0], yeni=True)
     for i, x in enumerate(ozet):
         bag = f"sevk:{pid}:{i}"
         hareket_yaz(cur, kaynak_ref=f"{bag}:sevk", tur="sevk", urun_id=x["urun_id"], urun_ad=x["ad"], adet=x["adet"],
                     kaynak=f"depo:{kaynak_sube}", hedef="yolda", kim=kim, bag=bag, gun=g,
                     aciklama=(notu or "").strip()[:200] or None)
-    B = _bakiyeler(cur, yeni=True)
+    B = _bakiyeler(cur, yeni=True, konum=f"depo:{kaynak_sube}", urunler=[x["urun_id"] for x in ozet])
     eksi = [x["ad"] for x in ozet if B.get((x["urun_id"], f"depo:{kaynak_sube}"), 0) < 0]
     return {"parti_id": pid, "tekrar": False, "kalem": len(ozet), "eksi": eksi, "kalemler": ozet}   # sıralı — i = paket kalem indeksi
 
@@ -1802,9 +1812,7 @@ def kabul_yaz(cur, *, bag: str, sayilan: int, hasarli: int = 0, kim: str, gun: O
     cur.execute("SELECT zaman FROM ey_stok_hareket WHERE kaynak_ref=%s AND NOT iptal", (f"{bag}:merkez_kabul",))
     mk = cur.fetchone()
     if mk:   # Codex 2.tur: merkez adına kabulden SONRA şube deposu bu ürünle sayıldıysa stok kesinleşti — şube adedi geçmez
-        cur.execute("""SELECT 1 FROM ey_stok_sayim WHERE yeni AND konum=%s AND zaman > %s AND satirlar @> %s::jsonb LIMIT 1""",
-                    (f"depo:{hedef}", dict(mk)["zaman"], json.dumps([{"urun_id": str(sv["urun_id"])}])))
-        if cur.fetchone():
+        if _sonra_sayilan(cur, f"depo:{hedef}", {str(sv["urun_id"]): dict(mk)["zaman"]}):
             raise HTTPException(409, "Merkez bu ürünü adına kabul etti ve depo sayıldı — fark varsa merkez çözer")
     cur.execute("""UPDATE ey_stok_hareket SET iptal=TRUE, iptal_sebep='şube kendisi kabul etti (onun adedi geçer)'
                     WHERE kaynak_ref=%s AND NOT iptal""", (f"{bag}:merkez_kabul",))
@@ -1831,9 +1839,10 @@ def kabul_yaz(cur, *, bag: str, sayilan: int, hasarli: int = 0, kim: str, gun: O
     return {"tekrar": False, **sonuc}
 
 
-def sevk_iptal(cur, *, parti_id: str, kim: str, sebep: str) -> dict:
+def sevk_iptal(cur, *, parti_id: str, kim: str, sebep: str, sayimda: Optional[str] = None) -> dict:
     """PUBLIC (merkez): paketin tamamını geri alır. Fable F5: herhangi bir kalem kabul/hasar/fazla aldıysa 409 (yarım iptal yok →
-    fark çöz). hareket_iptal'in 'sonradan sayıldıysa satır kalır' kuralı geçerli — kalan ürünler döner."""
+    fark çöz). Sevkten sonra kaynak depo SAYILDIYSA cevabı yalnız merkez bilir → sayimda: 'depoda' (mal hiç çıkmadı, sayılan rakamın içinde:
+    stok sayılan rakamda kalır) · 'yolda' (sayımda yoktu, şimdi döndü: stoğa eklenir). Verilmezse 409 ile sorulur (23 Ara: paket kapanamıyordu)."""
     _sevk_hazirla(cur)
     cur.execute("SELECT kaynak, hedef, iptal, kalemler FROM ey_sevk_parti WHERE id=%s", (parti_id,))
     p = cur.fetchone()
@@ -1854,11 +1863,18 @@ def sevk_iptal(cur, *, parti_id: str, kim: str, sebep: str) -> dict:
         with savepoint(cur, "sp_sevk_iptal"):
             for bg in baglar:
                 kalan += hareket_iptal(cur, bag=bg, sebep=f"sevk geri alındı · {kim} · {sebep}"[:200])["kalan"]
-            if kalan:
+            if kalan and sayimda not in ("depoda", "yolda"):
                 raise _Kuru()
+            if kalan:
+                cur.execute("SELECT id, urun_id, urun_ad, adet, kaynak, bag FROM ey_stok_hareket WHERE bag = ANY(%s) AND NOT iptal AND tur='sevk'", (baglar,))
+                rs = [dict(x) for x in cur.fetchall() or []]
+                cur.execute("UPDATE ey_stok_hareket SET iptal=TRUE, iptal_sebep=%s WHERE id = ANY(%s)",
+                            (f"sevk geri alındı ({'hiç çıkmamış' if sayimda == 'depoda' else 'mal döndü'}) · {kim} · {sebep}"[:200], [x["id"] for x in rs]))
+                if sayimda == "depoda":   # sayım malı zaten saydı ('fazla' yazdı) → sevkin iptaliyle ikinci kez eklenen kısım geri alınır
+                    _yaz(cur, [(f"{x['bag']}:gitmedi", "sayim", x["urun_id"], x["urun_ad"], int(x["adet"]), x["kaynak"], "dışarı:sayim", _is_gunu(),
+                                _simdi_tr(), kim, "Sevk hiç çıkmamış — sayımda zaten sayılmıştı", f"gitmedi:{parti_id}") for x in rs], yeni=True)
     except _Kuru:
-        raise HTTPException(409, f"Merkez depoda sonradan sayılmış: {', '.join(kalan[:5])} — geri alınamaz; şube kabul eder ya da "
-                                 "Sevk farkları'ndan kayıp / kaynağa geri çöz")
+        raise HTTPException(409, f"Sevkten sonra depo sayılmış: {', '.join(kalan[:5])}. Bu mal sayılırken depoda mıydı?")
     cur.execute("UPDATE ey_sevk_parti SET iptal=TRUE, iptal_kim=%s, iptal_zaman=NOW(), iptal_sebep=%s WHERE id=%s",
                 (kim, (sebep or "")[:200], parti_id))
     return {"tekrar": False, "kalan": []}
@@ -1875,13 +1891,14 @@ def yoldakiler(cur, hedef_sube: str) -> list:
     partiler = [dict(r) for r in cur.fetchall() or []]
     if not partiler:
         return []
+    baglar_ = [f"sevk:{p['id']}:{i}" for p in partiler for i in range(len(p["kalemler"] or []))]
     cur.execute("""SELECT bag FROM ey_stok_hareket WHERE NOT iptal AND tur='kabul' AND kaynak_ref LIKE 'sevk:%%:kabul'
-                    AND bag LIKE ANY(%s)""", ([f"sevk:{p['id']}:%" for p in partiler],))
+                    AND bag = ANY(%s)""", (baglar_,))
     kabul = {dict(r)["bag"] for r in cur.fetchall() or []}
     # adım 165 (Codex L4b d): merkez adına kaydedilmiş paket panelde sıradan "Aç ve say" kartı gibi duruyordu.
     # Yalnız BAYRAK döner — adet DÖNMEZ (kör sayım delinmez); şube sayınca onun adedi yine geçer.
     cur.execute("""SELECT bag FROM ey_stok_hareket WHERE NOT iptal AND tur='kabul' AND kaynak_ref LIKE 'sevk:%%:merkez_kabul'
-                    AND bag LIKE ANY(%s)""", ([f"sevk:{p['id']}:%" for p in partiler],))
+                    AND bag = ANY(%s)""", (baglar_,))
     merkez = {dict(r)["bag"] for r in cur.fetchall() or []}
     ad = __import__("evvel_yeni_tanim_api").adlar(cur, "ey_sube")
     out = []
@@ -1993,50 +2010,9 @@ def sevk_et(body: SevkBody, x_evvel_oturum: Optional[str] = Header(default=None)
     return sonuc
 
 
-# 🩹 BİRİM DÜZELTMESİ (sahip 4 Kas onayı): 1–3 Kasım'da şube TANE girdi, sistem PAKET sandı; merkez depo (Tema) "VAR" ile siparişteki sayıyı
-# aynen sevk etti. Gider /urun-ac-duzelt ile aynı desen — sabit liste, kuru varsayılan, biri tutmazsa HİÇBİRİ yazılmaz, her satır kendi izi.
-BIRIM_IZ = "DUZELTME 04.11 sahip onayı (tane→paket)"
-BIRIM_SEVK_DUZELTME = (   # (parti, kalem sırası, ürün, {tür: bugünkü YANLIŞ adet}, {tür: doğru adet})
-    ("4198667577c3", 16, "Plastik Kapak", {"sevk": 300, "kabul": 200, "iade_geri": 100}, {"sevk": 3, "kabul": 2, "iade_geri": 1}),   # Tema → Zafer
-    ("61d5e6606b7c", 3, "Plastik Kapak", {"sevk": 100, "kabul": 100}, {"sevk": 1, "kabul": 1}),                                        # Tema → Alsancak
-    ("61d5e6606b7c", 1, "14oz Kapak", {"sevk": 100, "kabul": 100}, {"sevk": 2, "kabul": 2}),                                           # Tema → Alsancak
-)
-BIRIM_SAYIM_DUZELTME = (   # (konum, gün, ürün, bugünkü YANLIŞ fark, doğru fark) — açılış sayımı 260 TANE = 5 paket
-    ("depo:sube-zafer", "2026-11-01", "8oz Kapak", 256, 1),
-)
-
-
-@router.post("/birim-duzelt")
-def birim_duzelt(kuru: bool = True, x_evvel_oturum: Optional[str] = Header(default=None)):
-    """Kuru (varsayılan) yalnız gösterir · eşleşmeyen / sonradan sayılmış satır varsa HİÇBİR ŞEY yazılmaz · iz hareket açıklamasına + arşive."""
-    from evvel_yeni_cekirdek import arsiv_yaz
-    with db() as (conn, cur):
-        depo_hazirla(cur)
-        kim = merkez_aktor(cur, x_evvel_oturum)   # çekirdek kapısı (F#2)
-        isler = [("sevk", p, s, ad, e, y) for p, s, ad, e, y in BIRIM_SEVK_DUZELTME] + [("sayim", k, g, ad, e, y) for k, g, ad, e, y in BIRIM_SAYIM_DUZELTME]
-        plan, eksik, yapilmis = [], [], []
-        for tur, a, b, ad, e, y in isler:
-            d = sevk_kalem_duzelt(cur, a, b, ad, e, y, BIRIM_IZ, yaz=False) if tur == "sevk" else sayim_adet_duzelt(cur, a, b, ad, e, y, BIRIM_IZ, yaz=False)
-            yer = f"{a} {b} {ad}"
-            if d["durum"] == "zaten":
-                yapilmis.append(yer)
-            elif d["durum"] != "bulundu":
-                eksik.append(f"{yer}: {d['durum']} {d.get('neden') or d.get('sayi', '')}")
-            else:
-                plan.append((tur, a, b, ad, e, y))
-        rapor = [{"tur": t, "yer": f"{a} {b}", "urun": ad, "eski": e, "yeni": y} for t, a, b, ad, e, y in plan]
-        if eksik:
-            raise HTTPException(409, "Eşleşme tutmadı — hiçbir şey yazılmadı: " + " · ".join(eksik))
-        if kuru or not plan:
-            return {"ok": True, "kuru": kuru, "duzeltilecek": rapor, "zaten_duzeltilmis": yapilmis}
-        for tur, a, b, ad, e, y in plan:
-            (sevk_kalem_duzelt if tur == "sevk" else sayim_adet_duzelt)(cur, a, b, ad, e, y, BIRIM_IZ, yaz=True)
-        arsiv_yaz(cur, "depo", f"duzeltme:birim:{_is_gunu().isoformat()}", {"duzeltilen": rapor}, kim)
-    return {"ok": True, "kuru": False, "duzeltilen": rapor, "zaten_duzeltilmis": yapilmis}
-
-
 class SevkIptalBody(BaseModel):
     sebep: str
+    sayimda: Optional[str] = None   # 'depoda' | 'yolda' — sevkten sonra kaynak sayıldıysa
 
 
 @router.post("/sevk/{parti_id}/iptal")
@@ -2046,8 +2022,8 @@ def sevk_geri_al(parti_id: str, body: SevkIptalBody, x_evvel_oturum: Optional[st
     with db() as (conn, cur):
         _sevk_hazirla(cur)
         kim = merkez_aktor(cur, x_evvel_oturum)   # çekirdek kapısı (F#2)
-        r = sevk_iptal(cur, parti_id=parti_id, kim=kim, sebep=body.sebep.strip())
-    return {"ok": True, "mesaj": "Sevk geri alındı" + (f" · sayımla kesinleşen kaldı: {', '.join(r['kalan'])}" if r["kalan"] else ""), **r}
+        r = sevk_iptal(cur, parti_id=parti_id, kim=kim, sebep=body.sebep.strip(), sayimda=body.sayimda)
+    return {"ok": True, "mesaj": "Sevk geri alındı", **r}
 
 
 @router.get("/sevkler")
@@ -2078,23 +2054,6 @@ def sevkler(gun_sayisi: int = 14):
                     "not": p["notu"], "gun": p["is_gunu"].isoformat(), "zaman": p["zaman"].isoformat(), "durum": durum,
                     "iptal_sebep": p["iptal_sebep"], "kalemler": kal})
     return {"partiler": out, "deneme": deneme}
-
-
-@router.post("/senkron")
-def depo_senkron_simdi():
-    """Elle aktarım — çekirdeğin görev kapısından (zamanlayıcıyla aynı kilit, koşu kaydı düşer)."""
-    from evvel_yeni_moduller import gorev_calistir
-    r = gorev_calistir("depo_senkron", elle=True)
-    return {"ok": r.get("ok", False), "rapor": r.get("ozet"), "hata": r.get("hata") or r.get("mesaj")}
-
-
-def _senkron_son() -> Optional[dict]:
-    """Son aktarımın raporu (okur, KENDİ kısa bağlantısında — Codex P1: depo_ozet'in imleci bu noktada kapanmış) —
-    eskiden süreç içi sözlükteydi, yeniden başlatmada kayboluyordu."""
-    from evvel_yeni_moduller import gorev_durumu
-    with db() as (conn, cur):
-        son = gorev_durumu(cur, "depo_senkron").get("son")
-    return {**(son.get("ozet") or {}), "zaman": son["bitir"], "hata": son.get("hata")} if son else None
 
 
 def depo_isleri(cur) -> list:
@@ -2131,6 +2090,12 @@ def depo_isleri(cur) -> list:
         for (u, k), a in _bakiyeler(cur, yeni=True).items():
             if a < 0 and k.startswith("depo:"):
                 eksi.setdefault(k, []).append(u)
+        kapali = [k for k in _konumlar(cur) if k.get("kapali")]
+        if kapali:
+            B_ = _bakiyeler(cur, yeni=True)
+            out.append({"genel": True, "tur": "kapali_stok", "grup": "tedarik", "id": "ks", "tarih": _is_gunu().isoformat(), "etiket": "📦 Kapanan şubede stok kaldı",
+                        "ad": " · ".join(f"{k['ad']}: {sum(1 for (_u, kk), a in B_.items() if kk == k['id'] and a)} ürün" for k in kapali),
+                        "alt": "malı başka şubeye sevk et ya da sayıp sıfırla", "sayfa": "depo_sevk", "dugme": "Sevk et"})
         if eksi:
             ad = {x["id"]: x["ad"] for x in _konumlar(cur)}
             bas = _eksi_baslangic(cur, eksi)   # F5.3 S-2 (sim 27 Eki): "bekleyen iş kendini anlatsın" — ne zamandan beri eksi
