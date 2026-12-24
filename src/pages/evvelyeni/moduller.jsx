@@ -31,6 +31,7 @@ import VardiyaModulu, { VARDIYA_SAYFALAR } from './VardiyaModulu';
 import MulkModulu, { MULK_SAYFALAR } from './MulkModulu';
 import UrunModulu, { URUN_SAYFALAR } from './UrunModulu';
 import BasvuruModulu, { BASVURU_SAYFALAR } from './BasvuruModulu';
+import OyunModulu, { OYUN_SAYFALAR } from './OyunModulu';
 import YoklamaModulu, { YOKLAMA_SAYFALAR, YemekMolalari, Devirler } from './YoklamaModulu';
 
 // g(sekme, c): c = { onToast, onSekme, onVeri } — kabuğun modüllere verdiği ortak bağlantılar
@@ -68,6 +69,7 @@ export const MODULLER = [
   { mod: 'maas', ad: 'Personel', ikon: '👥', sektor: 'genel', sayfalar: MAAS_SAYFALAR,
     g: (s, c) => (s === 'personel_yoklama' ? <GunlukYoklama /> : s === 'personel_takvim' ? <PersonelTakvim onToast={c.onToast} />
       : <MaasModulu onToast={c.onToast} onSekme={c.onSekme} />) },
+  { mod: 'oyun', ad: 'Oyun', ikon: '🎮', sektor: 'ozel', sayfalar: OYUN_SAYFALAR, g: (s, c) => <OyunModulu gorunum={s} onToast={c.onToast} /> },
   { mod: 'tanim', ad: 'Tanımlar', ikon: '⚙️', sektor: 'genel', sayfalar: TANIM_SAYFALAR, g: (s, c) => <TanimModulu gorunum={s} onToast={c.onToast} /> },
   // ⚙️ IS 5c (sim 26 Eki): çekirdeğin Sistem durumu — modüller + arka plan işleri (sunucu: evvel_yeni_moduller.py); modül değil, hep görünür
   // 📱 F7 /cep (sim 27 Eki · Fable): telefon girişi — 5 kart var olan ekranlara gider; 1 Kasım'da /cep buraya yönlenir

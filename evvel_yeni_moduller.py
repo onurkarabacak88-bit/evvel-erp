@@ -88,6 +88,7 @@ MODULLER: List[dict] = [
     {"kod": "satis", "ad": "Satış kontrolü", "ikon": "🔍", "sektor": "kahve", "gerekir": ["kasa", "bar"],
      "aciklama": "bardak × bardak başına ciro ↔ gerçek ciro",
      "kesim": {"fn": "kesim_dondur", "sira": 44, "bagli": ["kasa", "bar"], "baslik": "Ekim kasa mutabakatı + fire + kasa devir defteri dondurulur"}},
+    {"kod": "oyun", "ad": "Oyun", "ikon": "🎮", "sektor": "ozel", "gerekir": [], "aciklama": "Tulipi telefon oyunu: oyuncular, kazanan, kahve kodu, canlı izleme (ayrı sunucu)"},
 ]
 for _m in MODULLER:
     _m.setdefault("acik", True)

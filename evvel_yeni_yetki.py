@@ -131,6 +131,8 @@ _S = [
     ("tanim.toptanci.islem", "tanim", "Toptancı ekle / değiştir", "i", 0, "tanim.toptanci", []),
     ("urun.katalog", "urun", "Ürünler", "e", 0, None, ["urunler"]),
     ("urun.islem", "urun", "Ürün / kategori kaydet", "i", 0, "urun.katalog", []),
+    ("oyun.takip", "oyun", "Oyun: oyuncular, kahve kodu, canlı izleme", "e", 1, None, ["oyun_takip", "oyun_canli", "oyun_canli2"]),
+    ("oyun.islem", "oyun", "Oyunu Evvel'e bağla", "i", 1, "oyun.takip", []),
     ("sistem.durum", "cekirdek", "Sistem durumu", "e", 0, None, ["sistem_durumu"]),
     ("sistem.islem", "cekirdek", "Son aktarım, arka plan işini çalıştır", "i", 1, "sistem.durum", []),
 ]
@@ -250,6 +252,7 @@ _Y = [
     ("GET", "/urun/katalog", "*"), ("GET", "/urun/{x}/iz", "urun.katalog|depo.nerede"),
     ("POST", "/urun/kategori", "urun.islem"), ("POST", "/urun/kategori/{x}", "urun.islem"),
     ("POST", "/urun", "urun.islem"), ("POST", "/urun/{x}", "urun.islem"),
+    ("GET", "/oyun/baglanti", "oyun.takip"), ("POST", "/oyun/bagla", "oyun.islem"),
     # vardiya
     ("GET", "/vardiya/gecmis", "vardiya.plan"), ("GET", "/vardiya/hafta", "vardiya.plan|maas.takvim"), ("GET", "/vardiya/ayar", "vardiya.plan"),
     ("POST", "/vardiya/ayar", "vardiya.ayar"), ("POST", "/vardiya/kalip", "vardiya.ayar"), ("POST", "/vardiya/kalip/{x}/degistir", "vardiya.ayar"),
