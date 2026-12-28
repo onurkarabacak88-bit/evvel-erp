@@ -35,7 +35,11 @@ ARACLAR = [
      "inputSchema": {"type": "object", "properties": {
          "yontem": {"type": "string", "enum": list(YONTEMLER)},
          "yol": {"type": "string", "description": "örn. /api/evvel-yeni/kasa/ozet?gun=2026-12-28"},
-         "govde": {"type": "object", "description": "POST/PUT/PATCH için JSON gövde"}},
+         "govde": {"type": "object", "description": "POST/PUT/PATCH için JSON gövde"},
+         "alanlar": {"type": "array", "items": {"type": "string"},
+                     "description": "BÜYÜK cevaplarda yalnız bu alanları döndür (cevap 60.000 karakterde kesilmesin). Noktalı yol, dizi için []: "
+                                    "örn. [\"veri.toptancilar[].ad\", \"veri.toptancilar[].bakiye\", \"veri.ozet.toplam\"]. Sonuç {yol: değer(ler)}."},
+         "sinir": {"type": "integer", "description": "alanlar ile birlikte: her yoldan en çok kaç değer (varsayılan 200)"}},
          "required": ["yontem", "yol"]}},
 ]
 
@@ -71,6 +75,41 @@ def _yollar(request: Request, ara: str):
     return sorted(cikti)[:300]
 
 
+def _topla(v, parcalar):
+    """Noktalı yoldaki değerleri toplar: 'a.b[].c' → a.b dizisindeki her öğenin c'si."""
+    if not parcalar:
+        return [v]
+    t, geri = parcalar[0], parcalar[1:]
+    if t.endswith("[]"):
+        anahtar = t[:-2]
+        if anahtar:
+            v = v.get(anahtar) if isinstance(v, dict) else None
+        if not isinstance(v, list):
+            return []
+        cikti = []
+        for oge in v:
+            cikti += _topla(oge, geri)
+        return cikti
+    if isinstance(v, dict) and t in v:
+        return _topla(v[t], geri)
+    return []
+
+
+def _sec(veri, alanlar, sinir=200):
+    """Büyük cevaptan yalnız istenen alanları alır — kesilmeden önce uygulanır."""
+    if isinstance(veri, dict) and isinstance(veri.get("veri"), str):
+        try:
+            veri = {**veri, "veri": json.loads(veri["veri"])}
+        except ValueError:
+            pass
+    sonuc = {}
+    for yol in alanlar[:40]:
+        ps = [p for p in str(yol).split(".") if p]
+        bulunan = _topla(veri, ps)
+        sonuc[yol] = bulunan[:sinir] if any(p.endswith("[]") for p in ps) else (bulunan[0] if bulunan else None)
+    return sonuc
+
+
 async def _api(request: Request, a: dict):
     import httpx
     yontem = str(a.get("yontem", "")).upper()
@@ -88,6 +127,11 @@ async def _api(request: Request, a: dict):
         veri = r.json()
     except Exception:  # noqa: BLE001
         veri = r.text[:2000]
+    if a.get("alanlar") and r.status_code == 200 and isinstance(a["alanlar"], list):
+        try:
+            veri = _sec(veri, a["alanlar"], int(a.get("sinir") or 200))
+        except Exception as e:  # noqa: BLE001
+            return {"durum": r.status_code, "hata": f"alanlar uygulanamadı: {e}"}
     metin = json.dumps(veri, ensure_ascii=False, default=str)
     if len(metin) > 60000:
         metin = metin[:60000] + " …(kesildi, daha dar sorgula)"
