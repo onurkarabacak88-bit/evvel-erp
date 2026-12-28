@@ -8,3 +8,4 @@ pymupdf==2.3
 cryptography==51.0.1
 qrcode==8.3.1
 pillow==13.0.0
+httpx==0.28.1

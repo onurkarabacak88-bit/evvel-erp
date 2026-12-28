@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 import evvel_yeni_kapi
+import evvel_yeni_mcp
 import evvel_yeni_moduller
 import evvel_yeni_oturum
 import evvel_yeni_vt
@@ -74,6 +75,7 @@ def saglik():
 
 
 app.include_router(evvel_yeni_oturum.router)
+app.include_router(evvel_yeni_mcp.router)   # Claude kapısı: MCP_ANAHTAR + MCP_HESAP_ID yoksa 404
 evvel_yeni_moduller.modulleri_yukle(app)
 
 

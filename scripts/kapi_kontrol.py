@@ -145,6 +145,8 @@ def izinsiz_uc(dosyalar: list[str]) -> list[str]:
                 if not (isinstance(f, ast.Attribute) and getattr(f.value, "id", "") in onek and f.attr in ("get", "post", "put", "patch", "delete")):
                     continue
                 yol = onek[f.value.id] + (d.args[0].value if d.args else "")
+                if not yol.startswith("/api/evvel-yeni"):
+                    continue   # /api dışı uçlar (ör. /mcp/<anahtar> Claude kapısı) kendi anahtarını denetler; izin sözlüğü /api içindir
                 ornek = yol.replace("{tur}", "sube") if "/tanim/{tur}" in yol else yol   # tür adları sözlükte tek tek yazılı
                 if not yol_anahtari(f.attr.upper(), _re.sub(r"\{[^}]+\}", "x1", ornek))[1]:
                     out.append(f"{dosya}:{n.lineno} {f.attr.upper()} {yol} — yetki sözlüğünde yok")
