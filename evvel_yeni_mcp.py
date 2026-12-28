@@ -1,8 +1,8 @@
 """🤖 EVVEL YENİ · CLAUDE KAPISI (MCP) — telefondan / bilgisayardan Claude'un Evvel'e bağlanması.
 
 Nasıl çalışır:
-  · Railway'de iki değişken: MCP_ANAHTAR (uzun rastgele metin) ve MCP_HESAP_ID (Evvel'de açılmış "Claude" kişisel hesabının kimliği).
-    İkisinden biri yoksa kapı HİÇ AÇILMAZ (404).
+  · Railway'de iki değişken: MCP_ANAHTAR (uzun rastgele metin) ve MCP_HESAP_KULLANICI (Claude hesabının kullanıcı adı;
+    kimlik biliniyorsa onun yerine MCP_HESAP_ID). Eksikse kapı HİÇ AÇILMAZ (404).
   · Claude bu adresi özel bağlayıcı olarak ekler:  https://<alan>/mcp/<MCP_ANAHTAR>
   · Kapı kendi başına iş yapmaz: istekleri Evvel'in KENDİ /api/evvel-yeni uçlarına, o Claude hesabının oturumuyla iletir.
     Yani kapı (evvel_yeni_kapi), izinler (evvel_yeni_yetki), uçların doğrulamaları ve "değiştiren" kayıtları AYNEN işler.
@@ -41,7 +41,22 @@ ARACLAR = [
 
 
 def _acik() -> bool:
-    return bool(os.environ.get("MCP_ANAHTAR")) and bool(os.environ.get("MCP_HESAP_ID"))
+    return bool(os.environ.get("MCP_ANAHTAR")) and bool(os.environ.get("MCP_HESAP_ID") or os.environ.get("MCP_HESAP_KULLANICI"))
+
+
+def _hesap_id() -> str:
+    """MCP_HESAP_ID verilmişse o; yoksa MCP_HESAP_KULLANICI (hesabın kullanıcı adı) ile ey_hesap'tan bulunur — kimliği elle aramaya gerek kalmaz."""
+    if os.environ.get("MCP_HESAP_ID"):
+        return os.environ["MCP_HESAP_ID"]
+    from evvel_yeni_oturum import hesap_hazirla
+    from evvel_yeni_vt import db
+    with db() as (_c, cur):
+        hesap_hazirla(cur)
+        cur.execute("SELECT id FROM ey_hesap WHERE LOWER(kullanici_adi)=LOWER(%s) AND aktif", (os.environ["MCP_HESAP_KULLANICI"].strip(),))
+        r = cur.fetchone()
+    if not r:
+        raise RuntimeError("MCP_HESAP_KULLANICI ile açık hesap bulunamadı")
+    return str(dict(r)["id"])
 
 
 def _yollar(request: Request, ara: str):
@@ -64,7 +79,7 @@ async def _api(request: Request, a: dict):
         return {"hata": "yöntem geçersiz"}
     if not yol.startswith(ONEK) or ".." in yol or any(yol.startswith(ONEK + y) for y in YASAK):
         return {"hata": "yol /api/evvel-yeni/ ile başlamalı (oturum/hesap uçları kapalı)"}
-    jeton = jeton_uret(os.environ["MCP_HESAP_ID"], gun=1)
+    jeton = jeton_uret(_hesap_id(), gun=1)
     if yontem != "GET":
         log.warning("CLAUDE KAPISI yazma: %s %s %s", yontem, yol, json.dumps(a.get("govde"), ensure_ascii=False, default=str)[:500])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=request.app), base_url="http://evvel.ic", timeout=60) as c:
