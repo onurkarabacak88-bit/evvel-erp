@@ -3165,13 +3165,16 @@ class MerkezKapanisBody(BaseModel):
     pos: TrTutar
     online: TrTutar = Decimal(0)
     sebep: str                # X raporu / fiş bilgisi — en az 10 harf (kayıt izi)
+    teslimler: List[TeslimSatir] = []       # [{"alan": "ev:fatma", "tutar": 5900}] — personelin o gün söylediği (yoksa boş)
+    kor_sayim: Optional[TrTutar] = None     # çekmecede sayılan TÜM para
+    birakilan: Optional[TrTutar] = None     # kasada bırakılan (devir)
 
 
 @router.post("/merkez-kapanis")
 def merkez_kapanis(body: MerkezKapanisBody, x_evvel_oturum: Optional[str] = Header(default=None)):
     """Merkez (sahip 29 Ara "26 Zafer kapanışı girilmemiş — merkez ucu oluştur ve gir"): HİÇ girilmemiş günün kapanışını X raporu
     rakamlarıyla (nakit / POS / online) merkezden girer. Mevcut 'geç kapanış' hattını (_kapanis_yaz, merkez=…) AYNEN kullanır:
-    saat kuralı / gün kilidi yok, Kasa kapanış beyanı yazılır, Z beyanı olarak işlenir. Kör sayım / bırakılan / teslim / tezgah sayımı
+    saat kuralı / gün kilidi yok, Kasa kapanış beyanı yazılır, Z beyanı olarak işlenir. Kör sayım / bırakılan / teslim ancak gövdede verilirse yazılır; tezgah sayımı
     GİRİLMEZ (fişte yok — uydurulmaz); Kasa mutabakatı bunları 'yok' diye gösterir. Aynı gün için kapanış VARSA 409 (düzeltme:
     /kapanis-duzelt). Tekrar gönderim güvenli: sabit istek kimliği."""
     sebep = (body.sebep or "").strip()
@@ -3194,6 +3197,7 @@ def merkez_kapanis(body: MerkezKapanisBody, x_evvel_oturum: Optional[str] = Head
         if any(x["kok"] == kok and not x.get("iptal") for x in olaylar(cur, sube_id=body.sube_id, bas=g, son=g, turler={"kapanis"})):
             raise HTTPException(409, "Bu günün kapanışı zaten var — değiştirmek için 'Kapanış nakit / POS düzelt'")
     kb = KapanisBody(personel_id=body.personel_id, nakit=body.nakit, pos=body.pos, online=body.online, x_rapor=True,
+                     teslimler=body.teslimler, kor_sayim=body.kor_sayim, birakilan=body.birakilan,
                      istek_id="merkez-" + hashlib.sha1(f"{body.sube_id}:{g.isoformat()}".encode()).hexdigest()[:24])
     sonuc = _kapanis_yaz(body.sube_id, kb, gun=g, merkez=kim)
     if sonuc.get("olay"):
