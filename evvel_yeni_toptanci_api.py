@@ -853,6 +853,49 @@ def toptanci_ozet():
                    "kesinleşir, yeni borç açılmaz. Vadesi geçen: ödemeler en eski borçtan düşülerek hesaplanır."}
 
 
+@router.get("/aylik")
+def toptanci_aylik(ay: Optional[str] = None):
+    """AYLIK FATURA / TESLİM TUTARI (toptancı başına, KÜÇÜK cevap): ÖDEME değil, o ay GELEN teslim borcu — /ozet büyük (tüm hareketler) ve
+    60.000 karakterde kesilebiliyor; bu uç yalnız ay toplamlarını verir. ay=YYYY-AA (boşsa içinde bulunulan ay). Kural /ozet ile AYNI:
+    iptal ve eski defter (1 Kasım öncesi eski panel teslimi) sayılmaz; tutar = kesin (fatura) yoksa tahmin; ikisi de yoksa 'bilinmeyen'."""
+    bugun = _bugun()
+    try:
+        y, a = (int(p) for p in (ay or bugun.strftime("%Y-%m")).split("-"))
+        bas = date(y, a, 1)
+    except ValueError:
+        raise HTTPException(400, "ay YYYY-AA olmalı")
+    son = date(y + (a == 12), a % 12 + 1, 1)
+    _hazirla()
+    with db() as (conn, cur):
+        toptanci_hazirla(cur)
+        cur.execute("SELECT * FROM ey_toptanci_teslim WHERE tarih >= %s AND tarih < %s ORDER BY tarih, zaman", (bas, son))
+        ts = [dict(r) for r in cur.fetchall() or []]
+        _eski_defter_isaretle(cur, ts)
+    satir = {}
+    for x in ts:
+        if x["iptal"] or x["eski_defter"]:
+            continue
+        s = satir.setdefault(x["toptanci_id"], {"id": x["toptanci_id"], "ad": x.get("toptanci_ad") or x["toptanci_id"], "teslim_sayi": 0,
+                                                "kesin": 0, "tahmini": 0, "fatura_gelen_sayi": 0, "fatura_bekleyen_sayi": 0, "bilinmeyen_sayi": 0})
+        s["teslim_sayi"] += 1
+        if x.get("kesin_tutar") is not None:
+            s["kesin"] += int(x["kesin_tutar"])
+        elif x.get("tahmini") is not None:
+            s["tahmini"] += int(x["tahmini"])
+        else:
+            s["bilinmeyen_sayi"] += 1
+        s["fatura_gelen_sayi" if x.get("fatura_geldi") is True else "fatura_bekleyen_sayi"] += 1
+    liste = []
+    for s in satir.values():
+        liste.append({**s, "kesin": _tl_sayi(s["kesin"]), "tahmini": _tl_sayi(s["tahmini"]), "toplam": _tl_sayi(s["kesin"] + s["tahmini"])})
+    liste.sort(key=lambda z: (-z["toplam"], z["ad"]))
+    return {"ay": bas.strftime("%Y-%m"), "toptancilar": liste,
+            "toplam": {"kesin": round(sum(z["kesin"] for z in liste), 2), "tahmini": round(sum(z["tahmini"] for z in liste), 2),
+                       "toplam": round(sum(z["toplam"] for z in liste), 2), "teslim_sayi": sum(z["teslim_sayi"] for z in liste),
+                       "bilinmeyen_sayi": sum(z["bilinmeyen_sayi"] for z in liste)},
+            "not": "Ödeme DEĞİL — o ay gelen teslimlerin borcu. kesin = faturası/tutarı kesinleşmiş; tahmini = adet × fiyat (fatura gelmemiş)."}
+
+
 def toptanci_isleri(cur) -> list:
     """Bekleyen işler: vadesi geçen / 3 gün içinde dolan borç · 7+ gündür tutarı bilinmeyen teslim."""
     bugun = _bugun()

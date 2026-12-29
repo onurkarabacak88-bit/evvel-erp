@@ -239,6 +239,7 @@ _Y = [
     ("POST", "/tanim/toptanci", "tanim.toptanci.islem"), ("POST", "/tanim/toptanci/{x}", "tanim.toptanci.islem"),
     # toptancı
     ("POST", "/toptanci/fatura-iste", "toptanci.belge"), ("GET", "/toptanci/ozet", "toptanci.liste|isler.tedarik|isler.odeme"),
+    ("GET", "/toptanci/aylik", "toptanci.liste|isler.tedarik|isler.odeme"),
     ("POST", "/toptanci/teslim", "toptanci.teslim"), ("POST", "/toptanci/teslim/{x}/tutar", "toptanci.teslim"),
     ("POST", "/toptanci/teslim/{x}/belge", "toptanci.belge"), ("GET", "/toptanci/teslim/{x}/belgeler", "toptanci.liste"),
     ("GET", "/toptanci/teslim/{x}/belge-telefon", None), ("POST", "/toptanci/teslim/{x}/belge-telefon", None),
