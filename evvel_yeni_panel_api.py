@@ -13,6 +13,7 @@ Uyarılar personele GİTMEZ (sahip): eksi stok, fiyatı eksik ürün vb. yalnız
 Faz 1: açılış · kapanış · kasa devri · ara teslim · ürün aç · fire. (Teslim al / depodan gelen / anlık gider: faz 2.)
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -3154,6 +3155,51 @@ def kapanis_duzelt(body: KapanisDuzeltBody, x_evvel_oturum: Optional[str] = Head
             raise HTTPException(503, "Kasa güncellenemedi — tekrar dene (hiçbir şey değişmedi)")
     return {"ok": True, "panel": "değişmedi (zaten böyleydi)" if eski == yeni else "düzeltildi", "kasa": ks,
             "mesaj": ("Panel kapanışı zaten bu rakamlardaydı" if eski == yeni else "Panel kapanışı düzeltildi") + " · " + _KASA_SONUC.get(ks, ks)}
+
+
+class MerkezKapanisBody(BaseModel):
+    sube_id: str
+    gun: str
+    personel_id: str          # kapanışı yapması gereken kişi (vardiya planı / merkez kararı) — kayıtta bu ad görünür
+    nakit: TrTutar
+    pos: TrTutar
+    online: TrTutar = Decimal(0)
+    sebep: str                # X raporu / fiş bilgisi — en az 10 harf (kayıt izi)
+
+
+@router.post("/merkez-kapanis")
+def merkez_kapanis(body: MerkezKapanisBody, x_evvel_oturum: Optional[str] = Header(default=None)):
+    """Merkez (sahip 29 Ara "26 Zafer kapanışı girilmemiş — merkez ucu oluştur ve gir"): HİÇ girilmemiş günün kapanışını X raporu
+    rakamlarıyla (nakit / POS / online) merkezden girer. Mevcut 'geç kapanış' hattını (_kapanis_yaz, merkez=…) AYNEN kullanır:
+    saat kuralı / gün kilidi yok, Kasa kapanış beyanı yazılır, Z beyanı olarak işlenir. Kör sayım / bırakılan / teslim / tezgah sayımı
+    GİRİLMEZ (fişte yok — uydurulmaz); Kasa mutabakatı bunları 'yok' diye gösterir. Aynı gün için kapanış VARSA 409 (düzeltme:
+    /kapanis-duzelt). Tekrar gönderim güvenli: sabit istek kimliği."""
+    sebep = (body.sebep or "").strip()
+    if len(sebep) < 10:
+        raise HTTPException(400, "Fiş / X raporu bilgisini yaz (en az 10 harf)")
+    try:
+        g = date.fromisoformat(str(body.gun)[:10])
+    except ValueError:
+        raise HTTPException(400, "Gün YYYY-AA-GG olmalı")
+    if g >= _bugun():
+        raise HTTPException(400, "Yalnız geçmiş günün kapanışı girilir (bugünün kapanışını şube kendi girer)")
+    nakit, pos, onl = _tl(body.nakit, "Nakit"), _tl(body.pos, "POS"), _tl(body.online, "Online")
+    from evvel_yeni_olay import olaylar
+    with db() as (conn, cur):
+        kim = merkez_aktor(cur, x_evvel_oturum)
+        _sube(cur, body.sube_id)
+        if g < _baslangic(cur, body.sube_id):
+            raise HTTPException(409, "Bu gün şubenin gerçek kayıt başlangıcından önce (prova) — girilmez")
+        kok = panel_kok("kapanis", body.sube_id, g.isoformat())
+        if any(x["kok"] == kok and not x.get("iptal") for x in olaylar(cur, sube_id=body.sube_id, bas=g, son=g, turler={"kapanis"})):
+            raise HTTPException(409, "Bu günün kapanışı zaten var — değiştirmek için 'Kapanış nakit / POS düzelt'")
+    kb = KapanisBody(personel_id=body.personel_id, nakit=body.nakit, pos=body.pos, online=body.online, x_rapor=True,
+                     istek_id="merkez-" + hashlib.sha1(f"{body.sube_id}:{g.isoformat()}".encode()).hexdigest()[:24])
+    sonuc = _kapanis_yaz(body.sube_id, kb, gun=g, merkez=kim)
+    if sonuc.get("olay"):
+        with db() as (conn, cur):
+            __import__("evvel_yeni_olay").olay_veri_ekle(cur, sonuc["olay"], {"merkez_girdi": {"kim": kim, "sebep": sebep[:200], "nakit": nakit, "pos": pos, "online": onl}})
+    return {"ok": True, "mesaj": f"{g.strftime('%d.%m')} kapanışı merkezden girildi · {sonuc.get('kapanisci')}", "sonuc": sonuc}
 
 
 def urun_ac_retleri(cur, bas: date, son: date) -> dict:

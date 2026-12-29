@@ -217,7 +217,7 @@ _Y = [
     ("POST", "/odeme", "odeme.gir"), ("POST", "/odeme/{x}/duzelt", "odeme.gir"),
     ("POST", "/odeme/personel-ucret", "tanim.personel.islem"), ("POST", "/odeme/patron-ata", "odeme.patron.islem"),
     # şube paneli — merkezin Bekleyen işler eylemleri kapıda; geri kalanı şube PC (cihaz) → kapı dışı
-    ("POST", "/panel/ara-sayim-gordum", "isler.kasa.islem"), ("POST", "/panel/gec-kapanis", "isler.kasa.islem"),
+    ("POST", "/panel/ara-sayim-gordum", "isler.kasa.islem"), ("POST", "/panel/gec-kapanis", "isler.kasa.islem"), ("POST", "/panel/merkez-kapanis", "isler.kasa.islem"),
     ("POST", "/panel/kapanis-duzelt", "isler.kasa.islem"),   # sahip 10 Kas: kapanış nakit / POS düzeltmesi (merkez)
     ("POST", "/panel/urun-sayim-istek", "depo.sayim.islem"), ("POST", "/panel/urun-sayim-iptal", "depo.sayim.islem"),   # adım 154
     ("GET", "/panel/urun-sayim-istekleri", "depo.nerede|depo.sayim"),
