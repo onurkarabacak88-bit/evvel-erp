@@ -407,7 +407,7 @@ def panel_durum(sube_id: str):
         fiyatlar = _fiyatlar_onb(cur, [str(x["id"]) for k in kat_hepsi for x in k["urunler"]], gun)   # adım 180: tutar eşiği
         toptancilar = [{"id": str(t["id"]), "ad": t["ad"], "kategori": t.get("kategori")} for t in sl.get("toptancilar") or []]
         kat = [{**k, "urunler": [x for x in k["urunler"] if x.get("aktif", True)]} for k in kat_hepsi if k.get("aktif", True)]
-        bugunku = [{"id": o["id"], "tur": o["tur"], "zaman": str(o.get("islem_zamani") or o["olay_zamani"])[11:16], "kim": o.get("personel_ad"),
+        bugunku = [{"id": o["id"], "tur": "oyun_kahve" if str(o.get("kok") or "").startswith("panel:oyun_kahve:") else o["tur"], "zaman": str(o.get("islem_zamani") or o["olay_zamani"])[11:16], "kim": o.get("personel_ad"),
                     "iptal": o.get("iptal", False)}
                    for o in olaylar(cur, sube_id=sube_id, bas=gun, son=gun) if (o.get("kaynak_tablo") or "") == "panel"]
         bas = _baslangic(cur, sube_id)
@@ -538,7 +538,7 @@ def panel_durum(sube_id: str):
             "iade_sebepleri": [{"kod": k, "ad": v} for k, v in IADE_SEBEPLERI.items()],
             "para_iade": [{"kod": k, "ad": v} for k, v in PARA_IADE.items()],
             "hazirlik_turleri": [{"kod": k, "ad": v} for k, v in HAZIRLIK_TURLERI.items()],
-            "toptancilar": toptancilar, "teslimler_bugun": teslimler_bugun, "son_teslimler": son_teslimler, "siparis_red": siparis_red, "toptanci_acik": _modul_acik("toptanci"), "siparis_acik": _modul_acik("siparis"),   # Basamak 8: Tedarikçiden teslim al (yumuşak bağ)
+            "toptancilar": toptancilar, "teslimler_bugun": teslimler_bugun, "son_teslimler": son_teslimler, "siparis_red": siparis_red, "toptanci_acik": _modul_acik("toptanci"), "siparis_acik": _modul_acik("siparis"), "oyun_acik": _modul_acik("oyun"),   # Basamak 8: Tedarikçiden teslim al (yumuşak bağ)
             "saat": {"acilis": "%02d:%02d" % ACILIS_SAAT, "kapanis": "%02d:%02d" % KAPANIS_SAAT}}
 
 
@@ -1853,6 +1853,82 @@ def merkez_notu(sube_id: str, b: NotBody):
                     personel_id=p["id"], personel_ad=p["ad"], veri={"metin": metin, "istek_id": b.istek_id})
         return {"olay": oid, "tekrar": oid is None, "mesaj": "Not merkeze iletildi"}
     return _calistir(sube_id, b.istek_id, is_, tur="not", govde=b.model_dump(mode="json", exclude={"istemci_gunu"}))   # gün değişse de not kaybolmasın
+
+
+# ───────────── 🎮 OYUN KAHVESİ (sahip 1 Oca 2027): müşteri kodu söyler, şube hediye kahveyi verir. Para ödülü şubede verilmez. ─────────────
+class OyunKodBody(BaseModel):
+    kod: str = Field(max_length=40)
+
+
+class OyunKahveBody(OyunKodBody):
+    istemci_gunu: Optional[str] = None
+    personel_id: str
+    pin: Optional[str] = None          # doğrulanır, hiçbir yere yazılmaz
+    istek_id: str
+    bardak_id: Optional[str] = None    # tezgahta sayılan bardak; boş = fincanda verildi (bardak gitmedi)
+
+
+def _oyun():
+    if not _modul_acik("oyun"):
+        raise HTTPException(503, "Oyun modülü kapalı")
+    import evvel_yeni_oyun_api as o
+    return o
+
+
+def _oyun_ret(r: dict) -> None:
+    d = r.get("durum")
+    if d in ("gecerli", "tamam"):
+        return
+    if d == "para":
+        raise HTTPException(400, "Bu kod para ödülünün kodu. Şubede ödenmez, müşteriyi merkeze yönlendir.")
+    if d == "verildi":
+        from datetime import datetime
+        from evvel_yeni_zaman import TR_TZ
+        z = datetime.fromtimestamp(int(r.get("t") or 0), TR_TZ).strftime("%d.%m %H:%M")
+        raise HTTPException(400, f"Bu kodun kahvesi daha önce verilmiş: {z}" + (f", {r['sube']}" if r.get("sube") else ""))
+    raise HTTPException(400, "Böyle bir kod yok. Müşterinin ekranından harf harf yeniden bak.")
+
+
+@router.post("/{sube_id}/oyun-kod", dependencies=_IMZALI)
+def oyun_kod_sor(sube_id: str, b: OyunKodBody):
+    """Kod geçerli mi? Yalnız sorar, bir şey yazmaz."""
+    with db() as (_c, cur):
+        _sube(cur, sube_id)
+        r = _oyun().sube_kodu(cur, b.kod)
+    _oyun_ret(r)
+    return {"ok": True, "ad": r.get("ad")}
+
+
+@router.post("/{sube_id}/oyun-kahve", dependencies=_IMZALI)
+def oyun_kahve_ver(sube_id: str, b: OyunKahveBody):
+    """Hediye kahve verildi: oyunda kod kapanır + 1 bardak İKRAM (Fire › İkram ile AYNI kayıt: satış kontrolü bardağı satılmış saymaz).
+    Fincanda verildiyse yalnız olay. Para yazmaz."""
+    def is_(cur, c):
+        from evvel_yeni_urun_api import bardak_mi
+        _gun_acik_mi(cur, c, sube_id)
+        p = _personel(cur, sube_id, b.personel_id)
+        _pin(cur, p, b.pin)
+        no = f"{sube_id}:{b.istek_id}"   # yanıtı kaybolan gönderim yeniden gelirse oyun aynı no'ya yine 'tamam' der
+        r = _oyun().sube_kodu(cur, b.kod, istek=no)
+        _oyun_ret(r)
+        kod = re.sub(r"[^A-Z0-9]", "", b.kod.upper().replace("İ", "I"))[-5:]
+        kok = panel_kok("oyun_kahve", sube_id, b.istek_id)
+        veri = {"kod": kod, "oyuncu": r.get("ad"), "istek_id": b.istek_id}
+        if b.bardak_id:
+            k = _kalemler(cur, [Kalem(urun_id=b.bardak_id, adet=1)], takip="sayim")   # tezgahta sayılmayan ürün burada reddedilir
+            if not bardak_mi(k[0]["ad"]):
+                raise HTTPException(400, "Bardağı seç")
+            acik = f"Oyun kahvesi: {r.get('ad')}"
+            veri.update(kalemler=k, sebep="ikram", sebep_ad=FIRE_SEBEPLERI["ikram"], aciklama=acik)
+            from evvel_yeni_depo_api import hareket_yaz
+            hareket_yaz(cur, kaynak_ref=f"{kok}:0", tur="fire", urun_id=k[0]["urun_id"], urun_ad=k[0]["ad"], adet=1, kaynak=f"bar:{sube_id}",
+                        hedef=FIRE_HEDEF["ikram"], kim=f"{KIM} · {p['ad']}", aciklama=f"{FIRE_SEBEPLERI['ikram']} — {acik}", bag=kok, gun=c["gun"])
+        oid = _olay(cur, sube_id=sube_id, tur="fire" if b.bardak_id else "oyun_kahve", is_gunu=c["gun"], kok=kok, kaynak_tablo="panel",
+                    personel_id=p["id"], personel_ad=p["ad"], veri=veri)
+        if not c["kuru"]:   # EN SON: oyun 'verildi' yazar; ulaşılamazsa olay da geri alınır
+            _oyun_ret(_oyun().sube_kodu(cur, b.kod, istek=no, sube=c["sube"]["ad"], veren=p["ad"], ver=True))
+        return {"olay": oid, "tekrar": oid is None, "mesaj": "Kod kapandı, kahveyi verebilirsin"}
+    return _calistir(sube_id, b.istek_id, is_, tur="oyun_kahve", govde=b.model_dump(mode="json", exclude={"istemci_gunu"}))
 
 
 def sube_notlari(cur, sube_id: Optional[str] = None, bas=None, son=None, gorulmemis: bool = False) -> list:

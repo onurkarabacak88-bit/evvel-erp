@@ -13,6 +13,7 @@ import TedarikciTeslim from './TedarikciTeslim';
 import DepodanGelen from './DepodanGelen';
 import AnlikGider, { AvansTeslim } from './AnlikGider';
 import MerkezNotu from './MerkezNotu';
+import OyunKahvesi from './OyunKahvesi';
 import { Gonderilecek, SiparisTakip, SiparisVer } from './SiparisEkranlari';
 import UrunAc from './UrunAc';
 import Fire from './Fire';
@@ -47,6 +48,7 @@ export default function SubePaneli({ subeId }) {
   }, [mesaj]);
   const [giderAcik, setGiderAcik] = useState(false);   // 💸 anlık gider penceresi
   const [notAcik, setNotAcik] = useState(false);   // 📝 merkez notu penceresi
+  const [oyunAcik, setOyunAcik] = useState(false);   // 🎁 oyun kahvesi penceresi
   const [avansT, setAvansT] = useState(null);           // 🤝 elden verilecek avans (teslim penceresi)
   const [mesgul, setMesgul] = useState(false);
   const [istek, setIstek] = useState(yeniIstek);
@@ -148,6 +150,7 @@ export default function SubePaneli({ subeId }) {
     if (m === 'teslim') { sekmeyeGec('teslim'); return; }   // Basamak 8: Tedarikçiden teslim al (orta alanda sekme)
     if (m === 'depo') { sekmeyeGec('depo'); return; }
     if (m === 'gider') { setGiderAcik(true); return; }   // 💸 anlık gider (alt bar + ana sayfa kartı aynı pencere)
+    if (m === 'oyun') { setOyunAcik(true); return; }   // 🎁 müşterinin hediye kahve kodu
     if (m === 'not') { setNotAcik(true); return; }   // 📝 merkez notu (alt bar + ana sayfa kartı; gün kapalıyken de yazılabilir)
     if (['siparis', 'siparisTakip', 'gonderilecek'].includes(m)) { sekmeyeGec(m); return; }   // S5 sipariş (orta alanda sekme)       // Basamak 5 S3: Depodan gelen (orta alanda sekme; gün kapalıyken de açık)
     if (m === 'kapanis') {   // Codex: gece yarısından sonra sayfa yenilense de dünün GÖNDERİLMEMİŞ kapanışı kaybolmasın
@@ -254,7 +257,7 @@ export default function SubePaneli({ subeId }) {
   let gecisSus = 0;
   try { gecisSus = Number(localStorage.getItem(gecisAnahtar) || 0); } catch { gecisSus = 0; }
   const gecisGun = d.panel_baslangic ? new Date(`${d.panel_baslangic}T12:00:00`).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }) : '1 Kasım';
-  const gecisModali = d.kuru && !modal && !giderAcik && !notAcik && !avansT && !anladim && !mesgul && !qrBuyuk
+  const gecisModali = d.kuru && !modal && !giderAcik && !notAcik && !oyunAcik && !avansT && !anladim && !mesgul && !qrBuyuk
     && saat.getTime() - gecisSus > 3600000;
   const gecisKapat = () => { try { localStorage.setItem(gecisAnahtar, String(Date.now())); } catch { /* gizli pencere — her yüklemede çıkar */ } setSaat(new Date()); };
   const SOL = [
@@ -387,6 +390,10 @@ export default function SubePaneli({ subeId }) {
       {avansT && (
         <AvansTeslim t={avansT} d={d} subeId={subeId} adaylar={kisiAdaylari} kapat={() => setAvansT(null)}
           bitti={(metin, kuru) => { setAvansT(null); bittiGoster(metin, kuru); }} />
+      )}
+      {oyunAcik && (
+        <OyunKahvesi d={d} subeId={subeId} adaylar={kisiAdaylari} kapat={() => setOyunAcik(false)}
+          bitti={(metin, kuru) => { setOyunAcik(false); bittiGoster(metin, kuru); }} />
       )}
       {notAcik && (
         <MerkezNotu d={d} subeId={subeId} adaylar={kisiAdaylari} kapat={() => setNotAcik(false)}

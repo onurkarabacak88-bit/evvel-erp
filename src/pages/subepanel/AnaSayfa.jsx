@@ -5,7 +5,7 @@
 import React from 'react';
 import { C, TabletQR } from './ortak';
 
-const TUR_AD = { acilis: 'Açılış', kapanis: 'Kapanış', urun_ac: 'Ürün açıldı', fire: 'Fire', teslim: 'Ara teslim', vardiya: 'Kasa devri', teslim_al: 'Tedarikçi teslimi', depo_kabul: 'Depodan gelen kabul', siparis: 'Sipariş', sevk_cikis: 'Sevk çıkışı', gider: 'Anlık gider', teslim_geri_al: 'Teslim geri alındı', not: 'Merkez notu' };
+const TUR_AD = { acilis: 'Açılış', kapanis: 'Kapanış', urun_ac: 'Ürün açıldı', fire: 'Fire', teslim: 'Ara teslim', vardiya: 'Kasa devri', teslim_al: 'Tedarikçi teslimi', depo_kabul: 'Depodan gelen kabul', siparis: 'Sipariş', sevk_cikis: 'Sevk çıkışı', gider: 'Anlık gider', teslim_geri_al: 'Teslim geri alındı', not: 'Merkez notu', oyun_kahve: 'Oyun kahvesi verildi' };
 
 function GunNoktasi({ ad, veri, varsayilan, son }) {
   const tamam = !!veri;
@@ -82,6 +82,7 @@ export default function AnaSayfa({ d, yok, tabletVar, kapali, ac, setQrBuyuk, se
         <button className="sp-hizli" disabled={kapali} style={{ background: 'linear-gradient(135deg,#78350f,#f59e0b)' }} onClick={() => ac('gider')}><i>💸</i><b>Anlık Gider</b><span>Çekmeceden nakit gider</span></button>
         <button className="sp-hizli" style={{ background: 'linear-gradient(135deg,#4c1d95,#8b5cf6)' }} onClick={() => ac('not')}><i>📝</i><b>Merkez Notu</b><span>Operasyona bildir</span></button>
         <button className="sp-hizli" disabled={!yok.var} style={{ background: 'linear-gradient(135deg,#7c2d12,#f97316)' }} onClick={() => setMolaQr(true)}><i>🍽️</i><b>Yemek Molası</b><span>QR okut → mola başlat / bitir</span></button>
+        {d.oyun_acik && <button className="sp-hizli" disabled={kapali} style={{ background: 'linear-gradient(135deg,#134e4a,#14b8a6)' }} onClick={() => ac('oyun')}><i>🎁</i><b>Oyun Kahvesi</b><span>Müşterinin kodunu yaz</span></button>}
       </div>
 
       {/* 🤝 ELDEN VERİLECEK AVANS — merkez onayladı; çekmeceden verilince ad + PIN ile "teslim ettim" (sahip 20 Eki) */}
